@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- **Security:** `curve25519-dalek` (via `jsonwebtoken`'s `ed25519-dalek`) is
+  bumped from 5.0.0 to 5.1.0 in `Cargo.lock` for RUSTSEC-2026-0620 (the
+  AVX-512 backend could produce incorrect scalar multiplication results on
+  attacker-chosen points). Alloy does not select the AVX-512 backend; the
+  bump clears the advisory for builds that enable it.
+
 - On Unix, warn (at `AlloyApp` startup, on `ferrum-alloy check`, on
   `diagnose --token-file`, and on TLS reloads that swap in a new key) when a
   secret file or TLS private key is writable by its group or everyone, or owned
