@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- The Edge rule parity check (`ci/edge_parity.py`) accepts Edge `main`'s
+  forwarded-client rule (ferrum-edge/ferrum-edge#7547, listed for Edge
+  v1.0.0): when Edge resolves its direct peer as the client (an all-trusted
+  chain, a malformed entry at the deciding boundary, or a non-UTF-8 field
+  line there), it forwards only that peer instead of appending it to the
+  inbound chain. `forwarded-for.json` records that chain for Edge `main` and
+  v1.0.0 on, and the chain v0.9.21 and v0.9.20 forward in each case's
+  `edge_0_9` object, which `--release` selects; Alloy resolves the same
+  client from both, so `GatewayContext::client_address` is unchanged. The
+  recorded non-UTF-8 divergence is now limited to Edge 0.9: Edge `main`
+  forwards only its peer there, and Alloy agrees. Refs #355.
+
 - **Security:** `curve25519-dalek` (via `jsonwebtoken`'s `ed25519-dalek`) is
   bumped from 5.0.0 to 5.1.0 in `Cargo.lock` for RUSTSEC-2026-0620 (the
   AVX-512 backend could produce incorrect scalar multiplication results on
