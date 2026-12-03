@@ -27,13 +27,18 @@ on, so the per-proxy `;` rule is not part of the comparison), with a global
   `forwarded`, and Edge's access log must name `client`. A case marked
   `known_divergence` (Alloy, reading `forwarded`, resolves `alloy_client`)
   must reproduce exactly, so a release that fixes it fails until the case
-  requires equality.
+  requires equality. `--release` selects which recorded behavior applies:
+  Edge `main` (`main-<commit>`) and releases from the fixture's
+  `edge_0_9_until` on forward only their peer when they resolve it as the
+  client (ferrum-edge/ferrum-edge#7547); an earlier release uses each case's
+  `edge_0_9` object instead.
 
 The backend compares the request target from the raw request line, not the
 path the HTTP server library normalizes.
 
-Run: python3 -I ci/edge_parity.py --image <image> --release <label>
-Exit status 1 lists every disagreement; 2 means Edge could not be run.
+Run: python3 -I ci/edge_parity.py --image <image> --release <vX.Y.Z | main-<commit>>
+Exit status 1 lists every disagreement; 2 means Edge could not be run or the
+release label is not one of those forms.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ import argparse
 import http.client
 import http.server
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -202,6 +208,42 @@ def check_paths(fixture: dict, failures: list[str]) -> int:
     return len(fixture["cases"])
 
 
+RELEASE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+MAIN = re.compile(r"main-[0-9a-f]{7,40}")
+
+
+def release_version(label: str) -> tuple[int, int, int] | None:
+    """The version of a `vX.Y.Z` release label, or None for an Edge `main`
+    build (`main-<commit>`, newer than every release)."""
+    if MAIN.fullmatch(label):
+        return None
+    match = RELEASE.fullmatch(label)
+    if match is None:
+        raise ValueError(f"release label {label!r} is neither vX.Y.Z nor main-<commit>")
+    return int(match[1]), int(match[2]), int(match[3])
+
+
+def forwarded_cases(fixture: dict, release: str) -> list[dict]:
+    """The forwarded-for cases as `release` must behave: before the fixture's
+    `edge_0_9_until`, each case's `edge_0_9` object replaces its forwarded
+    chain and any recorded divergence."""
+    version = release_version(release)
+    until = release_version(fixture["edge_0_9_until"])
+    if until is None:
+        raise ValueError("edge_0_9_until must be a vX.Y.Z release")
+    earlier = version is not None and version < until
+    cases = []
+    for case in fixture["cases"]:
+        case = dict(case)
+        edge_0_9 = case.pop("edge_0_9", None)
+        if earlier and edge_0_9 is not None:
+            for key in ("forwarded", "alloy_client", "known_divergence"):
+                case.pop(key, None)
+            case.update(edge_0_9)
+        cases.append(case)
+    return cases
+
+
 def field_lines(case: dict) -> list[bytes]:
     if "x_forwarded_for" in case:
         return [case["x_forwarded_for"].encode("latin-1")]
@@ -214,8 +256,7 @@ def describe(case: dict) -> str:
     return f"X-Forwarded-For {lines!r}" + (f" from {peer}" if peer else "")
 
 
-def check_forwarded(fixture: dict, failures: list[str]) -> int:
-    cases = fixture["cases"]
+def check_forwarded(fixture: dict, cases: list[dict], failures: list[str]) -> int:
     for index, case in enumerate(cases):
         before = len(Echo.seen)
         headers = [("X-Forwarded-For", line) for line in field_lines(case)]
@@ -261,11 +302,20 @@ def check_forwarded(fixture: dict, failures: list[str]) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--image", required=True, help="Ferrum Edge image to run")
-    parser.add_argument("--release", required=True, help="label for messages")
+    parser.add_argument(
+        "--release",
+        required=True,
+        help="vX.Y.Z or main-<commit>: names the release in messages and selects its recorded behavior",
+    )
     args = parser.parse_args()
 
     paths = json.loads((FIXTURES / "policy-paths.json").read_text(encoding="utf-8"))
     forwarded = json.loads((FIXTURES / "forwarded-for.json").read_text(encoding="utf-8"))
+    try:
+        cases = forwarded_cases(forwarded, args.release)
+    except ValueError as error:
+        print(f"::error::{error}")
+        return 2
 
     backend = http.server.ThreadingHTTPServer(("127.0.0.1", BACKEND_PORT), Echo)
     threading.Thread(target=backend.serve_forever, daemon=True).start()
@@ -282,7 +332,7 @@ def main() -> int:
                 print(docker("logs", CONTAINER, check=False).stdout[-4000:])
                 return 2
             path_count = check_paths(paths, failures)
-            forwarded_count = check_forwarded(forwarded, failures)
+            forwarded_count = check_forwarded(forwarded, cases, failures)
     finally:
         if failures:
             logs = docker("logs", CONTAINER, check=False)
