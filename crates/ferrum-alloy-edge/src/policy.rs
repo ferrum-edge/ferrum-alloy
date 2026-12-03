@@ -497,7 +497,7 @@ mod edge_parity_tests {
         let default_peer = fixture["edge_peer"].as_str().unwrap();
         let cases = fixture["cases"].as_array().unwrap();
         assert!(cases.len() >= 15, "{}", cases.len());
-        let (mut untrusted_peers, mut peer_only, mut divergences) = (0, 0, 0);
+        let (mut untrusted_peers, mut peer_only, mut legacy, mut divergences) = (0, 0, 0, 0);
         for case in cases {
             let peer_address: IpAddr = case["peer"]
                 .as_str()
@@ -538,23 +538,30 @@ mod edge_parity_tests {
                 "{case}"
             );
 
-            // Edge 0.9 releases append a trusted peer to the inbound chain.
-            let edge_0_9 = &case["edge_0_9"];
-            if let Some(object) = edge_0_9.as_object() {
-                assert!(
-                    object.keys().all(|key| {
-                        matches!(
-                            key.as_str(),
-                            "forwarded" | "alloy_client" | "known_divergence"
-                        )
-                    }),
-                    "{case}"
-                );
-            }
-            let forwarded = edge_0_9["forwarded"].as_str().unwrap_or(forwarded);
-            if trusted_proxy(&trusted, peer_address) {
-                appended(forwarded);
-            }
+            // Edge 0.9 releases append a trusted peer to the inbound chain
+            // where Edge now forwards only the peer. Without an `edge_0_9`
+            // object (none once no tested release predates
+            // `edge_0_9_until`), a case is the same for every release.
+            let Some(edge_0_9) = case.get("edge_0_9") else {
+                continue;
+            };
+            legacy += 1;
+            let object = edge_0_9.as_object().unwrap();
+            assert!(
+                object.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "forwarded" | "alloy_client" | "known_divergence"
+                    )
+                }),
+                "{case}"
+            );
+            assert!(
+                trusted_proxy(&trusted, peer_address) && edge_client == peer_address,
+                "only the peer-only fallback differs in Edge 0.9: {case}"
+            );
+            let forwarded = edge_0_9["forwarded"].as_str().unwrap();
+            appended(forwarded);
             let client = alloy_resolves(forwarded, &trusted, peer_address);
             match edge_0_9["known_divergence"].as_str() {
                 None => assert_eq!(client, Some(edge_client), "{case}"),
@@ -569,9 +576,8 @@ mod edge_parity_tests {
         }
         assert!(untrusted_peers >= 2, "the untrusted-peer gate is exercised");
         assert!(peer_only >= 5, "the peer-only fallback is exercised");
-        assert_eq!(
-            divergences, 1,
-            "Edge 0.9 only; documented in docs/configuration.md"
-        );
+        // The one recorded divergence is Edge 0.9's (docs/configuration.md);
+        // it leaves with the `edge_0_9` objects.
+        assert_eq!(divergences, usize::from(legacy > 0), "{legacy}");
     }
 }
