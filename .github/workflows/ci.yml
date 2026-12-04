@@ -686,10 +686,12 @@ jobs:
         # first), so a release bump never edits this workflow. Each entry must
         # be a digest-pinned image with a release tag and full source commit,
         # and gets a stable slot name for the job names: baseline, previous.
+        # One entry is valid when the support floor (e.g. Edge 1.0+) has only
+        # one published release so far; two entries are the steady-state window.
         run: |
           set -euo pipefail
           tested=$(jq -ce '.edge_support.tested
-            | select(length == 2 and all(.[];
+            | select((length == 1 or length == 2) and all(.[];
                 (.image | test("^ferrumedge/ferrum-edge@sha256:[0-9a-f]{64}\\z"))
                 and (.release | test("^v[0-9]+\\.[0-9]+\\.[0-9]+\\z"))
                 and (.source_commit | test("^[0-9a-f]{40}\\z"))))
