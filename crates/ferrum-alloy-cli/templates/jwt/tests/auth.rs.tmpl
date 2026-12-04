@@ -12,7 +12,7 @@ use ferrum_alloy::config::{JwtSettings, MAX_JWKS_LIFETIME_MS, Overrides, load_fr
 use ferrum_alloy::jwt::JwtVerifier;
 use http_body_util::BodyExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use rcgen::KeyPair;
+use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
@@ -125,9 +125,14 @@ fn alloy_toml_bounds_the_key_set_lifetime() {
     assert!(jwt.jwks_min_refresh_interval_ms <= jwt.jwks_max_age_ms);
 }
 
+/// Generates a P-256 key pair matching the ES256 JWK and signer below.
+fn generate_p256_key_pair() -> KeyPair {
+    KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key pair")
+}
+
 #[tokio::test]
 async fn a_request_without_a_token_is_unauthorized() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, _) = app(&pair).await;
     let (status, _) = get_me(router, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -135,7 +140,7 @@ async fn a_request_without_a_token_is_unauthorized() {
 
 #[tokio::test]
 async fn a_token_granting_the_scope_is_accepted() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, jwt) = app(&pair).await;
     let token = token(&pair, &jwt, auth::READ_SCOPE);
     let (status, json) = get_me(router, Some(&token)).await;
@@ -145,7 +150,7 @@ async fn a_token_granting_the_scope_is_accepted() {
 
 #[tokio::test]
 async fn a_token_without_the_scope_is_forbidden() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, jwt) = app(&pair).await;
     let token = token(&pair, &jwt, "other:scope");
     let (status, _) = get_me(router, Some(&token)).await;
@@ -154,9 +159,9 @@ async fn a_token_without_the_scope_is_forbidden() {
 
 #[tokio::test]
 async fn a_token_signed_by_another_key_is_unauthorized() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, jwt) = app(&pair).await;
-    let other = KeyPair::generate().expect("key pair");
+    let other = generate_p256_key_pair();
     let token = token(&other, &jwt, auth::READ_SCOPE);
     let (status, _) = get_me(router, Some(&token)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -164,7 +169,7 @@ async fn a_token_signed_by_another_key_is_unauthorized() {
 
 #[tokio::test]
 async fn a_token_from_another_issuer_is_unauthorized() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, jwt) = app(&pair).await;
     let mut claims = valid_claims(&jwt, auth::READ_SCOPE);
     claims["iss"] = json!("https://other-issuer.example.com/");
@@ -174,7 +179,7 @@ async fn a_token_from_another_issuer_is_unauthorized() {
 
 #[tokio::test]
 async fn a_token_for_another_audience_is_unauthorized() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, jwt) = app(&pair).await;
     let mut claims = valid_claims(&jwt, auth::READ_SCOPE);
     claims["aud"] = json!("another-service");
@@ -184,7 +189,7 @@ async fn a_token_for_another_audience_is_unauthorized() {
 
 #[tokio::test]
 async fn an_expired_token_is_unauthorized() {
-    let pair = KeyPair::generate().expect("key pair");
+    let pair = generate_p256_key_pair();
     let (router, jwt) = app(&pair).await;
     let mut claims = valid_claims(&jwt, auth::READ_SCOPE);
     claims["exp"] = json!(now() - 3600);
