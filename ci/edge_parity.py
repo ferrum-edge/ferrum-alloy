@@ -24,14 +24,12 @@ on, so the per-proxy `;` rule is not part of the comparison), with a global
 * every forwarded-for case is sent from its peer address (127.0.0.1, which
   is trusted, or 127.0.0.2, which is not) with its inbound `X-Forwarded-For`
   field lines, raw bytes included: the backend must receive exactly
-  `forwarded`, and Edge's access log must name `client`. A case marked
-  `known_divergence` (Alloy, reading `forwarded`, resolves `alloy_client`)
-  must reproduce exactly, so a release that fixes it fails until the case
-  requires equality. `--release` selects which recorded behavior applies:
-  Edge `main` (`main-<commit>`) and releases from the fixture's
-  `edge_0_9_until` on forward only their peer when they resolve it as the
-  client (ferrum-edge/ferrum-edge#7547); an earlier release uses each case's
-  `edge_0_9` object instead.
+  `forwarded`, and Edge's access log must name `client`. Supported Edge
+  releases (`>= v1.0.0`) and Edge `main` (`main-<commit>`) forward only
+  their peer when they resolve it as the client (ferrum-edge/ferrum-edge#7547),
+  so every case requires exact equality with Alloy. `--release` validates the
+  release label (`vX.Y.Z` with major `>= 1`, or `main-<commit>`) and refuses
+  pre-1.0 or unrecognized labels.
 
 The backend compares the request target from the raw request line, not the
 path the HTTP server library normalizes.
@@ -224,24 +222,14 @@ def release_version(label: str) -> tuple[int, int, int] | None:
 
 
 def forwarded_cases(fixture: dict, release: str) -> list[dict]:
-    """The forwarded-for cases as `release` must behave: before the fixture's
-    `edge_0_9_until`, each case's `edge_0_9` object replaces its forwarded
-    chain and any recorded divergence."""
+    """The forwarded-for cases for `release` (`vX.Y.Z` with major >= 1, or
+    `main-<commit>`). Pre-1.0 releases are unsupported from Alloy 1.0.0."""
     version = release_version(release)
-    until = release_version(fixture["edge_0_9_until"])
-    if until is None:
-        raise ValueError("edge_0_9_until must be a vX.Y.Z release")
-    earlier = version is not None and version < until
-    cases = []
-    for case in fixture["cases"]:
-        case = dict(case)
-        edge_0_9 = case.pop("edge_0_9", None)
-        if earlier and edge_0_9 is not None:
-            for key in ("forwarded", "alloy_client", "known_divergence"):
-                case.pop(key, None)
-            case.update(edge_0_9)
-        cases.append(case)
-    return cases
+    if version is not None and version < (1, 0, 0):
+        raise ValueError(
+            f"release label {release!r} predates v1.0.0; Alloy 1.0+ supports Ferrum Edge v1.0.0+"
+        )
+    return [dict(case) for case in fixture["cases"]]
 
 
 def field_lines(case: dict) -> list[bytes]:
@@ -285,17 +273,10 @@ def check_forwarded(fixture: dict, cases: list[dict], failures: list[str]) -> in
         got = resolved.get(f"/xff/{index}")
         if got == case["client"]:
             continue
-        if "known_divergence" in case:
-            failures.append(
-                f"{describe(case)}: the recorded divergence changed: Edge was expected to "
-                f"resolve {case['client']} (Alloy resolves {case['alloy_client']}); its "
-                f"access log says {got!r}. If Edge now agrees with Alloy, require equality."
-            )
-        else:
-            failures.append(
-                f"{describe(case)}: Alloy resolves client {case['client']}; "
-                f"Edge's access log says {got!r}"
-            )
+        failures.append(
+            f"{describe(case)}: Alloy resolves client {case['client']}; "
+            f"Edge's access log says {got!r}"
+        )
     return len(cases)
 
 
@@ -305,7 +286,7 @@ def main() -> int:
     parser.add_argument(
         "--release",
         required=True,
-        help="vX.Y.Z or main-<commit>: names the release in messages and selects its recorded behavior",
+        help="vX.Y.Z (>= v1.0.0) or main-<commit>: names and validates the release",
     )
     args = parser.parse_args()
 

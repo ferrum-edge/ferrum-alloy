@@ -232,7 +232,7 @@ const LOCAL_SCHEMA: &str = "contracts/diagnostics/diagnostic-report.v1.schema.js
 const FINDING_FIXTURES: &str = "contracts/ferrum-contracts/fixtures/diagnostic-finding/valid/";
 
 /// The release-specific `X-Gateway-Error` meanings pinned in
-/// `contracts-edge-0.9.21`. They are
+/// `contracts-edge-1.0.1`. They are
 /// recorded here only to detect drift and are never rendered: rule
 /// `alloy.r007` renders the version-neutral explanations in
 /// `catalog::EDGE_GATEWAY_ERROR_TOKENS`, which must never narrow a token's
@@ -472,8 +472,8 @@ fn finding_fixtures() -> Vec<String> {
 fn ferrum_contracts_pin_matches_the_vendored_files() {
     let root = repo_root();
     let pin = pin();
-    assert_eq!(pin.tag, "contracts-edge-0.9.21");
-    assert_eq!(pin.commit, "92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f");
+    assert_eq!(pin.tag, "contracts-edge-1.0.1");
+    assert_eq!(pin.commit, "fe3d0661d5262fb920fe44c481b73f1bd1c5df7d");
     // The Edge release this pin targets is the contract baseline.
     assert_eq!(
         pin.edge_version.as_deref(),
@@ -527,14 +527,14 @@ fn ferrum_contracts_pin_matches_the_vendored_files() {
 fn pin_parser_refuses_every_malformed_line() {
     const A: &str = "a5c04514fa38df6b27182c142fcd7abcf9f0c8829a9f0a0b49e5cab80240e410";
     const B: &str = "05dfe77ea86095ac2478eae53a8c7d06b0c0b15d63d964fc4dfa206a6983b310";
-    const COMMIT: &str = "92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f";
-    const TAG: &str = "tag contracts-edge-0.9.21\n";
-    let header = format!("{TAG}commit {COMMIT}\nedge_version v0.9.21\n");
+    const COMMIT: &str = "fe3d0661d5262fb920fe44c481b73f1bd1c5df7d";
+    const TAG: &str = "tag contracts-edge-1.0.1\n";
+    let header = format!("{TAG}commit {COMMIT}\nedge_version v1.0.1\n");
     let valid = format!("{header}{A}  a-b/x.json\n{B}  a/x.json\n");
     let parsed = parse_pin(valid.as_bytes()).unwrap();
-    assert_eq!(parsed.edge_version.as_deref(), Some("v0.9.21"));
+    assert_eq!(parsed.edge_version.as_deref(), Some("v1.0.1"));
     assert_eq!(parsed.rows.len(), 2);
-    let without_edge = format!("tag contracts-edge-0.9.9-r2\ncommit {COMMIT}\n{A}  x.json\n");
+    let without_edge = format!("tag contracts-edge-1.0.1-r2\ncommit {COMMIT}\n{A}  x.json\n");
     assert_eq!(
         parse_pin(without_edge.as_bytes()).unwrap().edge_version,
         None
@@ -562,7 +562,7 @@ fn pin_parser_refuses_every_malformed_line() {
         ),
         (
             "blank line",
-            valid.replace("v0.9.21\n", "v0.9.21\n\n"),
+            valid.replace("v1.0.1\n", "v1.0.1\n\n"),
             PinError::RowHash,
         ),
         ("comment", format!("{valid}# note\n"), PinError::RowHash),
@@ -579,12 +579,12 @@ fn pin_parser_refuses_every_malformed_line() {
         ),
         (
             "edge_version after a row",
-            format!("{valid}edge_version v0.9.21\n"),
+            format!("{valid}edge_version v1.0.1\n"),
             PinError::RowHash,
         ),
         (
             "revision 1",
-            valid.replacen(TAG, "tag contracts-edge-0.9.21-r1\n", 1),
+            valid.replacen(TAG, "tag contracts-edge-1.0.1-r1\n", 1),
             PinError::Tag,
         ),
         (
@@ -594,7 +594,7 @@ fn pin_parser_refuses_every_malformed_line() {
         ),
         (
             "bad edge_version",
-            valid.replace("v0.9.21", "v0.9.21-rc.1"),
+            valid.replace("v1.0.1", "v1.0.1-rc.1"),
             PinError::EdgeVersion,
         ),
         (
@@ -985,9 +985,9 @@ fn pinned_diagnostic_schema_and_finding_fixtures_match_alloy() {
                 .starts_with("EXISTING shared v1")
         );
     }
-    // Alloy's own copy records its first release; the wire is unchanged
-    // since the qualified owner commit (the canonical metadata below keeps
-    // the freeze-time `unreleased`).
+    // Both local and canonical provenance record Alloy's first release of the
+    // unchanged v1 wire contract (`v0.1.0`), while `coordinated_release`
+    // retains the original qualified owner commit.
     assert_eq!(local_contract["availability"], "released");
     assert_eq!(local_contract["released_in"], "v0.1.0");
     assert_eq!(
@@ -1010,12 +1010,9 @@ fn pinned_diagnostic_schema_and_finding_fixtures_match_alloy() {
     );
     assert_eq!(
         pinned_contract["provenance"][0]["commit"],
-        release["qualified_owner_commit"]
+        local_contract["released_commit"]
     );
-    assert_eq!(
-        pinned_contract["provenance"][0]["availability"],
-        "unreleased"
-    );
+    assert_eq!(pinned_contract["provenance"][0]["availability"], "released");
     // Keep every description in parity, including historical PROPOSED text.
     // The tag's x-contract metadata records the accepted shared v1 freeze;
     // its pending-publication wording is historical released source text.

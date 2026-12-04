@@ -458,13 +458,12 @@ fn strip<B>(request: &mut Request<B>, present: bool, stats: &EdgeStats) {
     tracing::debug!(target: "ferrum_alloy::edge", "removed gateway-asserted headers from a request without a verified gateway identity");
 }
 
-/// Parity with a real Ferrum Edge: CI sends each case of
+/// Parity with a real Ferrum Edge (>= v1.0.0): CI sends each case of
 /// `fixtures/edge-parity/forwarded-for.json` through Edge with the same
-/// trusted proxies and checks that Edge forwards `forwarded` and resolves
-/// `client`. A case records the chain Edge `main` and the releases from
-/// `edge_0_9_until` on forward, and its `edge_0_9` object the chain earlier
-/// releases forward (ferrum-edge/ferrum-edge#7547). Alloy must resolve the
-/// same client from either chain, except in a recorded `known_divergence`.
+/// trusted proxies and checks that Edge forwards `forwarded` (peer-only
+/// whenever Edge resolves its peer as the client, ferrum-edge/ferrum-edge#7547)
+/// and resolves `client`. Alloy must resolve `client` from `forwarded` for
+/// every case.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod edge_parity_tests {
@@ -487,7 +486,7 @@ mod edge_parity_tests {
             .join("fixtures/edge-parity/forwarded-for.json");
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(fixture["edge_0_9_until"].as_str(), Some("v1.0.0"));
+        assert!(fixture.get("edge_0_9_until").is_none());
         let trusted: Vec<IpNet> = fixture["trusted_proxies"]
             .as_array()
             .unwrap()
@@ -497,7 +496,7 @@ mod edge_parity_tests {
         let default_peer = fixture["edge_peer"].as_str().unwrap();
         let cases = fixture["cases"].as_array().unwrap();
         assert!(cases.len() >= 15, "{}", cases.len());
-        let (mut untrusted_peers, mut peer_only, mut legacy, mut divergences) = (0, 0, 0, 0);
+        let (mut untrusted_peers, mut peer_only) = (0, 0);
         for case in cases {
             let peer_address: IpAddr = case["peer"]
                 .as_str()
@@ -506,78 +505,32 @@ mod edge_parity_tests {
                 .unwrap();
             let edge_client: IpAddr = case["client"].as_str().unwrap().parse().unwrap();
             let inbound = case["x_forwarded_for"].as_str();
-            let appended = |forwarded: &str| {
-                if let Some(inbound) = inbound {
-                    assert_eq!(
-                        forwarded.strip_suffix(&format!(", {peer_address}")),
-                        Some(inbound),
-                        "Edge appends its trusted peer to the inbound chain: {case}"
-                    );
-                }
-            };
-
-            // Edge main, and releases from edge_0_9_until on.
             let forwarded = case["forwarded"].as_str().unwrap();
+            assert!(case.get("edge_0_9").is_none(), "{case}");
             assert!(case.get("alloy_client").is_none(), "{case}");
             assert!(case.get("known_divergence").is_none(), "{case}");
             if !trusted_proxy(&trusted, peer_address) {
                 // Edge drops an untrusted peer's chain and forwards the peer.
                 untrusted_peers += 1;
                 assert_eq!(forwarded, peer_address.to_string(), "{case}");
-                assert!(case.get("edge_0_9").is_none(), "{case}");
             } else if edge_client == peer_address {
                 // Edge resolved its peer, so it forwards only the peer.
                 peer_only += 1;
                 assert_eq!(forwarded, peer_address.to_string(), "{case}");
-            } else {
-                appended(forwarded);
+            } else if let Some(inbound) = inbound {
+                assert_eq!(
+                    forwarded.strip_suffix(&format!(", {peer_address}")),
+                    Some(inbound),
+                    "Edge appends its trusted peer to the inbound chain: {case}"
+                );
             }
             assert_eq!(
                 alloy_resolves(forwarded, &trusted, peer_address),
                 Some(edge_client),
                 "{case}"
             );
-
-            // Edge 0.9 releases append a trusted peer to the inbound chain
-            // where Edge now forwards only the peer. Without an `edge_0_9`
-            // object (none once no tested release predates
-            // `edge_0_9_until`), a case is the same for every release.
-            let Some(edge_0_9) = case.get("edge_0_9") else {
-                continue;
-            };
-            legacy += 1;
-            let object = edge_0_9.as_object().unwrap();
-            assert!(
-                object.keys().all(|key| {
-                    matches!(
-                        key.as_str(),
-                        "forwarded" | "alloy_client" | "known_divergence"
-                    )
-                }),
-                "{case}"
-            );
-            assert!(
-                trusted_proxy(&trusted, peer_address) && edge_client == peer_address,
-                "only the peer-only fallback differs in Edge 0.9: {case}"
-            );
-            let forwarded = edge_0_9["forwarded"].as_str().unwrap();
-            appended(forwarded);
-            let client = alloy_resolves(forwarded, &trusted, peer_address);
-            match edge_0_9["known_divergence"].as_str() {
-                None => assert_eq!(client, Some(edge_client), "{case}"),
-                Some(_) => {
-                    divergences += 1;
-                    let alloy_client: IpAddr =
-                        edge_0_9["alloy_client"].as_str().unwrap().parse().unwrap();
-                    assert_eq!(client, Some(alloy_client), "{case}");
-                    assert_ne!(alloy_client, edge_client, "{case}");
-                }
-            }
         }
         assert!(untrusted_peers >= 2, "the untrusted-peer gate is exercised");
         assert!(peer_only >= 5, "the peer-only fallback is exercised");
-        // The one recorded divergence is Edge 0.9's (docs/configuration.md);
-        // it leaves with the `edge_0_9` objects.
-        assert_eq!(divergences, usize::from(legacy > 0), "{legacy}");
     }
 }
