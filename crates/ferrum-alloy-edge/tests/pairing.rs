@@ -174,14 +174,19 @@ fn edge_pin_is_consistent() {
 fn ci_tests_every_supported_edge_release() {
     let pairing = compatibility();
     let tested = pairing["edge_support"]["tested"].as_array().unwrap();
-    assert_eq!(tested.len(), 2, "latest release plus the previous one");
+    assert!(
+        matches!(tested.len(), 1 | 2),
+        "latest release, plus the previous one when within the support floor"
+    );
     for edge in tested {
         assert_entry_shape(edge);
     }
     for key in ["release", "source_commit", "image"] {
         assert_eq!(tested[0][key], pairing["edge"][key], "{key}");
     }
-    assert_ne!(tested[0]["release"], tested[1]["release"]);
+    if tested.len() == 2 {
+        assert_ne!(tested[0]["release"], tested[1]["release"]);
+    }
 
     // CI reads its Edge matrix from compatibility.json, so the scheduled bump
     // (`.github/workflows/edge-bump.yml`) never has to edit a workflow.
