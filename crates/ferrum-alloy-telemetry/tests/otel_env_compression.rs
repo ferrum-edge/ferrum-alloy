@@ -1,5 +1,7 @@
 //! A compression codec requested through `OTEL_EXPORTER_OTLP_*COMPRESSION`
-//! fails pipeline startup instead of being silently ignored.
+//! that this build's exporter lacks fails pipeline startup instead of being
+//! silently ignored. (This test build does not enable the exporter's
+//! `gzip-http` or `zstd-http` feature.)
 
 #![cfg(all(feature = "otel", feature = "axum"))]
 #![allow(
@@ -47,15 +49,20 @@ fn a_requested_codec_fails_startup_naming_the_variable() {
     for (vars, expected) in [
         (
             vec![("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")],
-            "OTEL_EXPORTER_OTLP_COMPRESSION=gzip",
+            "OTEL_EXPORTER_OTLP_COMPRESSION=gzip: the OTLP exporter in this build has no gzip codec",
         ),
         (
-            vec![("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "zstd")],
-            "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=zstd",
+            vec![("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "ZSTD")],
+            "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=zstd: the OTLP exporter in this build has no zstd codec",
+        ),
+        (
+            vec![("OTEL_EXPORTER_OTLP_COMPRESSION", "brotli")],
+            "OTEL_EXPORTER_OTLP_COMPRESSION has an unsupported value",
         ),
     ] {
         let stdout = run_child("compression_child_fails_startup", &vars);
         assert!(stdout.contains(expected), "{stdout}");
+        assert!(!stdout.contains("brotli"), "{stdout}");
     }
 }
 
@@ -87,7 +94,6 @@ fn pipeline() -> Result<OtelPipeline, OtelError> {
 #[ignore = "runs in an isolated process with compression environment variables set"]
 fn compression_child_fails_startup() {
     let error = pipeline().unwrap_err();
-    assert!(matches!(error, OtelError::Config(_)), "{error:?}");
     println!("{error}");
 }
 
