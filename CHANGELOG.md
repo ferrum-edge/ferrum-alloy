@@ -16,6 +16,21 @@ under the [stability policy](docs/release.md#stability-policy).
   attestation for the SBOM, and idempotently publishes the GitHub Release using
   `docs/releases/<tag>.md` (when present as a non-empty regular file, or
   GitHub's generated release notes).
+- `ferrum_alloy_edge::export::gitforgeops_broker_slots`, `BrokerSlot`, and
+  `GITFORGEOPS_REQUIRED_PLACEHOLDER`: the GitForgeOps credential-broker slots
+  a generated tree requires.
+
+### Fixed
+
+- `ferrum-alloy edge export --format gitforgeops` writes the `otel_tracing`
+  plugin's `endpoint` as the broker placeholder
+  `${gh-env-secret:alloc=require}` instead of the literal
+  `gateway.otel_endpoint`, and prints the GitForgeOps broker slot to seed with
+  it. GitForgeOps blocks `plan` and `apply` on a committed literal at that
+  field (the shared sensitivity vocabulary classifies it as an
+  `EndpointUrl`), so a tree for a manifest with an OTLP endpoint validated but
+  could never be applied without hand edits. Trees without an endpoint, and
+  the Edge file-mode export, are unchanged (#366).
 
 ## [1.0.0] - 2026-12-04
 

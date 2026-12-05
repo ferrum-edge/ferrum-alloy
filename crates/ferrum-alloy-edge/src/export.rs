@@ -300,15 +300,115 @@ pub fn file_mode_yaml(resources: &EdgeResources) -> String {
     header + &yaml::to_string(&file_mode_document(resources))
 }
 
-/// GitForgeOps `resources/<namespace>/...` files.
-pub fn gitforgeops_files(resources: &EdgeResources, namespace: &str) -> Vec<ResourceFile> {
-    let id = |value: &Value| {
-        value
-            .get("id")
+/// The GitForgeOps credential-broker placeholder for a value that must
+/// already be seeded in the broker (`alloc=require`). GitForgeOps refuses to
+/// plan or apply a committed literal at a plugin-config leaf that the shared
+/// `plugin-config-sensitivity` vocabulary classifies as a secret or an
+/// endpoint, and its broker never generates an endpoint.
+pub const GITFORGEOPS_REQUIRED_PLACEHOLDER: &str = "${gh-env-secret:alloc=require}";
+
+/// A GitForgeOps broker slot that a generated tree requires: the operator
+/// seeds it before `gitforgeops plan` or `apply` can resolve the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BrokerSlot {
+    /// The slot name GitForgeOps derives for the placeholder, e.g.
+    /// `ferrum/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint`.
+    pub slot: String,
+    /// The generated file that holds the placeholder, relative to the tree root.
+    pub file: String,
+    /// The service manifest key whose value the slot must hold.
+    pub manifest_key: &'static str,
+}
+
+/// Plugin-config leaves the export writes that the shared sensitivity
+/// vocabulary (ferrum-contracts `vocabularies/plugin-config-sensitivity.json`)
+/// classifies as secrets or endpoints: `(plugin_name, config key, manifest
+/// key)`. `otel_tracing.endpoint` is an `EndpointUrl`.
+const BROKERED_PLUGIN_FIELDS: [(&str, &str, &str); 1] =
+    [("otel_tracing", "endpoint", "gateway.otel_endpoint")];
+
+fn resource_id(value: &Value) -> String {
+    value
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("resource")
+        .to_owned()
+}
+
+fn plugin_file(namespace: &str, plugin: &Value) -> String {
+    format!("resources/{namespace}/plugins/{}.yaml", resource_id(plugin))
+}
+
+/// The broker slots a GitForgeOps tree from [`gitforgeops_files`] requires,
+/// one per brokered plugin-config leaf, in file order.
+///
+/// `namespace` is the tree's directory, as passed to [`gitforgeops_files`].
+/// The slot uses the plugin's effective namespace the way GitForgeOps
+/// assigns it: the plugin's own `namespace`, or the directory when that is
+/// the default `ferrum` or absent.
+pub fn gitforgeops_broker_slots(resources: &EdgeResources, namespace: &str) -> Vec<BrokerSlot> {
+    let mut slots = Vec::new();
+    for plugin in &resources.plugin_configs {
+        let name = plugin
+            .get("plugin_name")
             .and_then(Value::as_str)
-            .unwrap_or("resource")
-            .to_owned()
-    };
+            .unwrap_or_default();
+        for (plugin_name, key, manifest_key) in BROKERED_PLUGIN_FIELDS {
+            if name == plugin_name && plugin.pointer(&format!("/config/{key}")).is_some() {
+                slots.push(BrokerSlot {
+                    slot: format!(
+                        "{}/{}/@plugin/{plugin_name}/config/{key}",
+                        effective_namespace(plugin, namespace),
+                        resource_id(plugin)
+                    ),
+                    file: plugin_file(namespace, plugin),
+                    manifest_key,
+                });
+            }
+        }
+    }
+    slots
+}
+
+/// The namespace GitForgeOps v1.0.1 gives a resource read from
+/// `resources/<directory>/`: its own `namespace` unless that is the
+/// default `ferrum` (or absent), in which case the directory's.
+fn effective_namespace<'a>(resource: &'a Value, directory: &'a str) -> &'a str {
+    match resource.get("namespace").and_then(Value::as_str) {
+        Some(namespace) if namespace != "ferrum" => namespace,
+        _ => directory,
+    }
+}
+
+/// A plugin configuration as GitForgeOps must hold it: every brokered leaf
+/// replaced by [`GITFORGEOPS_REQUIRED_PLACEHOLDER`].
+fn brokered_plugin(plugin: &Value) -> Value {
+    let mut plugin = plugin.clone();
+    let name = plugin
+        .get("plugin_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    for (plugin_name, key, _) in BROKERED_PLUGIN_FIELDS {
+        if name == plugin_name
+            && let Some(value) = plugin.pointer_mut(&format!("/config/{key}"))
+        {
+            *value = json!(GITFORGEOPS_REQUIRED_PLACEHOLDER);
+        }
+    }
+    plugin
+}
+
+/// GitForgeOps `resources/<namespace>/...` files.
+///
+/// Brokered plugin-config leaves (today the `otel_tracing` exporter
+/// endpoint, from `gateway.otel_endpoint`) are written as
+/// [`GITFORGEOPS_REQUIRED_PLACEHOLDER`], never as literals, so the tree
+/// passes GitForgeOps's security gate; [`gitforgeops_broker_slots`] names
+/// the slots to seed. The Edge file-mode export keeps the literal values.
+pub fn gitforgeops_files(resources: &EdgeResources, namespace: &str) -> Vec<ResourceFile> {
+    let id = resource_id;
     let mut files = vec![ResourceFile {
         path: format!(
             "resources/{namespace}/proxies/{}.yaml",
@@ -324,8 +424,10 @@ pub fn gitforgeops_files(resources: &EdgeResources, namespace: &str) -> Vec<Reso
     }
     for plugin in &resources.plugin_configs {
         files.push(ResourceFile {
-            path: format!("resources/{namespace}/plugins/{}.yaml", id(plugin)),
-            content: yaml::to_string(&json!({ "kind": "PluginConfig", "spec": plugin })),
+            path: plugin_file(namespace, plugin),
+            content: yaml::to_string(
+                &json!({ "kind": "PluginConfig", "spec": brokered_plugin(plugin) }),
+            ),
         });
     }
     files

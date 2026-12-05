@@ -126,7 +126,33 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
                     })?;
                 crate::eprint(&format!("wrote {}\n", path.display()));
             }
+            // The tree holds broker placeholders, not the endpoint itself:
+            // name each slot so the operator can seed it before planning.
+            for slot in export::gitforgeops_broker_slots(&resources, &manifest.gateway.namespace) {
+                crate::eprint(&format!(
+                    "seed GitForgeOps broker slot {} with {} from {} ({} holds {})\n",
+                    slot.slot,
+                    slot.manifest_key,
+                    one_line(&args.manifest.display().to_string()),
+                    slot.file,
+                    export::GITFORGEOPS_REQUIRED_PLACEHOLDER,
+                ));
+            }
             Ok(())
         }
+    }
+}
+
+/// `text` with line breaks escaped, so one instruction stays on one line.
+fn one_line(text: &str) -> String {
+    text.replace('\r', "\\r").replace('\n', "\\n")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn instructions_stay_on_one_line() {
+        assert_eq!(super::one_line("a\nb\r\nc.toml"), "a\\nb\\r\\nc.toml");
+        assert_eq!(super::one_line("plain.toml"), "plain.toml");
     }
 }
