@@ -20,13 +20,13 @@ under the [stability policy](docs/release.md#stability-policy).
 ### Fixed
 
 - `docs/configuration.md` now gives the real close time for
-  `body_read_stall_timeout_ms` and `write_stall_timeout_ms`. A stall is
-  detected and counted between one and one and a half times the value after
-  the last data, as before, but the connection is then dropped after a close
-  grace period of `header_read_timeout_ms`, capped at one second, on HTTP/1.1
-  as well as HTTP/2. The page previously said the connection itself closes
-  within one and a half times the value, which was up to one second early with
-  the default `header_read_timeout_ms` (#364).
+  `body_read_stall_timeout_ms` and `write_stall_timeout_ms`. A stall is still
+  detected and counted about one to one and a half times the value after
+  progress stops, but detection then starts a graceful shutdown with a close
+  grace period of `header_read_timeout_ms`, capped at one second, and a
+  connection still open when it ends is dropped, on HTTP/1.1 as well as
+  HTTP/2. A persistent stall therefore closes up to one second later than the
+  page said, which was "within one and a half times the value" (#364).
 
 ## [1.0.0] - 2026-12-04
 
