@@ -46,7 +46,7 @@ def parse_workflow_yaml(text: str) -> dict[str, Any]:
                 "-ryaml",
                 "-rjson",
                 "-e",
-                "puts JSON.generate(YAML.safe_load(STDIN.read, permitted_classes: [], aliases: false))",
+                "puts JSON.generate(YAML.safe_load(STDIN.read, permitted_classes: [], aliases: true))",
             ],
             input=text,
             text=True,
@@ -253,6 +253,7 @@ def sample_trivy_sbom(
         },
         "components": comps,
         "dependencies": deps,
+        "vulnerabilities": [],
     }
 
 
@@ -522,6 +523,43 @@ class ReleaseCheckTagTests(unittest.TestCase):
             with self.assertRaisesRegex(release_check.ReleaseError, "version.workspace = true"):
                 release_check.validate_tag("v1.2.3", root)
 
+        # 6. Root-package workspace omitting [workspace].members discovers path dep;
+        #    `workspace = true` resolves strictly by dep key (ignoring member-side path/package).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                """
+[package]
+name = "root-pkg"
+version = "1.2.3"
+
+[workspace]
+
+[workspace.package]
+version = "1.2.3"
+license = "MIT"
+
+[workspace.dependencies]
+real-key = { path = "crates/real-crate", version = "1.2.3" }
+
+[dependencies]
+real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-pkg" }
+""".lstrip(),
+                encoding="utf-8",
+            )
+            real_dir = root / "crates" / "real-crate"
+            real_dir.mkdir(parents=True)
+            (real_dir / "Cargo.toml").write_text(
+                '[package]\nname = "real-crate"\nversion.workspace = true\n',
+                encoding="utf-8",
+            )
+            (root / "Cargo.lock").write_text(
+                'version = 4\n\n[[package]]\nname = "root-pkg"\nversion = "1.2.3"\n\n'
+                '[[package]]\nname = "real-crate"\nversion = "1.2.3"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(release_check.validate_tag("v1.2.3", root), "1.2.3")
+
 
 class ReleaseCheckSbomTests(unittest.TestCase):
     def test_normalize_sbom_reproducible_lowercase_github_purl_and_remote_sources(self):
@@ -669,7 +707,7 @@ class ReleaseCheckSbomTests(unittest.TestCase):
             nested = sample_trivy_sbom()
             nested["components"][1]["components"] = [{"bom-ref": "nested-1", "type": "library", "name": "n"}]
             sbom_path.write_text(json.dumps(nested), encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "nested components"):
+            with self.assertRaisesRegex(release_check.ReleaseError, "must not contain 'components'"):
                 release_check.normalize_sbom(
                     sbom_path,
                     tag="v1.2.3",
@@ -680,11 +718,80 @@ class ReleaseCheckSbomTests(unittest.TestCase):
                     root=root,
                 )
 
-            # Unsupported top-level `services` section must fail.
-            with_services = sample_trivy_sbom()
-            with_services["services"] = [{"bom-ref": "svc-1", "name": "svc"}]
-            sbom_path.write_text(json.dumps(with_services), encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "unsupported top-level section"):
+            # Unsupported top-level `services`, `annotations`, or non-empty `vulnerabilities` must fail.
+            for section_name, section_val in (
+                ("services", [{"bom-ref": "svc-1", "name": "svc"}]),
+                ("annotations", [{"subjects": ["11111111-1111-1111-1111-111111111111"], "text": "note"}]),
+                ("vulnerabilities", [{"id": "CVE-2026-0001"}]),
+            ):
+                bad_top = sample_trivy_sbom()
+                bad_top[section_name] = section_val
+                sbom_path.write_text(json.dumps(bad_top), encoding="utf-8")
+                with self.assertRaisesRegex(release_check.ReleaseError, "unsupported top-level section"):
+                    release_check.normalize_sbom(
+                        sbom_path,
+                        tag="v1.2.3",
+                        version="1.2.3",
+                        commit=commit,
+                        repo="ferrum-edge/ferrum-alloy",
+                        timestamp=ts,
+                        root=root,
+                    )
+
+            # Component `pedigree` must fail.
+            with_pedigree = sample_trivy_sbom()
+            with_pedigree["components"][1]["pedigree"] = {"ancestors": [{"bom-ref": "anc-1", "name": "a"}]}
+            sbom_path.write_text(json.dumps(with_pedigree), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "pedigree"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
+
+            # Stale component absent from Cargo.lock must fail.
+            stale_comp = sample_trivy_sbom()
+            stale_comp["components"].append(
+                {"bom-ref": "pkg:cargo/stale@9.9.9", "type": "library", "name": "stale", "version": "9.9.9"}
+            )
+            sbom_path.write_text(json.dumps(stale_comp), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "not present in Cargo.lock"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
+
+            # Missing Cargo.lock package in SBOM must fail.
+            incomplete_sbom = sample_trivy_sbom()
+            incomplete_sbom["components"] = [
+                c for c in incomplete_sbom["components"] if c["name"] != "serde"
+            ]
+            sbom_path.write_text(json.dumps(incomplete_sbom), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "missing 1 Cargo.lock"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
+
+            # Missing or empty dependencies graph must fail.
+            no_deps = sample_trivy_sbom()
+            no_deps["dependencies"] = []
+            sbom_path.write_text(json.dumps(no_deps), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "non-empty dependencies"):
                 release_check.normalize_sbom(
                     sbom_path,
                     tag="v1.2.3",
@@ -824,7 +931,8 @@ class PublishLifecycleTests(unittest.TestCase):
             )
             self.assertEqual(outcome2, "verified-existing")
 
-        # Backfilling an older version when a higher published release exists sets make_latest="false".
+        # Backfilling an older version when a higher published release (including +build metadata)
+        # exists — or is published during upload — sets make_latest="false".
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             make_workspace(root, version="1.0.2")
@@ -839,7 +947,14 @@ class PublishLifecycleTests(unittest.TestCase):
             notes.write_text("# v1.0.2\n", encoding="utf-8")
 
             api_old = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.0.2", commit)
-            api_old.releases.append({"id": 60, "tag_name": "v1.2.3", "draft": False, "prerelease": False, "assets": []})
+            # Published concurrently during asset upload with SemVer build metadata!
+            api_old.on_after_upload = lambda client, name: (
+                client.releases.append(
+                    {"id": 60, "tag_name": "v2.0.0+build.1", "draft": False, "prerelease": False, "assets": []}
+                )
+                if name == "SHA256SUMS"
+                else None
+            )
             outcome = release_check.publish_release(
                 repo="ferrum-edge/ferrum-alloy",
                 tag="v1.0.2",
@@ -978,7 +1093,7 @@ class PublishLifecycleTests(unittest.TestCase):
             )
             self.assertIn("Generated notes for v1.2.3", api.releases[0]["body"])
 
-            # Workflow-owned draft resumes cleanly.
+            # Workflow-owned draft for THIS (tag, sha) resumes cleanly.
             missing.parent.mkdir(parents=True)
             missing.write_text("Notes\n", encoding="utf-8")
             api_wf = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
@@ -987,7 +1102,7 @@ class PublishLifecycleTests(unittest.TestCase):
                     "id": 101,
                     "tag_name": "v1.2.3",
                     "name": "v1.2.3",
-                    "body": f"{release_check.WORKFLOW_DRAFT_MARKER}\npartial",
+                    "body": f"{release_check.workflow_draft_marker('v1.2.3', commit)}\npartial",
                     "draft": True,
                     "prerelease": False,
                     "upload_url": "https://uploads.github.com/repos/ferrum-edge/ferrum-alloy/releases/101/assets{?name,label}",
@@ -1008,6 +1123,32 @@ class PublishLifecycleTests(unittest.TestCase):
                 ),
                 "resumed-draft",
             )
+
+            # A retargeted draft carrying another tag/sha's marker is refused untouched.
+            api_retargeted = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            api_retargeted.releases.append(
+                {
+                    "id": 102,
+                    "tag_name": "v1.2.3",
+                    "name": "v1.2.3",
+                    "body": f"{release_check.workflow_draft_marker('v1.2.2', other_commit)}\nretargeted",
+                    "draft": True,
+                    "prerelease": False,
+                    "upload_url": "https://uploads.github.com/repos/ferrum-edge/ferrum-alloy/releases/102/assets{?name,label}",
+                    "assets": [],
+                }
+            )
+            with self.assertRaisesRegex(release_check.ReleaseError, "not owned by this workflow run"):
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api_retargeted,
+                )
+            self.assertFalse(any(m in ("DELETE", "PATCH") for m, _ in api_retargeted.calls))
 
             # Tag moved after upload and before PATCH fails before PATCH.
             api_move = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
@@ -1063,6 +1204,12 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         uses = collect_step_fields(flow_uses, "uses")
         self.assertIn("actions/checkout@v7", uses)
 
+        # YAML anchors and aliases supported by GitHub Actions must parse cleanly.
+        aliased = parse_workflow_yaml(
+            "x-common: &shared\n  run: echo ok\njobs:\n  demo:\n    steps:\n      - *shared\n"
+        )
+        self.assertEqual(collect_step_fields(aliased, "run"), ["echo ok"])
+
     def test_triggers_concurrency_and_least_privilege_permissions(self):
         # YAML 1.1 parsers may parse bare `on:` as boolean True (or JSON key "true").
         on_block = self.wf.get("on", self.wf.get(True, self.wf.get("true")))
@@ -1113,24 +1260,51 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual(jobs["sbom"]["outputs"]["artifact_id"], "${{ steps.upload.outputs.artifact-id }}")
 
         attest_steps = jobs["attest"]["steps"]
-        attest_dl = next(s for s in attest_steps if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+        dl_idx = next(
+            i for i, s in enumerate(attest_steps) if str(s.get("uses", "")).startswith("actions/download-artifact@")
+        )
+        verify_idx = next(i for i, s in enumerate(attest_steps) if s.get("name") == "Verify SHA256SUMS")
+        attest_idx = next(
+            i
+            for i, s in enumerate(attest_steps)
+            if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
+        )
+        self.assertLess(dl_idx, verify_idx)
+        self.assertLess(verify_idx, attest_idx)
+
+        attest_dl = attest_steps[dl_idx]
+        verify_step = attest_steps[verify_idx]
+        attest_action = attest_steps[attest_idx]
         self.assertEqual((attest_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
-        verify_step = next(s for s in attest_steps if s.get("name") == "Verify SHA256SUMS")
+        self.assertNotIn("if", verify_step)
+        self.assertFalse(verify_step.get("continue-on-error", False))
         verify_run = str(verify_step["run"])
         self.assertIn('if [ ! -f "$expected" ] || [ -L "$expected" ]; then', verify_run)
         self.assertIn('if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then', verify_run)
         self.assertGreaterEqual(verify_run.count("exit 1"), 3)
-
-        attest_action = next(
-            s for s in attest_steps if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
-        )
         self.assertIs((attest_action.get("with") or {}).get("create-storage-record"), False)
 
+        self.assertEqual(
+            jobs["release"]["concurrency"],
+            {"group": "release-publish", "cancel-in-progress": False},
+        )
         release_steps = jobs["release"]["steps"]
-        release_dl = next(s for s in release_steps if str(s.get("uses", "")).startswith("actions/download-artifact@"))
-        self.assertEqual((release_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
-        publish_step = next(s for s in release_steps if "ci/release_check.py publish" in str(s.get("run", "")))
-        self.assertIn('--notes "docs/releases/${RELEASE_TAG}.md"', str(publish_step["run"]))
+        rel_dl_idx = next(
+            i for i, s in enumerate(release_steps) if str(s.get("uses", "")).startswith("actions/download-artifact@")
+        )
+        rel_verify_idx = next(i for i, s in enumerate(release_steps) if s.get("name") == "Verify SHA256SUMS")
+        rel_pub_idx = next(
+            i for i, s in enumerate(release_steps) if "ci/release_check.py publish" in str(s.get("run", ""))
+        )
+        self.assertLess(rel_dl_idx, rel_verify_idx)
+        self.assertLess(rel_verify_idx, rel_pub_idx)
+        self.assertNotIn("if", release_steps[rel_verify_idx])
+        self.assertFalse(release_steps[rel_verify_idx].get("continue-on-error", False))
+        self.assertEqual(
+            (release_steps[rel_dl_idx].get("with") or {}).get("artifact-ids"),
+            "${{ needs.sbom.outputs.artifact_id }}",
+        )
+        self.assertIn('--notes "docs/releases/${RELEASE_TAG}.md"', str(release_steps[rel_pub_idx]["run"]))
 
 
 if __name__ == "__main__":
