@@ -81,11 +81,13 @@ pins Ferrum Edge `v1.0.1` (`a2974b9f1594de32fec3722612f899946486a8ab`) across 35
 vendored files: the two gateway vocabularies, the `mcp-openapi-bridge`
 vocabulary with its schema and four fixtures, the `diagnostic-ref`,
 `diagnostic-report`, and `service-manifest` v1 schemas, and the 24 shared
-diagnostic-finding, diagnostic-ref, and service-manifest fixtures. Relative to
-the prior `0.9.21` pin, no `X-Gateway-Error` token, token meaning, or gateway
-header entry changed, `diagnostic-report` and `service-manifest` v1 updated
-their owner provenance to released Alloy `v0.1.0`, and `mcp-openapi-bridge`
-was adopted for automated constant-parity checks.
+diagnostic-finding, diagnostic-ref, and service-manifest fixtures. Relative to the prior `0.9.21` pin, no `X-Gateway-Error` token, token meaning,
+`ErrorClass`, or gateway header name, role, or direction changed (while
+`vocabularies/gateway-headers.json` added `v1.0.0` `edge_behavior` notes on
+`ETag` and `If-Match` for admin TLS/restore conditional writes),
+`diagnostic-report` and `service-manifest` v1 updated their owner provenance to
+released Alloy `v0.1.0`, and `mcp-openapi-bridge` was adopted for automated
+constant-parity checks.
 
 ## Service manifest schema
 

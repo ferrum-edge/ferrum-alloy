@@ -37,9 +37,10 @@ From `1.0.0` onward:
     `ServiceManifest`, `FieldError`, `ValidationErrors`, `CheckError`,
     `CheckResult`, `GatewayContext`, `PeerTrust`, `GatewayVerification`, and
     diagnostics model structs/enums). *Migration:* add wildcard (`..` / `_`)
-    arms when matching public enums, and construct structs via their provided
-    constructors, builders, or `Default::default()` + field updates rather
-    than struct literals.
+    arms when matching public enums, parse `ServiceManifest` via
+    `ServiceManifest::from_toml` (or serde deserialization), and construct
+    other structs via their provided constructors, builders, or
+    `Default::default()` + field updates rather than struct literals.
   - Removed `AlloyClient::inner()`. *Migration:* send outbound requests via
     `AlloyClient::request` / `AlloyClient::execute`, or build a separate
     `reqwest::Client` when Alloy instrumentation and propagation are not

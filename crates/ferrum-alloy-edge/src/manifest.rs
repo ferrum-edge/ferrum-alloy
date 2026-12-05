@@ -8,8 +8,8 @@
 //! from Git only, starting with the tag `v0.1.0`.
 //! `ferrum-alloy edge export` turns the manifest into Ferrum Edge file-mode
 //! configuration or GitForgeOps resources using Edge's *existing*
-//! file-mode schema; hosted CI validates exports against supported Edge
-//! v0.9.21 and v0.9.20.
+//! file-mode schema; hosted CI validates exports against every supported
+//! Ferrum Edge `1.x` release in `docs/compatibility.json`.
 //! Edge does not consume the manifest. See `docs/shared-contract-qualification.md`;
 //! current wire fields and validation bounds are unchanged.
 //!

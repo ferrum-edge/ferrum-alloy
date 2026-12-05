@@ -59,8 +59,8 @@ jobs:
           fi
           current=$(jq -er .edge.release docs/compatibility.json)
           newest=$(printf '%s\n%s\n' "$current" "$tag" | sort -V | tail -n 1)
-          if [ "$tag" = "$current" ] || [ "$newest" != "$tag" ]; then
-            echo "Edge $tag is not newer than the baseline $current."
+          if [ "$newest" != "$tag" ]; then
+            echo "Edge $tag is older than the baseline $current."
             exit 0
           fi
           prev_tag=$(printf '%s\n' "$releases" | awk -v t="$tag" '$0 != t' | tail -n 1)
@@ -68,16 +68,48 @@ jobs:
             echo "::error::Unexpected previous Edge release tag: $prev_tag"
             exit 1
           fi
-          branch="edge-bump/$tag"
+          desired_releases=$(jq -cn --arg tag "$tag" --arg prev "$prev_tag" \
+            '[$tag] + (if $prev != "" then [$prev] else [] end)')
+          current_releases=$(jq -ce '[.edge_support.tested[].release]' docs/compatibility.json)
+          if [ "$tag" = "$current" ] && { [ -z "$prev_tag" ] || [ "$desired_releases" = "$current_releases" ]; }; then
+            echo "Edge support window $current_releases is already up to date."
+            exit 0
+          fi
+          if [ "$tag" = "$current" ]; then
+            branch="edge-bump/$tag-prev-$prev_tag"
+          else
+            branch="edge-bump/$tag"
+          fi
           # A branch without a pull request (an earlier run that failed after
-          # pushing) gets its pull request now; any pull request, open or
-          # closed, means the release was already proposed.
+          # pushing) gets its pull request now. If an open pull request exists
+          # with zero CI runs for its head SHA (CI dispatch failed after PR
+          # creation), verify the branch's pin and retry CI dispatch. Any
+          # closed/merged pull request, or an open pull request that already
+          # started CI, means this update was already proposed.
           existing=false
+          pr_exists=false
+          open_pr_sha=""
           if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-            prs=$(gh pr list --head "$branch" --state all --json number --jq length)
-            if [ "$prs" != 0 ]; then
-              echo "$branch already has a pull request."
-              exit 0
+            prs_json=$(gh pr list --head "$branch" --state all --json number,state,headRefOid)
+            pr_count=$(jq length <<<"$prs_json")
+            if [ "$pr_count" != 0 ]; then
+              open_pr_num=$(jq -r 'map(select(.state == "OPEN")) | .[0].number // empty' <<<"$prs_json")
+              if [ -z "$open_pr_num" ]; then
+                echo "$branch already has a closed or merged pull request."
+                exit 0
+              fi
+              open_pr_sha=$(jq -r 'map(select(.state == "OPEN")) | .[0].headRefOid // empty' <<<"$prs_json")
+              if ! [[ "$open_pr_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Unexpected head SHA for open PR #$open_pr_num: $open_pr_sha"
+                exit 1
+              fi
+              ci_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$open_pr_sha&per_page=1" --jq '.total_count')
+              if [ "$ci_runs" != 0 ]; then
+                echo "$branch already has open pull request #$open_pr_num with CI runs."
+                exit 0
+              fi
+              echo "Open pull request #$open_pr_num on $branch has no CI runs for $open_pr_sha; will verify pin and retry CI dispatch."
+              pr_exists=true
             fi
             existing=true
           fi
@@ -142,13 +174,18 @@ jobs:
             RESOLVED_IMAGE="$EDGE_IMAGE_REPO@$rdigest"
           }
 
-          resolve_and_verify "$tag"
-          commit="$RESOLVED_COMMIT"
-          image="$RESOLVED_IMAGE"
+          if [ "$tag" = "$current" ]; then
+            commit=$(jq -er .edge.source_commit docs/compatibility.json)
+            image=$(jq -er .edge.image docs/compatibility.json)
+          else
+            resolve_and_verify "$tag"
+            commit="$RESOLVED_COMMIT"
+            image="$RESOLVED_IMAGE"
+          fi
 
           # Resolve the true second-newest published 1.x release so a multi-release
-          # gap (e.g. v1.0.2 and v1.0.3 both shipping before Alloy bumps) never
-          # skips the intermediate release.
+          # gap (e.g. v1.0.2 and v1.0.3 both shipping before Alloy bumps) or a
+          # delayed older 1.x release never skips the second support slot.
           prev_commit=""
           prev_image=""
           if [ -n "$prev_tag" ]; then
@@ -164,6 +201,7 @@ jobs:
 
           {
             echo "tag=$tag"
+            echo "current=$current"
             echo "previous=$prev_tag"
             echo "previous_commit=$prev_commit"
             echo "previous_image=$prev_image"
@@ -171,6 +209,8 @@ jobs:
             echo "image=$image"
             echo "branch=$branch"
             echo "existing=$existing"
+            echo "pr_exists=$pr_exists"
+            echo "open_pr_sha=$open_pr_sha"
           } >> "$GITHUB_OUTPUT"
 
       - name: Rewrite the pin
@@ -268,6 +308,7 @@ jobs:
         if: steps.find.outputs.tag != ''
         env:
           TAG: ${{ steps.find.outputs.tag }}
+          CURRENT: ${{ steps.find.outputs.current }}
           PREVIOUS: ${{ steps.find.outputs.previous }}
           PREV_COMMIT: ${{ steps.find.outputs.previous_commit }}
           PREV_IMAGE: ${{ steps.find.outputs.previous_image }}
@@ -275,20 +316,35 @@ jobs:
           IMAGE: ${{ steps.find.outputs.image }}
           BRANCH: ${{ steps.find.outputs.branch }}
           EXISTING: ${{ steps.find.outputs.existing }}
+          PR_EXISTS: ${{ steps.find.outputs.pr_exists }}
+          OPEN_PR_SHA: ${{ steps.find.outputs.open_pr_sha }}
         run: |
           set -euo pipefail
+          if [ "$TAG" = "$CURRENT" ]; then
+            title="Update Ferrum Edge $TAG support window with $PREVIOUS"
+          else
+            title="Pin Ferrum Edge $TAG"
+          fi
           if [ "$EXISTING" != true ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git switch -c "$BRANCH"
-            git commit -am "Pin Ferrum Edge $TAG"
+            git commit -am "$title"
             git push origin "HEAD:refs/heads/$BRANCH"
           else
-            # An earlier run pushed this branch; open its pull request only if
-            # its full edge_support.tested matrix and baseline match the
-            # releases this run just verified (compared as parsed JSON so
-            # array order is significant while object key order is not).
+            # An earlier run pushed this branch; open its pull request (or retry
+            # CI dispatch) only if its compatibility.json parses as a single JSON
+            # object whose baseline and full edge_support.tested matrix match the
+            # releases this run just verified (array order is significant while
+            # object key order is not).
             git fetch --no-tags --depth 1 origin "refs/heads/$BRANCH"
+            if [ "$PR_EXISTS" = true ]; then
+              fetched_sha=$(git rev-parse FETCH_HEAD)
+              if [ "$fetched_sha" != "$OPEN_PR_SHA" ]; then
+                echo "::error::$BRANCH moved to $fetched_sha (open PR head was $OPEN_PR_SHA); refusing to dispatch CI."
+                exit 1
+              fi
+            fi
             expected_json=$(jq -cn \
               --arg tag "$TAG" --arg commit "$COMMIT" --arg image "$IMAGE" \
               --arg prev "$PREVIOUS" --arg pcommit "$PREV_COMMIT" --arg pimage "$PREV_IMAGE" \
@@ -298,47 +354,59 @@ jobs:
                   + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end))
               }')
             if ! git show FETCH_HEAD:docs/compatibility.json \
-              | jq -e --argjson expected "$expected_json" \
-                '({edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}) == $expected' \
+              | jq -se --argjson expected "$expected_json" \
+                'length == 1 and (.[0] | type == "object") and (.[0] | {edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}) == $expected' \
                 > /dev/null; then
               pushed_summary=$(git show FETCH_HEAD:docs/compatibility.json \
-                | jq -c '{edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}')
+                | jq -sc 'map(if type == "object" then {edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested} else . end)' || true)
               echo "::error::$BRANCH pins $pushed_summary, not verified $expected_json"
               exit 1
             fi
           fi
 
-          body="$RUNNER_TEMP/edge-bump.md"
-          {
-            echo "## Summary"
-            echo
-            if [ -n "$PREVIOUS" ]; then
-              echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, sets $PREVIOUS as the second supported 1.x release, and drops any older entry."
-            else
-              echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline."
-            fi
-            echo
-            echo "- Source commit: $COMMIT"
-            echo "- Image (multi-arch index): $IMAGE"
-            echo "- Signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
-            if [ -n "$PREVIOUS" ]; then
-              echo "- Previous supported 1.x release: $PREVIOUS ($PREV_COMMIT, $PREV_IMAGE)"
-            fi
-            echo
-            echo "## Before this merges"
-            echo
-            echo "- [ ] The image digest(s) were verified with Cosign (see the Edge release bump run log)."
-            echo "- [ ] Work through the re-audit checklist in docs/compatibility.md and record the result in the revision table of docs/edge-contract-inventory.md."
-            echo "- [ ] Mirror any new X-Gateway-Error token in contract::GATEWAY_ERROR_TOKENS, catalog::EDGE_GATEWAY_ERROR_TOKENS, and rule alloy.r007."
-            echo "- [ ] Bump PIN and re-verify vocabularies: move contracts/ferrum-contracts/PIN to the matching contracts-edge-* tag and re-verify the vendored vocabularies (see contracts/README.md)."
-            echo "- [ ] Update the prose in docs/compatibility.md and the docs that name Edge releases."
-            echo "- [ ] The Ferrum Edge end-to-end and Generated Edge configuration validates jobs pass for every supported release."
-            echo
-            echo "## Test plan"
-            echo
-            echo "CI on this branch (started by the bump workflow): crates/ferrum-alloy-edge/tests/pairing.rs, the CLI edge_contract test, and the Edge jobs for each supported release."
-          } > "$body"
-          gh pr create --draft --base main --head "$BRANCH" --title "Pin Ferrum Edge $TAG" --body-file "$body"
+          if [ "$PR_EXISTS" != true ]; then
+            body="$RUNNER_TEMP/edge-bump.md"
+            {
+              echo "## Summary"
+              echo
+              if [ "$TAG" = "$CURRENT" ]; then
+                echo "Ferrum Edge $PREVIOUS is now published as the second newest 1.x release alongside baseline $TAG. This draft updates \`edge_support.tested\` to [$TAG, $PREVIOUS] and drops any older entry."
+              elif [ -n "$PREVIOUS" ]; then
+                echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, sets $PREVIOUS as the second supported 1.x release, and drops any older entry."
+              else
+                echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline."
+              fi
+              echo
+              echo "- Baseline release: $TAG ($COMMIT, $IMAGE)"
+              if [ "$TAG" != "$CURRENT" ]; then
+                echo "- Baseline signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
+              else
+                echo "- Baseline signature: reused from the already-pinned baseline in docs/compatibility.json"
+              fi
+              if [ -n "$PREVIOUS" ]; then
+                echo "- Previous supported 1.x release: $PREVIOUS ($PREV_COMMIT, $PREV_IMAGE)"
+                if [ "$PREVIOUS" != "$CURRENT" ]; then
+                  echo "- Previous signature: verified with Cosign against Edge's release workflow for $PREVIOUS at $PREV_COMMIT"
+                else
+                  echo "- Previous signature: reused from the already-pinned baseline in docs/compatibility.json"
+                fi
+              fi
+              echo
+              echo "## Before this merges"
+              echo
+              echo "- [ ] Newly resolved image digest(s) were verified with Cosign (see the Edge release bump run log)."
+              echo "- [ ] Work through the re-audit checklist in docs/compatibility.md and record the result in the revision table of docs/edge-contract-inventory.md."
+              echo "- [ ] Mirror any new X-Gateway-Error token in contract::GATEWAY_ERROR_TOKENS, catalog::EDGE_GATEWAY_ERROR_TOKENS, and rule alloy.r007."
+              echo "- [ ] Bump PIN and re-verify vocabularies: move contracts/ferrum-contracts/PIN to the matching contracts-edge-* tag and re-verify the vendored vocabularies (see contracts/README.md)."
+              echo "- [ ] Update the prose in docs/compatibility.md and the docs that name Edge releases."
+              echo "- [ ] The Ferrum Edge end-to-end and Generated Edge configuration validates jobs pass for every supported release."
+              echo
+              echo "## Test plan"
+              echo
+              echo "CI on this branch (started by the bump workflow): crates/ferrum-alloy-edge/tests/pairing.rs, the CLI edge_contract test, and the Edge jobs for each supported release."
+            } > "$body"
+            gh pr create --draft --base main --head "$BRANCH" --title "$title" --body-file "$body"
+          fi
 
           # A pull request opened with GITHUB_TOKEN starts no pull_request runs,
           # so start CI on the branch explicitly.
