@@ -22,7 +22,8 @@ under the [stability policy](docs/release.md#stability-policy).
 - `docs/agent-tools.md` now says that the exported `x-ferrum-mcp` selection
   governs a direct Edge import only. Ferrum Nexus strips it, with any
   embedded `x-ferrum-plugins`, from the document it submits to the gateway
-  (its catalog still shows the uploaded document), and publishes the
+  (its catalog renders the uploaded revision and keeps those extensions),
+  and publishes the
   operations the provider selects in its publish form, whose picker
   preselects every `GET` and prefills tool names and descriptions from the
   OpenAPI operation, not from the `x-ferrum-mcp` marks.
