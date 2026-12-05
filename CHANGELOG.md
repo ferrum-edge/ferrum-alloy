@@ -77,8 +77,9 @@ From `1.0.0` onward:
   `post`, `delete`, `options`, `head`, `patch`, or `trace`).
 - **Ferrum Edge 1.0+ support floor:** Ferrum Edge `0.x` releases are removed
   from `docs/compatibility.json` and pre-1.0 Edge `0.9` parity branches are
-  retired. *Migration:* upgrade Ferrum Edge to `v1.0.1` or newer when
-  upgrading to Alloy `1.0.0`.
+  retired. *Migration:* when pairing Alloy `1.0.0` with Ferrum Edge, upgrade
+  Ferrum Edge to a supported `1.x` release listed in `docs/compatibility.json`
+  (`v1.0.1` at release).
 
 ### Added
 

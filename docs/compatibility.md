@@ -1,6 +1,6 @@
 # Compatibility
 
-This page records the supported pairing and its qualification limits. From Alloy `1.0.0`, the supported Ferrum Edge floor is Ferrum Edge `1.0` and newer (`0.x` Edge releases are unsupported); the initial `1.0.0` pairing is Ferrum Edge **v1.0.1** with the `contracts-edge-1.0.1` pin. Coverage listed below describes the existing gates. Edge's broader protocol support, such as HTTP/3, gRPC, and mesh modes, does **not** imply Alloy support.
+This page records the supported pairing and its qualification limits. From Alloy `1.0.0`, Alloy's qualified Ferrum Edge support window covers only the configured Ferrum Edge `1.x` release(s) in [compatibility.json](compatibility.json) (`0.x` Edge releases are unsupported); the initial `1.0.0` pairing is Ferrum Edge **v1.0.1** with the `contracts-edge-1.0.1` pin. Coverage listed below describes the existing gates. Edge's broader protocol support, such as HTTP/3, gRPC, and mesh modes, does **not** imply Alloy support.
 
 The same pairing in machine-readable form is in [compatibility.json](compatibility.json).
 
