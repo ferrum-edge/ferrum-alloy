@@ -31,11 +31,20 @@ under the [stability policy](docs/release.md#stability-policy).
   and the traces variable still takes precedence over the general one. This
   corrects behavior that contradicted the documentation
   ([stability policy](docs/release.md#stability-policy)). Affected: services
-  that start Alloy's OTLP pipeline with a codec requested but not compiled
-  in; their exports were already uncompressed, so unsetting the variable for
-  the service or setting `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none` (which
-  also overrides a general variable shared with other processes) keeps their
-  current behavior. To compress instead, enable the codec feature (#361).
+  that start Alloy's OTLP pipeline when the deciding variable (the traces
+  variable if it is set and non-empty, otherwise the general one) requests a
+  codec that is not compiled in, or holds any other value, including one that
+  is not valid UTF-8. Previously the exporter skipped such a value: it fell
+  back to the general variable when the skipped value was the traces one, and
+  otherwise exported uncompressed. Where nothing was compressed before,
+  unsetting the variable for the service or setting
+  `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none` (which also overrides a general
+  variable shared with other processes) keeps the current behavior. A build
+  with a codec compiled in that paired a rejected traces value with a working
+  general one (for example traces `zstd` or an unknown value with general
+  `gzip` in a `gzip-http` build) exported with the general codec; clearing the
+  traces variable keeps that, while setting it to `none` switches those
+  exports to uncompressed. To compress, enable the codec feature (#361).
 
 ## [1.0.0] - 2026-12-04
 
