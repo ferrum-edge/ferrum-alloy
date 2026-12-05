@@ -17,6 +17,21 @@ under the [stability policy](docs/release.md#stability-policy).
   `docs/releases/<tag>.md` (when present as a non-empty regular file, or
   GitHub's generated release notes).
 
+### Fixed
+
+- `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION`
+  set to `gzip`, `zstd`, or another unsupported value now fails startup when
+  OTLP export is enabled, with an error that names the variable, as
+  `docs/configuration.md` documents. Previously the exporter skipped the
+  value without a visible warning and exported uncompressed. `none` and unset
+  or empty variables are still accepted, and the traces variable still takes
+  precedence over the general one. This corrects behavior that contradicted
+  the documentation ([stability policy](docs/release.md#stability-policy)).
+  Affected: services with OTLP export enabled whose environment requests a
+  codec; their exports were already uncompressed. To adapt, unset the
+  variable for the service or set `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none`,
+  which also overrides a general variable shared with other processes (#361).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Alloy, distributed from Git only as the

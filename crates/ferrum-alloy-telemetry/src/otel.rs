@@ -213,12 +213,18 @@ pub const SCOPE_NAME: &str = "ferrum-alloy-telemetry";
 
 impl OtelPipeline {
     /// Starts an OTLP/HTTP (protobuf) pipeline.
+    ///
+    /// Exports are never compressed. A compression codec requested through
+    /// `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or
+    /// `OTEL_EXPORTER_OTLP_COMPRESSION` (the first set, non-empty one wins)
+    /// is rejected with [`OtelError::Config`]; `none` is accepted.
     pub fn otlp(
         resource: &ServiceResource,
         config: &OtlpConfig,
         metrics: Arc<Metrics>,
     ) -> Result<Self, OtelError> {
         config.validate()?;
+        validate_environment_compression()?;
         let endpoint = config.endpoint.clone();
         let timeout = Duration::from_millis(config.timeout_ms);
         let retries = config.max_export_retries;
@@ -373,6 +379,49 @@ fn validate_environment_endpoint() -> Result<(), String> {
             validate_endpoint(value).map_err(|error| error.to_string())?;
             return Ok(());
         }
+    }
+    Ok(())
+}
+
+/// The compression variables the exporter reads, in its precedence order.
+const COMPRESSION_ENV_VARS: [&str; 2] = [
+    "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
+    "OTEL_EXPORTER_OTLP_COMPRESSION",
+];
+
+/// Refuses a compression request that this build cannot honour.
+///
+/// No compression codec is compiled into the exporter. Left to itself, the
+/// exporter skips an unusable value and exports uncompressed, and its
+/// warning is not emitted in this build, so the setting would be silently
+/// ignored. The first set, non-empty variable decides, as in the exporter:
+/// `none` (any case) is accepted; anything else fails startup.
+fn validate_environment_compression() -> Result<(), OtelError> {
+    validate_compression_vars(|name| std::env::var_os(name))
+}
+
+fn validate_compression_vars(
+    read: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), OtelError> {
+    for name in COMPRESSION_ENV_VARS {
+        let Some(value) = read(name) else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        let codec = value.to_str().map(str::to_ascii_lowercase);
+        let requested = match codec.as_deref() {
+            Some("none") => return Ok(()),
+            // Name only the codecs the exporter knows; never echo other
+            // values.
+            Some(codec @ ("gzip" | "zstd")) => format!("{name}={codec}"),
+            _ => format!("{name} has an unsupported value"),
+        };
+        return Err(OtelError::Config(format!(
+            "{requested}: OTLP compression is not compiled into this build; \
+             unset the variable or set it to `none` (exports are uncompressed)"
+        )));
     }
     Ok(())
 }
@@ -1426,5 +1475,90 @@ mod tests {
         assert_eq!(metrics.telemetry_spans_exported.load(Ordering::Relaxed), 1);
         let after = processor.force_flush();
         assert!(matches!(after, Err(OTelSdkError::AlreadyShutdown)));
+    }
+
+    fn compression(vars: &[(&str, &str)]) -> Result<(), OtelError> {
+        let vars: Vec<(String, std::ffi::OsString)> = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).into()))
+            .collect();
+        validate_compression_vars(|name| {
+            vars.iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, value)| value.clone())
+        })
+    }
+
+    #[test]
+    fn compression_variables_accept_unset_empty_and_none() {
+        assert!(compression(&[]).is_ok());
+        assert!(compression(&[("OTEL_EXPORTER_OTLP_COMPRESSION", "")]).is_ok());
+        assert!(compression(&[("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "")]).is_ok());
+        assert!(compression(&[("OTEL_EXPORTER_OTLP_COMPRESSION", "none")]).is_ok());
+        assert!(compression(&[("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "NONE")]).is_ok());
+    }
+
+    #[test]
+    fn compression_variables_reject_a_codec_naming_the_variable() {
+        for (name, value, codec) in [
+            ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip", "gzip"),
+            ("OTEL_EXPORTER_OTLP_COMPRESSION", "ZSTD", "zstd"),
+            ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "zstd", "zstd"),
+            ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "Gzip", "gzip"),
+        ] {
+            let error = compression(&[(name, value)]).unwrap_err();
+            assert!(matches!(error, OtelError::Config(_)), "{error:?}");
+            let message = error.to_string();
+            assert!(message.contains(&format!("{name}={codec}")), "{message}");
+            assert!(
+                message.contains("not compiled into this build"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn compression_variables_never_echo_an_unknown_value() {
+        let error = compression(&[("OTEL_EXPORTER_OTLP_COMPRESSION", "sentinel-value")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("OTEL_EXPORTER_OTLP_COMPRESSION has an unsupported value"),
+            "{error}"
+        );
+        assert!(!error.contains("sentinel-value"), "{error}");
+    }
+
+    #[test]
+    fn compression_variables_follow_the_exporter_precedence() {
+        // The traces variable wins over the general one, in both directions.
+        assert!(
+            compression(&[
+                ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "none"),
+                ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
+            ])
+            .is_ok()
+        );
+        let error = compression(&[
+            ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "gzip"),
+            ("OTEL_EXPORTER_OTLP_COMPRESSION", "none"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=gzip"),
+            "{error}"
+        );
+        // An empty traces variable defers to the general one.
+        let error = compression(&[
+            ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", ""),
+            ("OTEL_EXPORTER_OTLP_COMPRESSION", "zstd"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("OTEL_EXPORTER_OTLP_COMPRESSION=zstd"),
+            "{error}"
+        );
     }
 }
