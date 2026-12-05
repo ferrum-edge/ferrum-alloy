@@ -1225,6 +1225,20 @@ fn edge_export_writes_reviewable_artifacts_without_overwriting() {
         tree.join("resources/ferrum/proxies/orders-api.yaml")
             .is_file()
     );
+    // The OTLP endpoint is brokered: the tree holds a placeholder, and the
+    // command names the slot to seed and where its value comes from.
+    let otel =
+        std::fs::read_to_string(tree.join("resources/ferrum/plugins/orders-api-otel-tracing.yaml"))
+            .unwrap();
+    assert!(
+        otel.contains("endpoint: \"${gh-env-secret:alloc=require}\""),
+        "{otel}"
+    );
+    assert!(!otel.contains("otel-collector"), "{otel}");
+    let seed = "seed GitForgeOps broker slot \
+                ferrum/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint \
+                with gateway.otel_endpoint from ";
+    assert!(stderr(&output).contains(seed), "{}", stderr(&output));
     let again = run(&[
         "edge",
         "export",

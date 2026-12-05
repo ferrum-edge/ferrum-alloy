@@ -126,6 +126,18 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
                     })?;
                 crate::eprint(&format!("wrote {}\n", path.display()));
             }
+            // The tree holds broker placeholders, not the endpoint itself:
+            // name each slot so the operator can seed it before planning.
+            for slot in export::gitforgeops_broker_slots(&resources, &manifest.gateway.namespace) {
+                crate::eprint(&format!(
+                    "seed GitForgeOps broker slot {} with {} from {} ({} holds {})\n",
+                    slot.slot,
+                    slot.manifest_key,
+                    args.manifest.display(),
+                    slot.file,
+                    export::GITFORGEOPS_REQUIRED_PLACEHOLDER,
+                ));
+            }
             Ok(())
         }
     }
