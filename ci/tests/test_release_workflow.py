@@ -1279,6 +1279,68 @@ class ReleaseCheckSbomTests(unittest.TestCase):
                 "pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#examples/my%20app%231",
             )
 
+            # An example omitting [package].version defaults to "0.0.0" in Cargo;
+            # both cargo_metadata and fallback paths must map it to its workspace PURL.
+            (special_dir / "Cargo.toml").write_text('[package]\nname = "example-minimal"\n', encoding="utf-8")
+            (root / "Cargo.lock").write_text(
+                (root / "Cargo.lock")
+                .read_text(encoding="utf-8")
+                .replace('name = "example-minimal"\nversion = "1.2.3"', 'name = "example-minimal"\nversion = "0.0.0"'),
+                encoding="utf-8",
+            )
+            sbom_omitted = sample_trivy_sbom()
+            for comp in sbom_omitted["components"]:
+                if comp.get("name") == "example-minimal":
+                    comp["version"] = "0.0.0"
+                    comp["purl"] = "pkg:cargo/example-minimal@0.0.0"
+            meta_omitted = {
+                "workspace_root": str(root.resolve()),
+                "workspace_members": [
+                    "path+file:///ferrum-alloy#1.2.3",
+                    "path+file:///ferrum-alloy-cli#1.2.3",
+                    "path+file:///example-minimal#0.0.0",
+                ],
+                "packages": [
+                    {
+                        "id": "path+file:///ferrum-alloy#1.2.3",
+                        "name": "ferrum-alloy",
+                        "version": "1.2.3",
+                        "manifest_path": str((root / "crates/ferrum-alloy/Cargo.toml").resolve()),
+                    },
+                    {
+                        "id": "path+file:///ferrum-alloy-cli#1.2.3",
+                        "name": "ferrum-alloy-cli",
+                        "version": "1.2.3",
+                        "manifest_path": str((root / "crates/ferrum-alloy-cli/Cargo.toml").resolve()),
+                    },
+                    {
+                        "id": "path+file:///example-minimal#0.0.0",
+                        "name": "example-minimal",
+                        "version": "0.0.0",
+                        "manifest_path": str((special_dir / "Cargo.toml").resolve()),
+                    },
+                ],
+            }
+            for meta_arg in (meta_omitted, None):
+                sbom_path.write_text(json.dumps(sbom_omitted), encoding="utf-8")
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                    cargo_metadata=meta_arg,
+                )
+                doc_omitted = json.loads(sbom_path.read_text(encoding="utf-8"))
+                ex0 = next(c for c in doc_omitted["components"] if c["name"] == "example-minimal")
+                self.assertEqual(ex0["version"], "0.0.0")
+                self.assertEqual(
+                    ex0["purl"],
+                    "pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#examples/my%20app%231",
+                )
+
     def test_verify_sums_and_cli_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2110,17 +2172,57 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         smoke = dep_steps[smoke_idx]
         self.assertNotIn("if", smoke)
         self.assertNotIn("continue-on-error", smoke)
-        smoke_cmds = active_shell_lines(str(smoke["run"]))
-        self.assertIn("git diff --exit-code -- Cargo.lock", smoke_cmds)
-        self.assertIn('cargo metadata --locked --format-version 1 > "$meta_file"', smoke_cmds)
-        self.assertTrue(any('ci/release_check.py tag --tag "$tag" --metadata "$meta_file"' in c for c in smoke_cmds))
-        self.assertTrue(any("cargo generate-lockfile" in c for c in smoke_cmds))
-        self.assertTrue(any("--locked --offline --format-version 1" in c for c in smoke_cmds))
-        self.assertTrue(any("trivy fs --format cyclonedx --scanners '' --offline-scan --quiet" in c for c in smoke_cmds))
-        self.assertTrue(any('python3 -I ci/release_check.py normalize-sbom' in c and '--metadata "$meta_file"' in c for c in smoke_cmds))
-        self.assertTrue(any("python3 -I ci/release_check.py verify-sums" in c for c in smoke_cmds))
-        self.assertIn('cmp "$sbom_dir/run-1/$sbom_name" "$sbom_dir/run-2/$sbom_name"', smoke_cmds)
-        self.assertIn('cmp "$sbom_dir/run-1/SHA256SUMS" "$sbom_dir/run-2/SHA256SUMS"', smoke_cmds)
+        self.assertEqual(
+            smoke.get("env"),
+            {
+                "RELEASE_REPO": "${{ github.repository }}",
+                "TRIVY_DISABLE_TELEMETRY": "true",
+                "TRIVY_SKIP_VERSION_CHECK": "true",
+            },
+        )
+        self.assertEqual(
+            active_shell_lines(str(smoke["run"])),
+            [
+                "set -euo pipefail",
+                'git show "${GITHUB_SHA}:Cargo.lock" | cmp - Cargo.lock',
+                'stale_dir="$(mktemp -d "$RUNNER_TEMP/stale-lock.XXXXXX")"',
+                'sbom_dir="$(mktemp -d "$RUNNER_TEMP/sbom-smoke.XXXXXX")"',
+                'meta_file="$RUNNER_TEMP/cargo-metadata-smoke.json"',
+                'trap \'rm -rf "$stale_dir" "$sbom_dir" "$meta_file"\' EXIT',
+                'cargo metadata --locked --format-version 1 > "$meta_file"',
+                'version="$(python3 -I -c \'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])\')"',
+                'tag="v${version}"',
+                'python3 -I ci/release_check.py tag --tag "$tag" --metadata "$meta_file" > /dev/null',
+                'mkdir -p "$stale_dir/dep-a/src" "$stale_dir/dep-b/src" "$stale_dir/app/src"',
+                'printf \'[package]\\nname = "dep-a"\\nversion = "0.1.0"\\nedition = "2024"\\n\' > "$stale_dir/dep-a/Cargo.toml"',
+                'printf \'pub fn a() {}\\n\' > "$stale_dir/dep-a/src/lib.rs"',
+                'printf \'[package]\\nname = "dep-b"\\nversion = "0.1.0"\\nedition = "2024"\\n\' > "$stale_dir/dep-b/Cargo.toml"',
+                'printf \'pub fn b() {}\\n\' > "$stale_dir/dep-b/src/lib.rs"',
+                'printf \'[package]\\nname = "app"\\nversion = "0.1.0"\\nedition = "2024"\\n[dependencies]\\ndep-a = { path = "../dep-a" }\\n\' > "$stale_dir/app/Cargo.toml"',
+                'printf \'fn main() {}\\n\' > "$stale_dir/app/src/main.rs"',
+                'cargo generate-lockfile --manifest-path "$stale_dir/app/Cargo.toml" --offline',
+                'cargo metadata --manifest-path "$stale_dir/app/Cargo.toml" --locked --offline --format-version 1 > /dev/null',
+                'printf \'dep-b = { path = "../dep-b" }\\n\' >> "$stale_dir/app/Cargo.toml"',
+                'if cargo metadata --manifest-path "$stale_dir/app/Cargo.toml" --locked --offline --format-version 1 > /dev/null 2>&1; then',
+                'echo "::error::cargo metadata --locked unexpectedly accepted a stale Cargo.lock"',
+                "exit 1",
+                "fi",
+                'git show "${GITHUB_SHA}:Cargo.lock" | cmp - Cargo.lock',
+                'sbom_name="ferrum-alloy-${tag}.cdx.json"',
+                'commit_sha="$(git rev-parse HEAD)"',
+                'commit_ts="$(git show -s --format=%cI "$commit_sha")"',
+                "for i in 1 2; do",
+                'out="$sbom_dir/run-${i}"',
+                'mkdir -p "$out"',
+                "trivy fs --format cyclonedx --scanners '' --offline-scan --quiet --output \"$out/$sbom_name\" Cargo.lock",
+                'python3 -I ci/release_check.py normalize-sbom --input "$out/$sbom_name" --tag "$tag" --version "$version" --commit "$commit_sha" --repo "$RELEASE_REPO" --timestamp "$commit_ts" --metadata "$meta_file"',
+                '(cd "$out" && sha256sum -- "$sbom_name" > SHA256SUMS)',
+                'python3 -I ci/release_check.py verify-sums --dir "$out" --tag "$tag"',
+                "done",
+                'cmp "$sbom_dir/run-1/$sbom_name" "$sbom_dir/run-2/$sbom_name"',
+                'cmp "$sbom_dir/run-1/SHA256SUMS" "$sbom_dir/run-2/SHA256SUMS"',
+            ],
+        )
 
 
 if __name__ == "__main__":

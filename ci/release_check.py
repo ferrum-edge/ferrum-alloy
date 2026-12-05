@@ -658,9 +658,35 @@ def _workspace_member_map(
     cargo_metadata: dict[str, Any] | None = None,
 ) -> dict[tuple[str, str], str]:
     """Map every workspace member's `(name, version)` to its normalized POSIX path."""
+    if cargo_metadata is not None:
+        members = _members_from_cargo_metadata(root, cargo_metadata)
+        root_norm = root.resolve()
+        ws_root_raw = Path(os.path.normpath(str(cargo_metadata["workspace_root"])))
+        ws_member_ids = set(cargo_metadata["workspace_members"])
+        rel_by_dir = {path: rel for rel, path in members}
+        mapping: dict[tuple[str, str], str] = {}
+        for pkg in cargo_metadata["packages"]:
+            pkg_id = pkg.get("id")
+            if pkg_id not in ws_member_ids:
+                continue
+            pkg_dir = Path(os.path.normpath(str(pkg["manifest_path"]))).parent
+            lex_dir = (
+                pkg_dir
+                if pkg_dir.is_relative_to(root_norm)
+                else root_norm / pkg_dir.relative_to(ws_root_raw)
+            )
+            name = pkg.get("name")
+            ver = pkg.get("version")
+            if not isinstance(name, str) or not name or not isinstance(ver, str) or not ver:
+                raise ReleaseError(
+                    f"cargo metadata: workspace member {pkg_id!r} missing name or version"
+                )
+            mapping[(name, ver)] = rel_by_dir[lex_dir]
+        return mapping
+
     ws_version = ((manifest.get("workspace") or {}).get("package") or {}).get("version")
-    mapping: dict[tuple[str, str], str] = {}
-    for rel, member_dir in resolve_workspace_members(root, manifest, cargo_metadata=cargo_metadata):
+    mapping = {}
+    for rel, member_dir in resolve_workspace_members(root, manifest):
         member_toml = member_dir / "Cargo.toml"
         label = "Cargo.toml" if rel == "." else f"{rel}/Cargo.toml"
         _require_regular_file(member_toml, label)
@@ -672,6 +698,9 @@ def _workspace_member_map(
         raw_ver = pkg.get("version")
         if _is_strict_workspace_true(raw_ver):
             ver = ws_version
+        elif raw_ver is None:
+            # Cargo defaults an omitted [package].version to "0.0.0".
+            ver = "0.0.0"
         elif isinstance(raw_ver, str):
             ver = raw_ver
         else:

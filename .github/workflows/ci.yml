@@ -531,9 +531,10 @@ jobs:
           TRIVY_SKIP_VERSION_CHECK: "true"
         run: |
           set -euo pipefail
-          # 1. Confirm Cargo.lock matches the committed blob, passes Cargo's
-          #    locked metadata check, and that stale lockfiles are rejected.
-          git diff --exit-code -- Cargo.lock
+          # 1. Confirm Cargo.lock matches the triggering commit's blob (immune to
+          #    staged or unstaged refreshes), passes Cargo's locked metadata check,
+          #    and that stale lockfiles are rejected.
+          git show "${GITHUB_SHA}:Cargo.lock" | cmp - Cargo.lock
           stale_dir="$(mktemp -d "$RUNNER_TEMP/stale-lock.XXXXXX")"
           sbom_dir="$(mktemp -d "$RUNNER_TEMP/sbom-smoke.XXXXXX")"
           meta_file="$RUNNER_TEMP/cargo-metadata-smoke.json"
@@ -558,9 +559,9 @@ jobs:
             exit 1
           fi
 
-          # 2. Verify two independent pinned Trivy scans of the committed Cargo.lock
-          #    normalize to byte-for-byte identical CycloneDX SBOMs and SHA256SUMS.
-          git diff --exit-code -- Cargo.lock
+          # 2. Verify two independent pinned Trivy scans of the triggering commit's
+          #    Cargo.lock normalize to byte-for-byte identical SBOMs and SHA256SUMS.
+          git show "${GITHUB_SHA}:Cargo.lock" | cmp - Cargo.lock
           sbom_name="ferrum-alloy-${tag}.cdx.json"
           commit_sha="$(git rev-parse HEAD)"
           commit_ts="$(git show -s --format=%cI "$commit_sha")"
