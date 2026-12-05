@@ -1239,6 +1239,17 @@ fn edge_export_writes_reviewable_artifacts_without_overwriting() {
                 ferrum/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint \
                 with gateway.otel_endpoint from ";
     assert!(stderr(&output).contains(seed), "{}", stderr(&output));
+    // The instruction names the slot, never the endpoint it must hold.
+    assert!(
+        !stderr(&output).contains("otel-collector"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        !stdout(&output).contains("otel-collector"),
+        "{}",
+        stdout(&output)
+    );
     let again = run(&[
         "edge",
         "export",

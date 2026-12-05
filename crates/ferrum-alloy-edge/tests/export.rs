@@ -310,6 +310,31 @@ fn gitforgeops_tree_brokers_the_otel_endpoint() {
     assert_eq!(slots[0].file, otel.path);
     assert_eq!(slots[0].manifest_key, "gateway.otel_endpoint");
 
+    // GitForgeOps takes the slot's namespace from the plugin's own
+    // `namespace`, and from the directory only when that is `ferrum`.
+    let slots = gitforgeops_broker_slots(&resources, "staging");
+    assert_eq!(
+        slots[0].slot,
+        "staging/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint"
+    );
+    assert_eq!(
+        slots[0].file,
+        "resources/staging/plugins/orders-api-otel-tracing.yaml"
+    );
+    let mut retail = resources.clone();
+    for plugin in &mut retail.plugin_configs {
+        plugin["namespace"] = json!("retail");
+    }
+    let slots = gitforgeops_broker_slots(&retail, "staging");
+    assert_eq!(
+        slots[0].slot,
+        "retail/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint"
+    );
+    assert_eq!(
+        slots[0].file,
+        "resources/staging/plugins/orders-api-otel-tracing.yaml"
+    );
+
     // The Edge file-mode export has no broker and keeps the literal.
     assert!(file_mode_yaml(&resources).contains(&endpoint));
 }

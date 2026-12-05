@@ -342,6 +342,11 @@ fn plugin_file(namespace: &str, plugin: &Value) -> String {
 
 /// The broker slots a GitForgeOps tree from [`gitforgeops_files`] requires,
 /// one per brokered plugin-config leaf, in file order.
+///
+/// `namespace` is the tree's directory, as passed to [`gitforgeops_files`].
+/// The slot uses the plugin's effective namespace the way GitForgeOps
+/// assigns it: the plugin's own `namespace`, or the directory when that is
+/// the default `ferrum` or absent.
 pub fn gitforgeops_broker_slots(resources: &EdgeResources, namespace: &str) -> Vec<BrokerSlot> {
     let mut slots = Vec::new();
     for plugin in &resources.plugin_configs {
@@ -353,7 +358,8 @@ pub fn gitforgeops_broker_slots(resources: &EdgeResources, namespace: &str) -> V
             if name == plugin_name && plugin.pointer(&format!("/config/{key}")).is_some() {
                 slots.push(BrokerSlot {
                     slot: format!(
-                        "{namespace}/{}/@plugin/{plugin_name}/config/{key}",
+                        "{}/{}/@plugin/{plugin_name}/config/{key}",
+                        effective_namespace(plugin, namespace),
                         resource_id(plugin)
                     ),
                     file: plugin_file(namespace, plugin),
@@ -363,6 +369,16 @@ pub fn gitforgeops_broker_slots(resources: &EdgeResources, namespace: &str) -> V
         }
     }
     slots
+}
+
+/// The namespace GitForgeOps v1.0.1 gives a resource read from
+/// `resources/<directory>/`: its own `namespace` unless that is the
+/// default `ferrum` (or absent), in which case the directory's.
+fn effective_namespace<'a>(resource: &'a Value, directory: &'a str) -> &'a str {
+    match resource.get("namespace").and_then(Value::as_str) {
+        Some(namespace) if namespace != "ferrum" => namespace,
+        _ => directory,
+    }
 }
 
 /// A plugin configuration as GitForgeOps must hold it: every brokered leaf
