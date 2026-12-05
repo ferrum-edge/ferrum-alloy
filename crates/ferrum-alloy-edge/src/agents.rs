@@ -1727,6 +1727,31 @@ fn decoded_literal_run(run: &str, any_raw: &mut bool) -> String {
     }
 }
 
+/// Internal constants and predicates exposed solely for repository-only
+/// contract pairing tests (`crates/ferrum-alloy-edge/tests/pairing.rs`).
+/// Not part of the covered public API (`docs/release.md`).
+#[doc(hidden)]
+pub mod __mcp_bridge_contract {
+    pub const DOCUMENT_KEYS: &[&str] = super::DOCUMENT_KEYS;
+    pub const ENDPOINT_KEYS: &[&str] = super::ENDPOINT_KEYS;
+    pub const SELECTOR_KEYS: &[&str] = super::SELECTOR_KEYS;
+    pub const LIMIT_KEYS: &[&str] = super::LIMIT_KEYS;
+    pub const OPERATION_KEYS: &[&str] = super::OPERATION_KEYS;
+    pub const ANNOTATION_KEYS: &[&str] = super::ANNOTATION_KEYS;
+    pub const HTTP_METHODS: &[&str] = super::HTTP_METHODS;
+    pub const UNBRIDGED_METHODS: &[&str] = super::UNBRIDGED_METHODS;
+    pub const RESERVED_BRIDGE_HEADER_NAMES: &[&str] = super::RESERVED_BRIDGE_HEADER_NAMES;
+    pub const RESERVED_BRIDGE_HEADER_PREFIXES: &[&str] = super::RESERVED_BRIDGE_HEADER_PREFIXES;
+
+    pub fn limit_ceiling(key: &str) -> Option<u64> {
+        super::limit_ceiling(key)
+    }
+
+    pub fn is_reserved_bridge_header(name: &str) -> bool {
+        super::is_reserved_bridge_header(name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

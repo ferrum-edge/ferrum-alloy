@@ -3,29 +3,24 @@
   "record_version": 1,
   "status": "released",
   "alloy": {
-    "version": "0.1.0",
+    "version": "1.0.0",
     "published": true,
-    "tag": "v0.1.0",
+    "tag": "v1.0.0",
     "distribution": "git"
   },
   "edge": {
-    "release": "v0.9.21",
-    "source_commit": "f9915358c8032214f4034a17c28cdf72d14006c3",
-    "image": "ferrumedge/ferrum-edge@sha256:e6b0e4801609ea928b561494c6c5ed518ba97908d6e2dfcb6dd59998eb4f93be",
+    "release": "v1.0.1",
+    "source_commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+    "image": "ferrumedge/ferrum-edge@sha256:c86003cf66cf4906e9c9753f6570525c9b5a477b32eeebdf313a1821e9bce631",
     "mode": "file"
   },
   "edge_support": {
-    "policy": "The latest Ferrum Edge release and the release before it. Older releases are unsupported.",
+    "policy": "The latest Ferrum Edge 1.x release and, when a second published 1.x release exists, the release before it. Ferrum Edge 0.x releases are unsupported from Alloy 1.0.0.",
     "tested": [
       {
-        "release": "v0.9.21",
-        "source_commit": "f9915358c8032214f4034a17c28cdf72d14006c3",
-        "image": "ferrumedge/ferrum-edge@sha256:e6b0e4801609ea928b561494c6c5ed518ba97908d6e2dfcb6dd59998eb4f93be"
-      },
-      {
-        "release": "v0.9.20",
-        "source_commit": "e4a606a00352674daaef08636e3e359e6c48ba18",
-        "image": "ferrumedge/ferrum-edge@sha256:32a0b0574bb2ed105d315888fab12e33242e1cec3ae9f1ae34c1fb4d0c9a2689"
+        "release": "v1.0.1",
+        "source_commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+        "image": "ferrumedge/ferrum-edge@sha256:c86003cf66cf4906e9c9753f6570525c9b5a477b32eeebdf313a1821e9bce631"
       }
     ]
   },

@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "example-bench"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "example-edge-observability"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "example-existing-axum"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "ferrum-alloy-telemetry",
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "example-minimal"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "ferrum-alloy",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "example-openapi-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "ferrum-alloy",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "example-postgres-api"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "ferrum-alloy",
@@ -947,7 +947,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferrum-alloy"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloy-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloy-diagnostics"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloy-edge"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-alloy-telemetry"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",

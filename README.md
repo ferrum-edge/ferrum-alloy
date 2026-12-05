@@ -12,14 +12,14 @@
   <img src="https://img.shields.io/badge/rust-1.94%2B-orange?logo=rust" alt="Rust 1.94+" />
   <img src="https://img.shields.io/badge/edition-2024-orange" alt="Rust edition 2024" />
   <a href="https://docs.rs/axum"><img src="https://img.shields.io/badge/built%20on-Axum-blueviolet" alt="Built on Axum" /></a>
-  <img src="https://img.shields.io/badge/release-v0.1.0%20(pre--1.0)-yellow" alt="Release: v0.1.0 (pre-1.0)" />
+  <img src="https://img.shields.io/badge/release-v1.0.0-green" alt="Release: v1.0.0" />
 </p>
 
 Ferrum Alloy is a batteries-included toolkit for Rust API services built on [Axum](https://docs.rs/axum). It takes care of the repetitive production setup: configuration, errors, health, limits, graceful shutdown, and request telemetry. Handlers, extractors, state, routers, and Tower middleware stay ordinary Axum.
 
 Alloy works on its own. Behind [Ferrum Edge](https://github.com/ferrum-edge/ferrum-edge), it also shows a verified request story shared with the gateway. You can see which gateway span each service span belongs to and whether the gateway's identity was cryptographically verified. You can also see what the evidence does and does not prove about where the time went.
 
-> **v0.1.0, Git-only.** Alloy is distributed from Git tags and is not published to crates.io or any other registry (see the [distribution decision](docs/release.md#distribution-decision)). Before 1.0, Rust APIs may change in any minor release. The shared diagnostic-report and service-manifest v1 wire contracts have an accepted canonical freeze (see [Contracts](#contracts)). [Implementation status](docs/implementation-status.md) lists exactly what is implemented and tested.
+> **v1.0.0, Git-only.** Alloy is distributed from Git tags and is not published to crates.io or any other registry (see the [distribution decision](docs/release.md#distribution-decision)). Tagged 1.x releases follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) under the [stability policy](docs/release.md#stability-policy) and, when paired with Ferrum Edge, support the configured Ferrum Edge `1.x` window in [docs/compatibility.json](docs/compatibility.json) (currently `v1.0.1`). The shared diagnostic-report and service-manifest v1 wire contracts are frozen and pinned to `contracts-edge-1.0.1` (see [Contracts](#contracts)). [Implementation status](docs/implementation-status.md) lists what is implemented and tested.
 
 ## Quick start
 
@@ -105,18 +105,16 @@ Detailed health, metrics, and management OpenAPI/UI always require a configured 
 ## Contracts
 
 [ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts) is the org's central store for shared vocabularies, JSON schemas, and fixtures.
-This repo consumes its gateway-errors and gateway-headers vocabularies, diagnostic-report and diagnostic-ref schemas, and diagnostic-finding, diagnostic-ref, and service-manifest fixtures.
-The adopted tag is [`contracts-edge-0.9.21`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-0.9.21) at `92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f`.
-Alloy owns two contracts published there: `ferrum.diagnostic_report` v1 and `ferrum.service_manifest` v1, both **EXISTING**/implemented (see the [owner/adoption record](docs/shared-contract-qualification.md)). Alloy is released from Git only, starting with the tag `v0.1.0`; no crate is published to a registry (`publish = false`).
-The pin and vendored files live in [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and `contracts/ferrum-contracts/`.
+This repo consumes its `gateway-errors`, `gateway-headers`, and `mcp-openapi-bridge` vocabularies, `diagnostic-report`, `diagnostic-ref`, `service-manifest`, and `vocabulary-mcp-openapi-bridge` schemas, and diagnostic-finding, diagnostic-ref, service-manifest, and `vocabulary-mcp-openapi-bridge` fixtures.
+The adopted tag is [`contracts-edge-1.0.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.0.1) at `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` (SSH-signed tag object `a834ad82cc4c5e987eba122f542e9d3aee90d1b8`).
+Alloy owns two contracts published there: `ferrum.diagnostic_report` v1 and `ferrum.service_manifest` v1, both **EXISTING**/implemented (see the [owner/adoption record](docs/shared-contract-qualification.md)). Alloy is released from Git only (`v1.0.0`); no crate is published to a registry (`publish = false`).
+The pin and vendored files live in [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and `contracts/ferrum-contracts/` (35 pinned files).
 See the [contracts guide](contracts/README.md) for details.
-The report keeps its original v0.9.11 freeze metadata; 0.9.17 adds the `loop_detected` token to the vocabularies and diagnostic-ref schema; 0.9.19, 0.9.20 and 0.9.21 change only the two gateway vocabularies, and the schemas and diagnostic fixtures are unchanged; 0.9.21 also moves two service-manifest fixtures to an `https://` OTLP endpoint. The canonical deployment schemas and fixtures are outside Alloy's adoption scope, which is every file listed in the PIN (28 since the service-manifest fixtures were added for #319; 16 before).
 Shared contract changes land in ferrum-contracts first, then are re-vendored here; shared contracts are never edited locally.
-The previous `contracts-edge-0.9.20` adoption passed on `main` at `3c7a040` by [push CI 41809300101](https://github.com/ferrum-edge/ferrum-alloy/actions/runs/41809300101); the `contracts-edge-0.9.21` adoption, made with the Edge v0.9.21 bump ([#334](https://github.com/ferrum-edge/ferrum-alloy/pull/334)), passed on `main` at `d54999f` by [push CI 45810462627](https://github.com/ferrum-edge/ferrum-alloy/actions/runs/45810462627).
 
 ## Stability
 
-Alloy v0.1.0 is pre-1.0: Rust APIs may change in any minor release. From 1.0.0 onward, tagged releases follow semantic versioning across the public Rust API of the five crates, the `ferrum-alloy` command line and its exit codes, configuration (including the documented `RUST_LOG` and `OTEL_*` variables), the generated project layout and `ferrum-service.toml`, the diagnostic-report and service-manifest v1 wire contracts, and the built-in endpoints and metric names. Upgrading a public dependency (such as `axum`, `tower-layer`/`tower-service`, `sqlx`, `utoipa-axum`, `tracing-subscriber`, or `reqwest`) across an incompatible version, or removing a deprecated item, happens only in a major release, except under the policy's security exception, which takes precedence over its other rules; raising the MSRV (now 1.94) is a minor release, never a patch. Manifest checks that mirror Ferrum Edge's own admission rules may change, in minor releases, as the supported Edge window rolls. The [stability policy](docs/release.md#stability-policy) lists what is and is not covered, forward-only starter migrations, the deprecation process, and the 1.x support window.
+From `1.0.0` onward, tagged releases follow semantic versioning across the public Rust API of the five crates, the `ferrum-alloy` command line and its exit codes, configuration (including the documented `RUST_LOG` and `OTEL_*` variables), the generated project layout and `ferrum-service.toml`, the diagnostic-report and service-manifest v1 wire contracts, and the built-in endpoints and metric names. Upgrading a public dependency (such as `axum`, `tower-layer`/`tower-service`, `sqlx`, `utoipa-axum`, `tracing-subscriber`, or `reqwest`) across an incompatible version, or removing a deprecated item, happens only in a major release, except under the policy's security exception, which takes precedence over its other rules; raising the MSRV (now 1.94) is a minor release, never a patch. Manifest checks that mirror Ferrum Edge's own admission rules may change, in minor releases, as the supported Edge window rolls. The [stability policy](docs/release.md#stability-policy) lists what is and is not covered, forward-only starter migrations, the deprecation process, and the 1.x support window.
 
 ## Development
 

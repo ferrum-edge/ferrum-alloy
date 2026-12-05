@@ -43,94 +43,208 @@ jobs:
         id: find
         run: |
           set -euo pipefail
-          tag=$(gh api "repos/$EDGE_REPO/releases/latest" --jq .tag_name)
-          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          # Only consider published, non-draft, non-prerelease Edge 1.x
+          # releases under Alloy 1.x's 1.x-only support policy (never propose 2.x).
+          releases=$(gh api --paginate "repos/$EDGE_REPO/releases?per_page=100" \
+            --jq '.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test("^v1\\.[0-9]+\\.[0-9]+$"))) | .tag_name' \
+            | sort -V)
+          tag=$(printf '%s\n' "$releases" | tail -n 1)
+          if [ -z "$tag" ]; then
+            echo "No published Ferrum Edge 1.x release found."
+            exit 0
+          fi
+          if ! [[ "$tag" =~ ^v1\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Unexpected Edge release tag: $tag"
             exit 1
           fi
           current=$(jq -er .edge.release docs/compatibility.json)
           newest=$(printf '%s\n%s\n' "$current" "$tag" | sort -V | tail -n 1)
-          if [ "$tag" = "$current" ] || [ "$newest" != "$tag" ]; then
-            echo "Edge $tag is not newer than the baseline $current."
+          if [ "$newest" != "$tag" ]; then
+            echo "Edge $tag is older than the baseline $current."
             exit 0
           fi
-          branch="edge-bump/$tag"
-          # A branch without a pull request (an earlier run that failed after
-          # pushing) gets its pull request now; any pull request, open or
-          # closed, means the release was already proposed.
-          existing=false
-          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-            prs=$(gh pr list --head "$branch" --state all --json number --jq length)
-            if [ "$prs" != 0 ]; then
-              echo "$branch already has a pull request."
-              exit 0
-            fi
-            existing=true
-          fi
-
-          commit=$(gh api "repos/$EDGE_REPO/commits/$tag" --jq .sha)
-          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Unexpected commit for $tag: $commit"
+          prev_tag=$(printf '%s\n' "$releases" | awk -v t="$tag" '$0 != t' | tail -n 1)
+          if [ -n "$prev_tag" ] && ! [[ "$prev_tag" =~ ^v1\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected previous Edge release tag: $prev_tag"
             exit 1
           fi
 
-          # The multi-arch index digest of the published tag. A release whose
-          # image is not pushed yet (404) is picked up by a later run; any other
-          # registry answer fails the run.
+          # Resolves a published Edge tag to its source commit and Cosign-verified
+          # multi-arch Docker Hub index digest. Exits 0 (deferring to a later run)
+          # if the image is not pushed yet (404).
           scope="repository:$EDGE_IMAGE_REPO:pull"
           token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=$scope" | jq -er .token)
-          status=$(curl -sS --head -o /dev/null -D "$RUNNER_TEMP/manifest-headers" -w '%{http_code}' \
-            -H "Authorization: Bearer $token" \
-            -H "Accept: application/vnd.oci.image.index.v1+json" \
-            -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://registry-1.docker.io/v2/$EDGE_IMAGE_REPO/manifests/$tag")
-          case "$status" in
-            200) ;;
-            404)
-              echo "::notice::$EDGE_IMAGE_REPO:$tag is not published yet."
-              exit 0
-              ;;
-            *)
-              echo "::error::Docker Hub answered HTTP $status for $EDGE_IMAGE_REPO:$tag"
+          resolve_and_verify() {
+            local rtag="$1"
+            local rcommit rstatus rheaders rmedia rdigest ridentity
+            rcommit=$(gh api "repos/$EDGE_REPO/commits/$rtag" --jq .sha)
+            if ! [[ "$rcommit" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Unexpected commit for $rtag: $rcommit"
               exit 1
-              ;;
-          esac
-          headers=$(tr -d '\r' < "$RUNNER_TEMP/manifest-headers")
-          media=$(awk -F': ' 'tolower($1) == "content-type" { print $2 }' <<<"$headers")
-          digest=$(awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }' <<<"$headers")
-          case "$media" in
-            application/vnd.oci.image.index.v1+json* | application/vnd.docker.distribution.manifest.list.v2+json*) ;;
-            *)
-              echo "::error::$EDGE_IMAGE_REPO:$tag is not a multi-arch index: $media"
+            fi
+            rstatus=$(curl -sS --head -o /dev/null -D "$RUNNER_TEMP/manifest-headers-$rtag" -w '%{http_code}' \
+              -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json" \
+              -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://registry-1.docker.io/v2/$EDGE_IMAGE_REPO/manifests/$rtag")
+            case "$rstatus" in
+              200) ;;
+              404)
+                echo "::notice::$EDGE_IMAGE_REPO:$rtag is not published yet."
+                exit 0
+                ;;
+              *)
+                echo "::error::Docker Hub answered HTTP $rstatus for $EDGE_IMAGE_REPO:$rtag"
+                exit 1
+                ;;
+            esac
+            rheaders=$(tr -d '\r' < "$RUNNER_TEMP/manifest-headers-$rtag")
+            rmedia=$(awk -F': ' 'tolower($1) == "content-type" { print $2 }' <<<"$rheaders")
+            rdigest=$(awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }' <<<"$rheaders")
+            case "$rmedia" in
+              application/vnd.oci.image.index.v1+json* | application/vnd.docker.distribution.manifest.list.v2+json*) ;;
+              *)
+                echo "::error::$EDGE_IMAGE_REPO:$rtag is not a multi-arch index: $rmedia"
+                exit 1
+                ;;
+            esac
+            if ! [[ "$rdigest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Unexpected digest for $EDGE_IMAGE_REPO:$rtag: $rdigest"
               exit 1
-              ;;
-          esac
-          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Unexpected digest for $EDGE_IMAGE_REPO:$tag: $digest"
-            exit 1
+            fi
+            # The tag is mutable; the digest is trusted only when Edge's release
+            # workflow signed it (keyless Cosign) for this tag and source commit.
+            ridentity="https://github.com/$EDGE_REPO/.github/workflows/release.yml@refs/tags/$rtag"
+            if ! cosign verify "$EDGE_IMAGE_REPO@$rdigest" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity "$ridentity" \
+              --certificate-github-workflow-repository "$EDGE_REPO" \
+              --certificate-github-workflow-sha "$rcommit" \
+              > "$RUNNER_TEMP/cosign-verify-$rtag.json"; then
+              echo "::error::$EDGE_IMAGE_REPO@$rdigest has no valid signature from $ridentity"
+              exit 1
+            fi
+            echo "Cosign verified $EDGE_IMAGE_REPO@$rdigest (signed by $ridentity at $rcommit)."
+            RESOLVED_COMMIT="$rcommit"
+            RESOLVED_IMAGE="$EDGE_IMAGE_REPO@$rdigest"
+          }
+
+          # Always resolve and Cosign-verify the target 1.x support window
+          # (baseline and optional second-newest release) before deciding
+          # whether docs/compatibility.json is already up to date, so a
+          # republished tag with a new commit or digest is never missed.
+          resolve_and_verify "$tag"
+          commit="$RESOLVED_COMMIT"
+          image="$RESOLVED_IMAGE"
+
+          prev_commit=""
+          prev_image=""
+          if [ -n "$prev_tag" ]; then
+            resolve_and_verify "$prev_tag"
+            prev_commit="$RESOLVED_COMMIT"
+            prev_image="$RESOLVED_IMAGE"
           fi
 
-          # The tag is mutable; the digest is trusted only when Edge's release
-          # workflow signed it (keyless Cosign) for this tag and source commit.
-          identity="https://github.com/$EDGE_REPO/.github/workflows/release.yml@refs/tags/$tag"
-          if ! cosign verify "$EDGE_IMAGE_REPO@$digest" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity "$identity" \
-            --certificate-github-workflow-repository "$EDGE_REPO" \
-            --certificate-github-workflow-sha "$commit" \
-            > "$RUNNER_TEMP/cosign-verify.json"; then
-            echo "::error::$EDGE_IMAGE_REPO@$digest has no valid signature from $identity"
-            exit 1
+          expected_json=$(jq -cn \
+            --arg tag "$tag" --arg commit "$commit" --arg image "$image" \
+            --arg prev "$prev_tag" --arg pcommit "$prev_commit" --arg pimage "$prev_image" \
+            '{
+              edge: {release: $tag, source_commit: $commit, image: $image},
+              tested: ([{release: $tag, source_commit: $commit, image: $image}]
+                + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end))
+            }')
+          if jq -se --argjson expected "$expected_json" \
+            'length == 1 and (.[0] | type == "object") and (.[0] | {edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}) == $expected' \
+            docs/compatibility.json > /dev/null; then
+            echo "Edge support window in docs/compatibility.json is already up to date."
+            exit 0
           fi
-          echo "Cosign verified $EDGE_IMAGE_REPO@$digest (signed by $identity at $commit)."
+
+          # Derive the branch name from the exact verified support window
+          # (releases, commits, and Cosign-verified image digests) so any
+          # republished tag, changed digest, or updated second slot gets a
+          # distinct branch and is never suppressed by an earlier PR.
+          window_id=$(printf '%s' "$expected_json" | sha256sum | cut -c1-8)
+          branch="edge-bump/$tag-$window_id"
+
+          # Inspect branch/PR state. A branch with no PR recovers PR creation;
+          # an open PR with zero ci.yml runs for its head SHA recovers CI
+          # dispatch; an open PR with CI runs or a CLOSED (declined) PR for this
+          # exact verified window exits without re-proposing. If an older MERGED
+          # PR retained this branch and main later drifted away from this window,
+          # propose on a distinct base-scoped branch so the window is not suppressed.
+          check_branch_state() {
+            local candidate="$1"
+            BRANCH_STATUS="proceed"
+            existing=false
+            pr_exists=false
+            open_pr_sha=""
+            local ls_rc=0
+            git ls-remote --exit-code --heads origin "$candidate" > /dev/null || ls_rc=$?
+            if [ "$ls_rc" -eq 2 ]; then
+              return 0
+            elif [ "$ls_rc" -ne 0 ]; then
+              echo "::error::git ls-remote failed for $candidate with exit code $ls_rc."
+              exit "$ls_rc"
+            fi
+            local prs_json pr_count open_pr_num closed_count ci_runs
+            prs_json=$(gh pr list --head "$candidate" --state all --json number,state,headRefOid)
+            pr_count=$(jq length <<<"$prs_json")
+            if [ "$pr_count" != 0 ]; then
+              open_pr_num=$(jq -r 'map(select(.state == "OPEN")) | .[0].number // empty' <<<"$prs_json")
+              if [ -n "$open_pr_num" ]; then
+                open_pr_sha=$(jq -r 'map(select(.state == "OPEN")) | .[0].headRefOid // empty' <<<"$prs_json")
+                if ! [[ "$open_pr_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "::error::Unexpected head SHA for open PR #$open_pr_num: $open_pr_sha"
+                  exit 1
+                fi
+                ci_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$open_pr_sha&per_page=1" --jq '.total_count')
+                if [ "$ci_runs" != 0 ]; then
+                  echo "$candidate already has open pull request #$open_pr_num with CI runs."
+                  exit 0
+                fi
+                echo "Open pull request #$open_pr_num on $candidate has no CI runs for $open_pr_sha; will verify pin and retry CI dispatch."
+                pr_exists=true
+                existing=true
+                return 0
+              fi
+              closed_count=$(jq 'map(select(.state == "CLOSED")) | length' <<<"$prs_json")
+              if [ "$closed_count" != 0 ]; then
+                echo "$candidate already has a closed pull request for this verified window."
+                exit 0
+              fi
+              # Every PR on this branch is MERGED, yet main does not carry this
+              # window; signal caller to use a base-scoped branch.
+              BRANCH_STATUS="merged_only"
+              return 0
+            fi
+            existing=true
+            return 0
+          }
+
+          check_branch_state "$branch"
+          if [ "$BRANCH_STATUS" = "merged_only" ]; then
+            base_short=$(git rev-parse --short=8 HEAD)
+            branch="edge-bump/$tag-$window_id-from-$base_short"
+            check_branch_state "$branch"
+            if [ "$BRANCH_STATUS" = "merged_only" ]; then
+              echo "::error::Fallback branch $branch unexpectedly only has merged PRs."
+              exit 1
+            fi
+          fi
 
           {
             echo "tag=$tag"
-            echo "previous=$current"
+            echo "current=$current"
+            echo "previous=$prev_tag"
+            echo "previous_commit=$prev_commit"
+            echo "previous_image=$prev_image"
             echo "commit=$commit"
-            echo "image=$EDGE_IMAGE_REPO@$digest"
+            echo "image=$image"
             echo "branch=$branch"
             echo "existing=$existing"
+            echo "pr_exists=$pr_exists"
+            echo "open_pr_sha=$open_pr_sha"
           } >> "$GITHUB_OUTPUT"
 
       - name: Rewrite the pin
@@ -139,6 +253,9 @@ jobs:
           TAG: ${{ steps.find.outputs.tag }}
           COMMIT: ${{ steps.find.outputs.commit }}
           IMAGE: ${{ steps.find.outputs.image }}
+          PREV_TAG: ${{ steps.find.outputs.previous }}
+          PREV_COMMIT: ${{ steps.find.outputs.previous_commit }}
+          PREV_IMAGE: ${{ steps.find.outputs.previous_image }}
         shell: python
         run: |
           import json
@@ -166,7 +283,13 @@ jobs:
           old = {key: pairing["edge"][key] for key in ("release", "source_commit", "image")}
           new = {"release": os.environ["TAG"], "source_commit": os.environ["COMMIT"], "image": os.environ["IMAGE"]}
           old_tested = pairing["edge_support"]["tested"]
-          tested = [new, old]
+          tested = [new]
+          if os.environ.get("PREV_TAG"):
+              tested.append({
+                  "release": os.environ["PREV_TAG"],
+                  "source_commit": os.environ["PREV_COMMIT"],
+                  "image": os.environ["PREV_IMAGE"],
+              })
           pairing["edge"].update(new)
           pairing["edge_support"]["tested"] = tested
           path.write_text(json.dumps(pairing, indent=2) + "\n")
@@ -219,55 +342,127 @@ jobs:
         if: steps.find.outputs.tag != ''
         env:
           TAG: ${{ steps.find.outputs.tag }}
+          CURRENT: ${{ steps.find.outputs.current }}
           PREVIOUS: ${{ steps.find.outputs.previous }}
+          PREV_COMMIT: ${{ steps.find.outputs.previous_commit }}
+          PREV_IMAGE: ${{ steps.find.outputs.previous_image }}
           COMMIT: ${{ steps.find.outputs.commit }}
           IMAGE: ${{ steps.find.outputs.image }}
           BRANCH: ${{ steps.find.outputs.branch }}
           EXISTING: ${{ steps.find.outputs.existing }}
+          PR_EXISTS: ${{ steps.find.outputs.pr_exists }}
+          OPEN_PR_SHA: ${{ steps.find.outputs.open_pr_sha }}
         run: |
           set -euo pipefail
+          if [ "$TAG" = "$CURRENT" ] && [ -n "$PREVIOUS" ]; then
+            title="Update Ferrum Edge $TAG support window with $PREVIOUS"
+          elif [ "$TAG" = "$CURRENT" ]; then
+            title="Update Ferrum Edge $TAG support window"
+          else
+            title="Pin Ferrum Edge $TAG"
+          fi
           if [ "$EXISTING" != true ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git switch -c "$BRANCH"
-            git commit -am "Pin Ferrum Edge $TAG"
+            git commit -am "$title"
             git push origin "HEAD:refs/heads/$BRANCH"
+            expected_sha=$(git rev-parse HEAD)
           else
-            # An earlier run pushed this branch; open its pull request only if
-            # it pins the image this run just verified.
+            # An earlier run pushed this branch; open its pull request (or retry
+            # CI dispatch) only if its compatibility.json parses as a single JSON
+            # object whose baseline and full edge_support.tested matrix match the
+            # releases this run just verified (array order is significant while
+            # object key order is not).
             git fetch --no-tags --depth 1 origin "refs/heads/$BRANCH"
-            pinned=$(git show FETCH_HEAD:docs/compatibility.json | jq -er .edge.image)
-            if [ "$pinned" != "$IMAGE" ]; then
-              echo "::error::$BRANCH pins $pinned, not the verified $IMAGE"
+            expected_sha=$(git rev-parse FETCH_HEAD)
+            if [ "$PR_EXISTS" = true ]; then
+              if [ "$expected_sha" != "$OPEN_PR_SHA" ]; then
+                echo "::error::$BRANCH moved to $expected_sha (open PR head was $OPEN_PR_SHA); refusing to dispatch CI."
+                exit 1
+              fi
+            fi
+            expected_json=$(jq -cn \
+              --arg tag "$TAG" --arg commit "$COMMIT" --arg image "$IMAGE" \
+              --arg prev "$PREVIOUS" --arg pcommit "$PREV_COMMIT" --arg pimage "$PREV_IMAGE" \
+              '{
+                edge: {release: $tag, source_commit: $commit, image: $image},
+                tested: ([{release: $tag, source_commit: $commit, image: $image}]
+                  + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end))
+              }')
+            if ! git show FETCH_HEAD:docs/compatibility.json \
+              | jq -se --argjson expected "$expected_json" \
+                'length == 1 and (.[0] | type == "object") and (.[0] | {edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}) == $expected' \
+                > /dev/null; then
+              pushed_summary=$(git show FETCH_HEAD:docs/compatibility.json \
+                | jq -sc 'map(if type == "object" then {edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested} else . end)' || true)
+              echo "::error::$BRANCH pins $pushed_summary, not verified $expected_json"
               exit 1
             fi
           fi
 
-          body="$RUNNER_TEMP/edge-bump.md"
-          {
-            echo "## Summary"
-            echo
-            echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, keeps $PREVIOUS as the second supported release, and drops the oldest."
-            echo
-            echo "- Source commit: $COMMIT"
-            echo "- Image (multi-arch index): $IMAGE"
-            echo "- Signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
-            echo
-            echo "## Before this merges"
-            echo
-            echo "- [ ] The image digest was verified with Cosign (see the Edge release bump run log)."
-            echo "- [ ] Work through the re-audit checklist in docs/compatibility.md and record the result in the revision table of docs/edge-contract-inventory.md."
-            echo "- [ ] Mirror any new X-Gateway-Error token in contract::GATEWAY_ERROR_TOKENS, catalog::EDGE_GATEWAY_ERROR_TOKENS, and rule alloy.r007."
-            echo "- [ ] Bump PIN and re-verify vocabularies: move contracts/ferrum-contracts/PIN to the matching contracts-edge-* tag and re-verify the vendored vocabularies (see contracts/README.md)."
-            echo "- [ ] Update the prose in docs/compatibility.md and the docs that name Edge releases."
-            echo "- [ ] The Ferrum Edge end-to-end and Generated Edge configuration validates jobs pass for both releases."
-            echo
-            echo "## Test plan"
-            echo
-            echo "CI on this branch (started by the bump workflow): crates/ferrum-alloy-edge/tests/pairing.rs, the CLI edge_contract test, and the Edge jobs for each supported release."
-          } > "$body"
-          gh pr create --draft --base main --head "$BRANCH" --title "Pin Ferrum Edge $TAG" --body-file "$body"
+          if [ "$PR_EXISTS" != true ]; then
+            body="$RUNNER_TEMP/edge-bump.md"
+            {
+              echo "## Summary"
+              echo
+              if [ "$TAG" = "$CURRENT" ]; then
+                echo "The verified Ferrum Edge 1.x support window differs from \`docs/compatibility.json\`. This draft updates the baseline and \`edge_support.tested\` to match the current published releases."
+              elif [ -n "$PREVIOUS" ]; then
+                echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, sets $PREVIOUS as the second supported 1.x release, and drops any older entry."
+              else
+                echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline."
+              fi
+              echo
+              echo "- Baseline release: $TAG ($COMMIT, $IMAGE)"
+              echo "- Baseline signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
+              if [ -n "$PREVIOUS" ]; then
+                echo "- Previous supported 1.x release: $PREVIOUS ($PREV_COMMIT, $PREV_IMAGE)"
+                echo "- Previous signature: verified with Cosign against Edge's release workflow for $PREVIOUS at $PREV_COMMIT"
+              fi
+              echo
+              echo "## Before this merges"
+              echo
+              echo "- [ ] Image digest(s) were verified with Cosign (see the Edge release bump run log)."
+              echo "- [ ] Work through the re-audit checklist in docs/compatibility.md and record the result in the revision table of docs/edge-contract-inventory.md."
+              echo "- [ ] Mirror any new X-Gateway-Error token in contract::GATEWAY_ERROR_TOKENS, catalog::EDGE_GATEWAY_ERROR_TOKENS, and rule alloy.r007."
+              echo "- [ ] Bump PIN and re-verify vocabularies: move contracts/ferrum-contracts/PIN to the matching contracts-edge-* tag and re-verify the vendored vocabularies (see contracts/README.md)."
+              echo "- [ ] Update the prose in docs/compatibility.md and the docs that name Edge releases."
+              echo "- [ ] The Ferrum Edge end-to-end and Generated Edge configuration validates jobs pass for every supported release."
+              echo
+              echo "## Test plan"
+              echo
+              echo "CI on this branch (started by the bump workflow): crates/ferrum-alloy-edge/tests/pairing.rs, the CLI edge_contract test, and the Edge jobs for each supported release."
+            } > "$body"
+            gh pr create --draft --base main --head "$BRANCH" --title "$title" --body-file "$body"
+          fi
 
           # A pull request opened with GITHUB_TOKEN starts no pull_request runs,
-          # so start CI on the branch explicitly.
-          gh workflow run ci.yml --ref "$BRANCH"
+          # so start CI on the branch explicitly. GitHub's workflow_dispatch API
+          # accepts branch/tag refs (not raw commit SHAs), so verify the remote
+          # tip immediately before dispatch, request return_run_details=true to
+          # receive the exact workflow_run_id created by this dispatch, and verify
+          # that exact run's head_sha == expected_sha (cancelling it if mismatched).
+          ls_out=$(git ls-remote origin "refs/heads/$BRANCH")
+          live_sha=$(awk '{print $1}' <<<"$ls_out")
+          if [ "$live_sha" != "$expected_sha" ]; then
+            echo "::error::$BRANCH moved to $live_sha before CI dispatch (expected $expected_sha)."
+            exit 1
+          fi
+          dispatched_run_id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches" \
+            -f ref="$BRANCH" -F return_run_details=true --jq '.workflow_run_id')
+          if ! [[ "$dispatched_run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unexpected workflow_run_id from ci.yml dispatch: $dispatched_run_id"
+            exit 1
+          fi
+          run_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$dispatched_run_id")
+          run_sha=$(jq -er '.head_sha' <<<"$run_info")
+          run_status=$(jq -er '.status' <<<"$run_info")
+          if [ "$run_sha" != "$expected_sha" ]; then
+            echo "::error::Dispatched ci.yml run $dispatched_run_id ran on $run_sha, not verified $expected_sha."
+            if [ "$run_status" != "completed" ]; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$dispatched_run_id/cancel" || true
+            fi
+            exit 1
+          fi
+          echo "Verified dispatched ci.yml run $dispatched_run_id on $BRANCH at $expected_sha."

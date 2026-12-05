@@ -4,8 +4,8 @@ Ferrum Alloy is not published to crates.io. Depend on it by release tag or git r
 
 ```toml
 [dependencies]
-# A release tag (the first release is v0.1.0) ...
-ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v0.1.0" }
+# A release tag (1.0.0+) ...
+ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
 # ... or a commit.
 # ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", rev = "<commit>" }
 ```
@@ -15,8 +15,8 @@ ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v0.
 ### With the CLI
 
 ```bash
-cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v0.1.0 ferrum-alloy-cli
-ferrum-alloy new orders-api --with openapi --alloy-tag v0.1.0
+cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.0.0 ferrum-alloy-cli
+ferrum-alloy new orders-api --with openapi --alloy-tag v1.0.0
 cd orders-api
 cargo test
 cargo run
@@ -123,7 +123,7 @@ Add only the telemetry crate and keep your runtime, subscriber, state, middlewar
 
 ```toml
 [dependencies]
-ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v0.1.0" }
+ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
 ```
 
 ```rust
@@ -171,10 +171,10 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    gateway plugin settings.
 
    `gateway.otel_endpoint` must use `https://` unless its host is a loopback IP
-   literal (`127.0.0.0/8` or `[::1]`; `localhost` is refused): Edge v0.9.19
-   and later drop a cleartext OTLP exporter to any other host unless it sets
+   literal (`127.0.0.0/8` or `[::1]`; `localhost` is refused): Ferrum Edge
+   drops a cleartext OTLP exporter to any other host unless it sets
    `allow_plaintext`, which the export never writes. An `https://` endpoint
-   works on both supported releases. Without an endpoint, the export still
+   works on all supported releases. Without an endpoint, the export still
    attaches Edge's `otel_tracing` plugin, exporting nothing, because only
    that plugin stops Edge from relaying a caller's `traceparent` and
    `tracestate` to the service, which trusts Edge's identity.
@@ -200,7 +200,7 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    fails the export too.
 
    To let AI agents call selected operations through Edge's OpenAPI to MCP bridge (supported Edge
-   v0.9.21 and v0.9.20), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
+   `1.x` releases), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
    manifest. The export then writes the `x-ferrum-mcp` extension and refuses metadata Edge
    would reject. Read [AI-agent tools](agent-tools.md) for what is safe to expose first.
 
@@ -223,7 +223,7 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
 
    Build with `features = ["tls", "edge"]`, and add `"otel"` for trace export. Handlers can take `Option<ferrum_alloy::edge::GatewayContext>` for Edge's authenticated consumer.
 
-3. `examples/edge-observability` runs Edge v0.9.21 (the contract baseline; set `EDGE_IMAGE` to the v0.9.20 image in [compatibility.json](compatibility.json) to try the previous supported release), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
+3. `examples/edge-observability` runs Edge v1.0.1 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
 
    ```bash
    docker compose -f examples/edge-observability/compose.yaml up -d --build

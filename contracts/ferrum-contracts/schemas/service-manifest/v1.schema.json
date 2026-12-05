@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ferrum-edge/ferrum-contracts/schemas/service-manifest/v1.schema.json",
   "title": "ferrum.service_manifest v1",
-  "description": "A versioned, reviewable description of how a service is published behind Ferrum Edge, written as TOML (ferrum-service.toml) and described here as its JSON data model. Alloy implements the producer/parser; Nexus and Foundry implement qualified read-only JSON previews. Shared v1 freeze is accepted in the canonical release candidate; publication remains pending.",
+  "description": "A versioned, reviewable description of how a service is published behind Ferrum Edge, written as TOML (ferrum-service.toml) and described here as its JSON data model. Alloy implements the producer/parser; Nexus and Foundry implement qualified read-only JSON previews. Root accepted the shared v1 freeze, published in contracts-edge-0.9.11.",
   "x-contract": {
     "name": "service-manifest",
     "version": 1,
@@ -12,9 +12,9 @@
     "provenance": [
       {
         "repo": "ferrum-edge/ferrum-alloy",
-        "ref": "main",
-        "commit": "81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e",
-        "availability": "unreleased",
+        "ref": "v0.1.0",
+        "commit": "c949978d7e90be33bac6a16e23744bcdd4ee3924",
+        "availability": "released",
         "path": "crates/ferrum-alloy-edge/src/manifest.rs",
         "symbols": [
           "ServiceManifest",
@@ -28,19 +28,20 @@
           "ManifestAgents",
           "ServiceManifest::validate"
         ],
-        "note": "Alloy publishes no JSON Schema for the manifest. This schema transcribes the serde structs (deny_unknown_fields, defaults) and the checks in validate(). Cross-field rules validate() applies after defaults (for example the proxy_id default and agents.endpoint_path being below api.public_path) are not all expressible here. Re-read at the qualified 81cbb410 owner: field/bound transcription is retained; validate() also checks derived resource ID lengths after defaults, outside this schema's existing assertions. api.public_path, api.service_base_path, health.path and agents.endpoint_path share one pattern transcribing valid_path at 81cbb410: a literal absolute path with no {, }, *, ~, space, ?, #, ;, % or \\, no // and no . or .. segment. Alloy main conforms again: #210 (5fe4daa) replaced valid_path with an ASCII pchar allow-list that briefly admitted ~ and *, and Alloy refuses ~ and * again since ferrum-alloy#303 (bcd0ac55af5e334f24fbef3539895842081f3968; decision in ferrum-contracts#58), so every path Alloy main accepts matches this pattern. The allow-list still refuses some characters this pattern accepts (for example \", <, [, | and non-ASCII), which keeps Alloy inside v1. This pattern is unchanged; invalid fixtures public-path-tilde.json and public-path-star.json cover ~ and *."
+        "note": "Alloy publishes no JSON Schema for the manifest. This schema transcribes the serde structs (deny_unknown_fields, defaults) and the checks in validate(). Cross-field rules validate() applies after defaults (for example the proxy_id default and agents.endpoint_path being below api.public_path) are not all expressible here. Read at Alloy v0.1.0 (a lightweight tag on c949978d7e90be33bac6a16e23744bcdd4ee3924, the merge of ferrum-alloy#331): the serde structs, their deny_unknown_fields and defaults are unchanged since the qualified owner commit 81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e (x-contract.coordinated_release.qualified_owner_commit), and on Alloy main at dc36f78cb39edd3da58649a0bed7aa6f1f4263e8 ferrum-alloy#343 only adds #[non_exhaustive] and a Rust accessor. validate() also checks derived resource ID lengths after defaults, outside this schema's assertions (qualification/service-manifest/v1/derived-id-limit.json). api.public_path, api.service_base_path, health.path and agents.endpoint_path share one pattern transcribing valid_path at the qualified owner commit 81cbb410: a literal absolute path with no {, }, *, ~, space, ?, #, ;, % or \\, no // and no . or .. segment. Alloy main conforms again: #210 (5fe4daa) replaced valid_path with an ASCII pchar allow-list that briefly admitted ~ and *, and Alloy refuses ~ and * again since ferrum-alloy#303 (bcd0ac55af5e334f24fbef3539895842081f3968; decision in ferrum-contracts#58), so every path Alloy v0.1.0 and Alloy main accept matches this pattern. The allow-list still refuses some characters this pattern accepts (for example \", <, [, | and non-ASCII), which keeps Alloy inside v1. This pattern is unchanged; invalid fixtures public-path-tilde.json and public-path-star.json cover ~ and *."
       },
       {
         "repo": "ferrum-edge/ferrum-alloy",
-        "ref": "main",
-        "commit": "db412da37564ffbe869e2b40530dbebf5afe7ac8",
-        "availability": "unreleased",
+        "ref": "v0.1.0",
+        "commit": "c949978d7e90be33bac6a16e23744bcdd4ee3924",
+        "availability": "released",
         "path": "crates/ferrum-alloy-edge/src/manifest.rs",
         "symbols": [
           "ServiceManifest::validate",
-          "is_loopback_ip_literal_authority"
+          "otel_endpoint_issue",
+          "is_loopback_ip_literal_endpoint"
         ],
-        "note": "Alloy main's validate() (ferrum-alloy#313, unchanged on Alloy main at 0e8a96a24c149432f0c3583732d8a3875db756ce) refuses an http:// gateway.otel_endpoint unless its host is a loopback IP literal, because the export writes the endpoint into Edge's otel_tracing config without allow_plaintext and Edge drops that exporter (ferrum-contracts#82). Alloy's own fixture contracts/fixtures/manifests/orders-api.toml uses https://otel-collector:4318/v1/traces since ferrum-alloy d6e437169c15b67a8b9e218b54b4135f9a0dcc5e. Alloy and v1 share the refusal of an @ before the first / of gateway.otel_endpoint. Alloy also refuses an api.service_base_path over 2048 bytes including its trailing /, and a bare IPv4 loopback authority without a port followed directly by ? or # (for example http://127.0.0.1#frag), which Edge admits; both are stricter than this schema, so Alloy stays inside v1. Alloy's loopback check is looser than Edge's in places: it admits a few loopback spellings Edge drops (for example an expanded IPv6 loopback or a non-numeric port), which yield an exported otel_tracing config Edge omits. This schema follows Edge's canonical spelling, and ferrum-alloy#319 tracks aligning Alloy."
+        "note": "Alloy v0.1.0's validate() (ferrum-alloy#313 and #327; on Alloy main at dc36f78cb39edd3da58649a0bed7aa6f1f4263e8 manifest.rs changes only by Rust API attributes and comments) holds gateway.otel_endpoint to Edge's OTLP endpoint rules: an http:// endpoint must name a loopback IP literal spelled 127.d.d.d or [::1] with an optional all-digit port and its authority ending at /, ? or #, because the export writes the endpoint into Edge's otel_tracing config without allow_plaintext and Edge drops any other cleartext exporter (ferrum-contracts#82). ferrum-alloy#327 closed ferrum-alloy#319, so the looser loopback spellings Alloy once admitted (an expanded IPv6 loopback, a non-numeric port) are refused. Alloy also refuses control and whitespace characters, a backslash, an endpoint the url crate cannot parse, credentials, port 0 and an empty host; these are stricter than this schema. Alloy refuses an api.service_base_path over 2048 bytes without its trailing /, the bound this schema and Edge's backend_path use. Alloy's own fixture contracts/fixtures/manifests/orders-api.toml uses https://otel-collector:4318/v1/traces. Alloy v0.1.0 also accepted two spellings that this schema refuses: an upper-case scheme (HTTPS://otel.example.com/v1/traces) and an @ inside a ?query or #fragment before the first / (https://otel.example.com?contact=ops@example.com). Alloy refuses both again since ferrum-alloy#345 (5de30bb2825f877edb3ccc8aa7fcaa2c1aeff431), aligned with v1, and its pairing test checks its rule against the vendored v1 patterns."
       },
       {
         "repo": "ferrum-edge/ferrum-edge",
@@ -83,14 +84,14 @@
         "note": "Upper bounds and control-character rules for the Edge fields Alloy's edge export (crates/ferrum-alloy-edge/src/export.rs) writes from the manifest (ferrum-contracts#74, ferrum-alloy#309). public_path is the proxy listen_path (500 bytes); service_base_path, without its trailing /, the proxy backend_path (2048 bytes); upstream.host the proxy backend_host, or upstream targets[].host when health is set (255 bytes); health.path the active http_path (2048 bytes); timeouts the backend_*_timeout_ms (at most 86400000); health.interval_seconds at most 3600 and health.timeout_ms at most 86400000. Edge measures string lengths in UTF-8 bytes and JSON Schema maxLength counts characters, so each maxLength is the byte limit as a character count: never stricter than Edge, exact for ASCII, and Edge itself refuses a non-ASCII value that fits the characters but not the bytes. upstream.host refuses exactly what Edge's contains_control_chars refuses (bytes below 0x20 other than tab, LF and CR). Alloy main's host rule is stricter and stays inside v1: since ferrum-alloy#313 (db412da37564ffbe869e2b40530dbebf5afe7ac8) it refuses every control and whitespace character. The four path fields (api.public_path, api.service_base_path, health.path and agents.endpoint_path) refuse every C0 control and DEL, which Alloy's valid_path already refuses (it admits only ASCII pchar bytes). The control rules are anchored lookahead patterns ([\\s\\S], so no line terminator ends the scan), and use only keywords the Nexus and Foundry preview compilers support. The bounds and src/config/types.rs rules are unchanged on Edge main at 6ad7cfe8c03fac254ab348691056d428bc2543a6."
       }
     ],
-    "shared_status": "EXISTING shared v1 in the contracts-edge-0.9.11 release candidate. Root accepted the unchanged wire freeze after qualified owner/consumer review (ferrum-alloy#27); canonical tag/publication remains pending.",
+    "shared_status": "EXISTING shared v1, published in contracts-edge-0.9.11 and present in every later contracts-edge tag. Root accepted the unchanged wire freeze after qualified owner/consumer review (ferrum-alloy#27).",
     "coordinated_release": {
       "contracts_tag": "contracts-edge-0.9.11",
-      "state": "shared v1 freeze accepted by root; canonical tag/publication pending",
+      "state": "shared v1 freeze accepted by root; published in contracts-edge-0.9.11",
       "qualified_owner_commit": "81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e",
       "owner_main_push_run": "https://github.com/ferrum-edge/ferrum-alloy/actions/runs/37238543236",
-      "decision": "Root accepted the unchanged shared v1 wire contracts on 2026-10-04 after reviewed owner/consumer qualification. This records the authorized canonical metadata decision, not a prior separate human approval or Alloy crate publishing approval. Alloy remains unpublished.",
-      "adoption": "Existing consumer pins and historical r2 bytes are unchanged. After canonical tag publication, update owner/consumer pins, checksums and local annotations together with full hosted parity."
+      "decision": "Root accepted the unchanged shared v1 wire contracts on 2026-10-04 after reviewed owner/consumer qualification. This records the authorized canonical metadata decision, not a prior separate human approval or Alloy crate publishing approval. Alloy had no published release at that time.",
+      "adoption": "The freeze left existing consumer pins and the historical r2 bytes unchanged. Owner and consumer pins, checksums and local annotations move together with full hosted parity; current consumer pins are recorded in docs/adoption.md."
     }
   },
   "type": "object",
@@ -163,7 +164,7 @@
             }
           ],
           "maxLength": 2049,
-          "description": "Backend path prefix ending in /. Exported, without its trailing /, as the Edge proxy backend_path, which Edge limits to 2048 UTF-8 bytes (MAX_BACKEND_PATH_LENGTH): at most 2049 characters with the /. This Edge-derived boundary is the v1 bound (ferrum-contracts#82); Alloy main, Foundry and Nexus currently refuse more than 2048 characters, which is stricter and inside v1. maxLength counts characters; Edge enforces the bytes. No C0 control character or DEL, as Alloy's valid_path refuses them."
+          "description": "Backend path prefix ending in /. Exported, without its trailing /, as the Edge proxy backend_path, which Edge limits to 2048 UTF-8 bytes (MAX_BACKEND_PATH_LENGTH): at most 2049 characters with the /. This Edge-derived boundary is the v1 bound (ferrum-contracts#82), and Alloy (since ferrum-alloy#327, in v0.1.0), Foundry and Nexus accept exactly it: 2049 characters with the trailing /, and not 2050. maxLength counts characters; Edge enforces the bytes. No C0 control character or DEL, as Alloy's valid_path refuses them."
         },
         "strip_public_path": {
           "type": "boolean",
