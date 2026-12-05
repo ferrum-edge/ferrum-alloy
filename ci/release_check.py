@@ -231,48 +231,57 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
 
     literal_member_dirs: list[Path] = []
     glob_patterns: list[str] = []
+    raw_member_prefixes: list[Path] = []
     for raw in raw_members:
         if not raw.strip():
             raise ReleaseError(f"Cargo.toml: invalid [workspace].members entry {raw!r}")
         if Path(raw).is_absolute():
             raise ReleaseError(f"Cargo.toml: [workspace].members entry {raw!r} must be relative")
         norm = os.path.normpath(raw)
+        raw_prefix = (root_resolved / norm).resolve()
+        if not raw_prefix.is_relative_to(root_resolved):
+            raise ReleaseError(f"Cargo.toml: workspace member {raw!r} escapes workspace root")
+        # Cargo checks exclusion precedence against every raw `members` entry prefix.
+        raw_member_prefixes.append(raw_prefix)
         if _has_glob_magic(norm):
             glob_patterns.append(norm)
         else:
-            candidate = (root_resolved / norm).resolve()
-            if not candidate.is_relative_to(root_resolved):
-                raise ReleaseError(f"Cargo.toml: workspace member {raw!r} escapes workspace root")
-            if not candidate.is_dir():
+            if not raw_prefix.is_dir():
                 raise ReleaseError(f"Cargo.toml: [workspace].members path {raw!r} does not exist")
-            literal_member_dirs.append(candidate)
+            literal_member_dirs.append(raw_prefix)
+
+    def _is_effectively_excluded(path: Path) -> bool:
+        resolved = path.resolve()
+        # Raw member prefixes take precedence over exclude in Cargo, independent of order.
+        if any(resolved.is_relative_to(pref) for pref in raw_member_prefixes):
+            return False
+        return any(resolved.is_relative_to(excl) for excl in excluded_dirs)
 
     glob_candidates: list[Path] = []
     for norm in glob_patterns:
         raw_matches = sorted(root_resolved.glob(norm))
         if raw_matches:
             for p in raw_matches:
-                if p.is_dir() and (p / "Cargo.toml").exists():
-                    glob_candidates.append(p)
+                if not p.is_dir():
+                    continue
+                resolved = p.resolve()
+                if _is_effectively_excluded(resolved):
+                    continue
+                if not (resolved / "Cargo.toml").exists():
+                    rel_missing = resolved.relative_to(root_resolved).as_posix()
+                    raise ReleaseError(
+                        f"Cargo.toml: [workspace].members pattern {norm!r} matched directory "
+                        f"{rel_missing!r} without Cargo.toml"
+                    )
+                glob_candidates.append(resolved)
         else:
-            # Cargo falls back to treating a pattern with zero filesystem matches
-            # as a literal path (so its prefix takes precedence over exclude too).
+            # Cargo falls back to treating a pattern with zero filesystem matches as a literal path.
             literal_fallback = (root_resolved / norm).resolve()
-            if not literal_fallback.is_relative_to(root_resolved):
-                raise ReleaseError(f"Cargo.toml: workspace member {norm!r} escapes workspace root")
             if not literal_fallback.is_dir():
                 raise ReleaseError(
                     f"Cargo.toml: [workspace].members pattern {norm!r} matched no directories"
                 )
             literal_member_dirs.append(literal_fallback)
-
-    def _is_effectively_excluded(path: Path) -> bool:
-        resolved = path.resolve()
-        # Literal member prefixes (including unmatched-glob literal fallbacks)
-        # take precedence over exclude in Cargo, independent of member order.
-        if any(resolved.is_relative_to(lit) for lit in literal_member_dirs):
-            return False
-        return any(resolved.is_relative_to(excl) for excl in excluded_dirs)
 
     discovered: dict[Path, str] = {}
     queue: deque[Path] = deque()
@@ -460,18 +469,41 @@ def _cyclonedx_licenses(spdx: str) -> list[dict[str, Any]]:
     return [{"expression": stripped}]
 
 
-def _workspace_member_map(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
-    """Map every workspace member's `[package].name` to its normalized POSIX path."""
-    mapping: dict[str, str] = {}
+def _workspace_member_map(root: Path, manifest: dict[str, Any]) -> dict[tuple[str, str], str]:
+    """Map every workspace member's `(name, version)` to its normalized POSIX path."""
+    ws_version = ((manifest.get("workspace") or {}).get("package") or {}).get("version")
+    mapping: dict[tuple[str, str], str] = {}
     for rel, member_dir in resolve_workspace_members(root, manifest):
         member_toml = member_dir / "Cargo.toml"
         if not member_toml.is_file() or member_toml.is_symlink():
             continue
         data = _load_toml(member_toml, f"{rel}/Cargo.toml")
         pkg = data.get("package")
-        if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and pkg["name"]:
-            mapping[pkg["name"]] = rel
+        if not isinstance(pkg, dict):
+            continue
+        name = pkg.get("name")
+        raw_ver = pkg.get("version")
+        if _is_strict_workspace_true(raw_ver):
+            ver = ws_version
+        elif isinstance(raw_ver, str):
+            ver = raw_ver
+        else:
+            ver = None
+        if isinstance(name, str) and name and isinstance(ver, str) and ver:
+            mapping[(name, ver)] = rel
     return mapping
+
+
+def _assert_no_forbidden_nested_keys(obj: Any, path: str, *, forbidden: frozenset[str]) -> None:
+    """Recursively reject forbidden keys anywhere inside a JSON subtree."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in forbidden:
+                raise ReleaseError(f"SBOM {path} must not contain {key!r}")
+            _assert_no_forbidden_nested_keys(value, f"{path}.{key}", forbidden=forbidden)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _assert_no_forbidden_nested_keys(item, f"{path}[{idx}]", forbidden=forbidden)
 
 
 def _inspect_lockfile_identities(
@@ -609,43 +641,42 @@ def normalize_sbom(
         raise ReleaseError(
             f"SBOM contains unsupported top-level section(s) {unsupported_top} outside flat Cargo SBOM shape"
         )
-    for forbidden_comp_key in ("components", "pedigree"):
-        if forbidden_comp_key in root_component:
-            raise ReleaseError(
-                f"SBOM metadata.component must not contain {forbidden_comp_key!r}"
-            )
-        for idx, comp in enumerate(components):
-            if forbidden_comp_key in comp:
-                raise ReleaseError(
-                    f"SBOM components[{idx}] must not contain {forbidden_comp_key!r}"
-                )
-
-    # Validate metadata.tools contains no nested component trees, services, or bom-refs.
-    tools = metadata.get("tools")
-    if tools is not None:
-        if isinstance(tools, dict):
-            if "services" in tools:
-                raise ReleaseError("SBOM metadata.tools must not contain 'services'")
-            tool_comps = tools.get("components")
+    # Recursively reject forbidden ref-bearing / nested structures everywhere
+    # outside top-level metadata.component.bom-ref and components[i].bom-ref.
+    nested_forbidden = frozenset({"bom-ref", "components", "pedigree", "services"})
+    for key, value in metadata.items():
+        if key == "component":
+            continue
+        if key == "tools" and isinstance(value, dict) and set(value.keys()) <= {"components"}:
+            # Allow CycloneDX 1.5+ metadata.tools.components list of flat tool objects,
+            # while recursively forbidding bom-ref/components/pedigree/services inside each tool.
+            tool_comps = value.get("components")
             if tool_comps is not None:
                 if not isinstance(tool_comps, list) or not all(isinstance(t, dict) for t in tool_comps):
                     raise ReleaseError("SBOM metadata.tools.components must be a list of objects")
                 for tidx, tool_comp in enumerate(tool_comps):
-                    for forbidden in ("components", "pedigree", "bom-ref"):
-                        if forbidden in tool_comp:
-                            raise ReleaseError(
-                                f"SBOM metadata.tools.components[{tidx}] must not contain {forbidden!r}"
-                            )
-        elif isinstance(tools, list):
-            for tidx, tool_entry in enumerate(tools):
-                if isinstance(tool_entry, dict):
-                    for forbidden in ("components", "pedigree", "bom-ref"):
-                        if forbidden in tool_entry:
-                            raise ReleaseError(
-                                f"SBOM metadata.tools[{tidx}] must not contain {forbidden!r}"
-                            )
-        else:
-            raise ReleaseError("SBOM metadata.tools must be an object or list")
+                    _assert_no_forbidden_nested_keys(
+                        tool_comp,
+                        f"metadata.tools.components[{tidx}]",
+                        forbidden=nested_forbidden,
+                    )
+            continue
+        _assert_no_forbidden_nested_keys(value, f"metadata.{key}", forbidden=nested_forbidden)
+
+    for key, value in root_component.items():
+        if key == "bom-ref":
+            continue
+        if key in nested_forbidden:
+            raise ReleaseError(f"SBOM metadata.component must not contain {key!r}")
+        _assert_no_forbidden_nested_keys(value, f"metadata.component.{key}", forbidden=nested_forbidden)
+
+    for idx, comp in enumerate(components):
+        for key, value in comp.items():
+            if key == "bom-ref":
+                continue
+            if key in nested_forbidden:
+                raise ReleaseError(f"SBOM components[{idx}] must not contain {key!r}")
+            _assert_no_forbidden_nested_keys(value, f"components[{idx}].{key}", forbidden=nested_forbidden)
 
     # Record input bom-ref namespace before rewriting so dangling input refs
     # cannot accidentally match a newly generated output bom-ref.
@@ -751,7 +782,7 @@ def normalize_sbom(
         source = lock_sources[key]
         if source is None:
             # Unpublished local workspace / path crate.
-            member_rel = member_paths.get(comp_name)
+            member_rel = member_paths.get(key)
             if member_rel is not None:
                 encoded_subpath = _encode_path_segments(member_rel)
                 new_purl = f"pkg:github/{repo_purl}@{tag}#{encoded_subpath}"
@@ -873,22 +904,43 @@ def normalize_sbom(
             "SBOM dependencies graph must include entries for both metadata.component and Cargo.lock"
         )
     deps_by_ref = {entry["ref"]: set(entry.get("dependsOn") or []) for entry in normalized_deps}
-    if lockfile_app_ref not in deps_by_ref.get(new_root_ref, set()):
-        raise ReleaseError("SBOM dependencies graph is missing metadata.component -> Cargo.lock link")
-    if not deps_by_ref.get(lockfile_app_ref):
-        raise ReleaseError("SBOM dependencies graph Cargo.lock entry has no dependsOn packages")
-    for src_key, expected_targets in lock_dep_edges.items():
-        if not expected_targets:
-            continue
-        src_ref = pkg_bom_refs[src_key]
+    if deps_by_ref.get(new_root_ref, set()) != {lockfile_app_ref}:
+        raise ReleaseError(
+            "SBOM dependencies graph metadata.component must depend exclusively on Cargo.lock"
+        )
+    all_pkg_refs = set(pkg_bom_refs.values())
+    lock_roots = deps_by_ref.get(lockfile_app_ref, set())
+    if not lock_roots or not lock_roots.issubset(all_pkg_refs):
+        raise ReleaseError(
+            "SBOM dependencies graph Cargo.lock entry must depend on one or more Cargo packages only"
+        )
+    for src_key, src_ref in pkg_bom_refs.items():
+        expected_targets = {pkg_bom_refs[dst_key] for dst_key in lock_dep_edges.get(src_key, set())}
         actual_targets = deps_by_ref.get(src_ref, set())
-        for dst_key in sorted(expected_targets):
-            dst_ref = pkg_bom_refs[dst_key]
-            if dst_ref not in actual_targets:
-                raise ReleaseError(
-                    f"SBOM dependencies graph is missing Cargo.lock edge "
-                    f"{src_key[0]}@{src_key[1]} -> {dst_key[0]}@{dst_key[1]}"
-                )
+        if actual_targets != expected_targets:
+            missing = sorted(expected_targets - actual_targets)
+            extra = sorted(actual_targets - expected_targets)
+            raise ReleaseError(
+                f"SBOM dependencies graph mismatch for {src_key[0]}@{src_key[1]}: "
+                f"missing={missing}, extra={extra}"
+            )
+    # Verify every locked package is reachable from Cargo.lock through the dependency graph.
+    reachable: set[str] = set()
+    walk: deque[str] = deque(lock_roots)
+    while walk:
+        node = walk.popleft()
+        if node in reachable:
+            continue
+        reachable.add(node)
+        for nxt in deps_by_ref.get(node, set()):
+            if nxt not in reachable:
+                walk.append(nxt)
+    unreachable = sorted(all_pkg_refs - reachable)
+    if unreachable:
+        raise ReleaseError(
+            f"SBOM dependencies graph has {len(unreachable)} package(s) unreachable from Cargo.lock "
+            f"(e.g. {unreachable[0]!r})"
+        )
     normalized_deps.sort(key=lambda d: str(d["ref"]))
     doc["dependencies"] = normalized_deps
 
@@ -1267,6 +1319,8 @@ def _verify_published_release_assets(
     published = api.request("GET", f"repos/{repo}/releases/tags/{tag}")
     if not isinstance(published, dict) or published.get("draft") is True:
         raise ReleaseError(f"published release for {tag} could not be verified after publication")
+    if published.get("prerelease") is True:
+        raise ReleaseError(f"published release for stable tag {tag} is marked prerelease")
     with tempfile.TemporaryDirectory(prefix="verify-release-") as tmp_dir:
         dest = Path(tmp_dir)
         if published.get("assets"):
@@ -1343,6 +1397,8 @@ def publish_release(
     # 1. Check whether a published release already exists for this tag.
     published = client.request("GET", f"repos/{repo}/releases/tags/{tag}", allow_404=True)
     if published is not None:
+        if published.get("prerelease") is True:
+            raise ReleaseError(f"existing release for stable tag {tag} is marked prerelease")
         _verify_tag_commit(client, repo, tag, expected_sha)
         with tempfile.TemporaryDirectory(prefix="existing-release-") as tmp_dir:
             dest = Path(tmp_dir)
