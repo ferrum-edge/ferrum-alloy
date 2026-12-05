@@ -23,6 +23,13 @@ Alloy works on its own. Behind [Ferrum Edge](https://github.com/ferrum-edge/ferr
 
 ## Quick start
 
+```toml
+[dependencies]
+ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
+axum = "0.8" # Alloy 1.x is built on Axum 0.8 and does not re-export it
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
 ```rust
 use axum::{Router, routing::get};
 use ferrum_alloy::AlloyApp;
