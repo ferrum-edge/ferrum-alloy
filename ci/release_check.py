@@ -285,19 +285,98 @@ def _glob_following_symlinks(root: Path, pattern: str) -> list[Path]:
     return sorted(matches)
 
 
-def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tuple[str, Path]]:
-    """Expand Cargo workspace members matching Cargo's discovery & exclusion rules.
+def _load_cargo_metadata(path: Path) -> dict[str, Any]:
+    _require_regular_file(path, str(path))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ReleaseError(f"cannot parse cargo metadata {path}: {exc}") from None
+    if not isinstance(data, dict):
+        raise ReleaseError(f"cargo metadata {path}: top-level document must be a JSON object")
+    return data
 
-    * Paths are normalized lexically (matching `cargo_util::paths::normalize_path`)
-      without dereferencing in-tree symlinks.
-    * `[workspace].exclude` entries are literal path prefixes (no glob expansion).
-    * Exclusions are evaluated against normalized manifest paths (`<dir>/Cargo.toml`)
-      using un-normalized configured `members` / `exclude` prefixes BEFORE
-      checking member existence or loading manifests (matching Cargo).
-    * In-tree path dependencies actually declared or inherited (`workspace = true`)
-      by discovered members are included unless excluded or declaring their own
-      `[workspace]`. Unused `[workspace.dependencies]` are not seeded.
+
+def _members_from_cargo_metadata(root: Path, cargo_metadata: dict[str, Any]) -> list[tuple[str, Path]]:
+    """Extract authoritative workspace members from `cargo metadata --locked --format-version 1`."""
+    root_norm = root.resolve()
+    raw_ws_root = cargo_metadata.get("workspace_root")
+    if not isinstance(raw_ws_root, str) or not raw_ws_root.strip():
+        raise ReleaseError("cargo metadata: missing workspace_root")
+    ws_root_raw = Path(os.path.normpath(raw_ws_root))
+    try:
+        ws_root_resolved = ws_root_raw.resolve()
+    except OSError as exc:
+        raise ReleaseError(f"cargo metadata: invalid workspace_root {raw_ws_root!r}: {exc}") from None
+    if ws_root_resolved != root_norm:
+        raise ReleaseError(
+            f"cargo metadata: workspace_root {raw_ws_root!r} does not match repository root {root_norm}"
+        )
+
+    ws_members = cargo_metadata.get("workspace_members")
+    if not isinstance(ws_members, list) or not ws_members or not all(isinstance(m, str) for m in ws_members):
+        raise ReleaseError("cargo metadata: workspace_members must be a non-empty list of package IDs")
+    packages = cargo_metadata.get("packages")
+    if not isinstance(packages, list) or not all(isinstance(p, dict) for p in packages):
+        raise ReleaseError("cargo metadata: packages must be a list of package objects")
+
+    packages_by_id: dict[str, dict[str, Any]] = {}
+    for pkg in packages:
+        pkg_id = pkg.get("id")
+        if isinstance(pkg_id, str):
+            packages_by_id[pkg_id] = pkg
+
+    discovered: dict[Path, str] = {}
+    for member_id in ws_members:
+        pkg = packages_by_id.get(member_id)
+        if pkg is None:
+            raise ReleaseError(f"cargo metadata: workspace member {member_id!r} missing from packages")
+        raw_manifest = pkg.get("manifest_path")
+        if not isinstance(raw_manifest, str) or not raw_manifest.strip():
+            raise ReleaseError(f"cargo metadata: workspace member {member_id!r} missing manifest_path")
+        manifest_path = Path(os.path.normpath(raw_manifest))
+        if manifest_path.name != "Cargo.toml":
+            raise ReleaseError(
+                f"cargo metadata: workspace member {member_id!r} has unexpected manifest_path {raw_manifest!r}"
+            )
+        pkg_dir = manifest_path.parent
+        if pkg_dir.is_relative_to(root_norm):
+            lex_dir = pkg_dir
+        elif pkg_dir.is_relative_to(ws_root_raw):
+            lex_dir = root_norm / pkg_dir.relative_to(ws_root_raw)
+        else:
+            raise ReleaseError(
+                f"cargo metadata: workspace member {member_id!r} ({raw_manifest!r}) escapes workspace root"
+            )
+        rel = lex_dir.relative_to(root_norm).as_posix()
+        label = "Cargo.toml" if rel == "." else f"{rel}/Cargo.toml"
+        _require_regular_file(lex_dir / "Cargo.toml", label)
+        discovered[lex_dir] = rel
+
+    result = [(rel, path) for path, rel in discovered.items()]
+    result.sort(key=lambda item: item[0])
+    return result
+
+
+def resolve_workspace_members(
+    root: Path,
+    manifest: dict[str, Any],
+    *,
+    cargo_metadata: dict[str, Any] | None = None,
+) -> list[tuple[str, Path]]:
+    """Expand Cargo workspace members using Cargo's authoritative metadata when provided,
+    falling back to Cargo-compatible discovery & exclusion rules for standalone Python runs.
+
+    * When `cargo_metadata` (from `cargo metadata --locked --format-version 1`) is supplied,
+      `workspace_members` is used directly and every member's `Cargo.toml` is verified as a
+      non-symlink regular file inside the repository root.
+    * Without `cargo_metadata`, paths are normalized lexically (matching
+      `cargo_util::paths::normalize_path`) without dereferencing in-tree symlinks,
+      `[workspace].exclude` entries are literal path prefixes evaluated against normalized
+      manifest paths (`<dir>/Cargo.toml`), and implicit in-tree path dependencies are
+      discovered with consistent rejection of symlinked `Cargo.toml` manifests.
     """
+    if cargo_metadata is not None:
+        return _members_from_cargo_metadata(root, cargo_metadata)
     workspace = manifest.get("workspace")
     if not isinstance(workspace, dict):
         raise ReleaseError("Cargo.toml: missing [workspace] table")
@@ -403,12 +482,12 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         if lex_dep in discovered or _is_effectively_excluded(lex_dep):
             return
         dep_manifest_path = lex_dep / "Cargo.toml"
-        if not dep_manifest_path.is_file() or dep_manifest_path.is_symlink():
+        label = f"{lex_dep.relative_to(root_norm).as_posix()}/Cargo.toml"
+        if dep_manifest_path.is_symlink():
+            raise ReleaseError(f"{label} must be a regular file, not a symlink")
+        if not dep_manifest_path.is_file():
             return
-        dep_manifest = _load_toml(
-            dep_manifest_path,
-            f"{lex_dep.relative_to(root_norm).as_posix()}/Cargo.toml",
-        )
+        dep_manifest = _load_toml(dep_manifest_path, label)
         if isinstance(dep_manifest.get("workspace"), dict):
             return
         if isinstance(dep_manifest.get("package"), dict):
@@ -422,12 +501,10 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
     while queue:
         member_dir = queue.popleft()
         member_toml = member_dir / "Cargo.toml"
-        if not member_toml.is_file() or member_toml.is_symlink():
-            continue
-        member_manifest = _load_toml(
-            member_toml,
-            f"{member_dir.relative_to(root_norm).as_posix()}/Cargo.toml",
-        )
+        rel_member = member_dir.relative_to(root_norm).as_posix()
+        label = "Cargo.toml" if rel_member == "." else f"{rel_member}/Cargo.toml"
+        _require_regular_file(member_toml, label)
+        member_manifest = _load_toml(member_toml, label)
         for dep_dir in _iter_package_path_deps(member_manifest, member_dir, ws_deps_dict, root_norm):
             _maybe_add_implicit(dep_dir)
 
@@ -443,7 +520,12 @@ def _is_under_crates(path: Path, root: Path) -> bool:
     return lex.is_relative_to(crates_dir) and lex != crates_dir
 
 
-def validate_tag(tag: str, root: Path = ROOT) -> str:
+def validate_tag(
+    tag: str,
+    root: Path = ROOT,
+    *,
+    cargo_metadata: dict[str, Any] | None = None,
+) -> str:
     """Validate `tag` against Cargo.toml, workspace crates, and Cargo.lock."""
     if not TAG_RE.fullmatch(tag):
         raise ReleaseError(f"tag {tag!r} is not a strict vX.Y.Z release tag")
@@ -470,7 +552,7 @@ def validate_tag(tag: str, root: Path = ROOT) -> str:
             f"(expected 'v{version}')"
         )
 
-    members = resolve_workspace_members(root, manifest)
+    members = resolve_workspace_members(root, manifest, cargo_metadata=cargo_metadata)
     crate_members = [(rel, path) for rel, path in members if _is_under_crates(path, root)]
     if not crate_members:
         raise ReleaseError("Cargo.toml: no crates/* members found in [workspace].members")
@@ -569,15 +651,20 @@ def _cyclonedx_licenses(spdx: str) -> list[dict[str, Any]]:
     return [{"expression": stripped}]
 
 
-def _workspace_member_map(root: Path, manifest: dict[str, Any]) -> dict[tuple[str, str], str]:
+def _workspace_member_map(
+    root: Path,
+    manifest: dict[str, Any],
+    *,
+    cargo_metadata: dict[str, Any] | None = None,
+) -> dict[tuple[str, str], str]:
     """Map every workspace member's `(name, version)` to its normalized POSIX path."""
     ws_version = ((manifest.get("workspace") or {}).get("package") or {}).get("version")
     mapping: dict[tuple[str, str], str] = {}
-    for rel, member_dir in resolve_workspace_members(root, manifest):
+    for rel, member_dir in resolve_workspace_members(root, manifest, cargo_metadata=cargo_metadata):
         member_toml = member_dir / "Cargo.toml"
-        if not member_toml.is_file() or member_toml.is_symlink():
-            continue
-        data = _load_toml(member_toml, f"{rel}/Cargo.toml")
+        label = "Cargo.toml" if rel == "." else f"{rel}/Cargo.toml"
+        _require_regular_file(member_toml, label)
+        data = _load_toml(member_toml, label)
         pkg = data.get("package")
         if not isinstance(pkg, dict):
             continue
@@ -681,6 +768,7 @@ def normalize_sbom(
     repo: str,
     timestamp: str,
     root: Path = ROOT,
+    cargo_metadata: dict[str, Any] | None = None,
 ) -> int:
     """Validate and deterministically normalize Trivy's CycloneDX JSON in place."""
     if not TAG_RE.fullmatch(tag):
@@ -702,7 +790,7 @@ def normalize_sbom(
     if not isinstance(workspace_license, str) or not workspace_license.strip():
         raise ReleaseError(f"{cargo_toml}: missing [workspace.package].license")
 
-    member_paths = _workspace_member_map(root, manifest)
+    member_paths = _workspace_member_map(root, manifest, cargo_metadata=cargo_metadata)
     lock_sources, lock_dep_edges = _inspect_lockfile_identities(root)
 
     _require_regular_file(sbom_path, str(sbom_path))
@@ -1483,6 +1571,27 @@ def _finalize_workflow_draft(
     _verify_published_release_assets(client, repo, tag, sbom_path, sums_path)
 
 
+def _verify_existing_published(
+    client: Any,
+    repo: str,
+    tag: str,
+    expected_sha: str,
+    sbom_path: Path,
+    sums_path: Path,
+    published: dict[str, Any],
+) -> None:
+    if published.get("draft") is True:
+        raise ReleaseError(f"expected published release for {tag}, got draft")
+    if published.get("prerelease") is True:
+        raise ReleaseError(f"existing release for stable tag {tag} is marked prerelease")
+    _verify_tag_commit(client, repo, tag, expected_sha)
+    with tempfile.TemporaryDirectory(prefix="existing-release-") as tmp_dir:
+        dest = Path(tmp_dir)
+        if published.get("assets"):
+            client.download_release_assets(repo, tag, dest)
+        check_release_assets(sbom_path, sums_path, dest)
+
+
 def publish_release(
     *,
     repo: str,
@@ -1513,21 +1622,25 @@ def publish_release(
     # 1. Check whether a published release already exists for this tag.
     published = client.request("GET", f"repos/{repo}/releases/tags/{tag}", allow_404=True)
     if published is not None:
-        if published.get("prerelease") is True:
-            raise ReleaseError(f"existing release for stable tag {tag} is marked prerelease")
-        _verify_tag_commit(client, repo, tag, expected_sha)
-        with tempfile.TemporaryDirectory(prefix="existing-release-") as tmp_dir:
-            dest = Path(tmp_dir)
-            if published.get("assets"):
-                client.download_release_assets(repo, tag, dest)
-            check_release_assets(sbom_path, sums_path, dest)
+        _verify_existing_published(client, repo, tag, expected_sha, sbom_path, sums_path, published)
         return "verified-existing"
 
     # 2. Prepare notes (fail early on empty/symlink notes before creating a draft).
     final_body = _resolve_release_notes(client, repo, tag, expected_sha, notes_path)
 
-    # 3. Inspect all releases for existing drafts targeting this tag.
+    # 3. Inspect all releases for an already-published release or existing drafts targeting this tag.
     all_releases = client.request("GET", f"repos/{repo}/releases", paginate_slurp=True) or []
+    existing_published = [
+        rel
+        for rel in all_releases
+        if isinstance(rel, dict) and rel.get("draft") is not True and rel.get("tag_name") == tag
+    ]
+    if existing_published:
+        _verify_existing_published(
+            client, repo, tag, expected_sha, sbom_path, sums_path, existing_published[0]
+        )
+        return "verified-existing"
+
     drafts = [
         rel
         for rel in all_releases
@@ -1556,16 +1669,23 @@ def publish_release(
 
     # 4. Create a workflow-owned draft, reconcile assets, and publish.
     _verify_tag_commit(client, repo, tag, expected_sha)
-    draft = client.request(
-        "POST",
-        f"repos/{repo}/releases",
-        body={
-            "tag_name": tag,
-            "name": tag,
-            "body": f"{workflow_draft_marker(tag, expected_sha)}\n{final_body}",
-            "draft": True,
-        },
-    )
+    try:
+        draft = client.request(
+            "POST",
+            f"repos/{repo}/releases",
+            body={
+                "tag_name": tag,
+                "name": tag,
+                "body": f"{workflow_draft_marker(tag, expected_sha)}\n{final_body}",
+                "draft": True,
+            },
+        )
+    except ReleaseError as post_exc:
+        winner = client.request("GET", f"repos/{repo}/releases/tags/{tag}", allow_404=True)
+        if isinstance(winner, dict):
+            _verify_existing_published(client, repo, tag, expected_sha, sbom_path, sums_path, winner)
+            return "verified-existing"
+        raise post_exc
     if not isinstance(draft, dict) or draft.get("id") is None:
         raise ReleaseError(f"failed to create workflow draft release for {tag}")
     _finalize_workflow_draft(
@@ -1588,6 +1708,7 @@ def main(argv: list[str] | None = None) -> int:
     tag_cmd = sub.add_parser("tag", help="verify tag matches Cargo.toml, workspace crates, and Cargo.lock")
     tag_cmd.add_argument("--tag", required=True)
     tag_cmd.add_argument("--root", type=Path, default=ROOT)
+    tag_cmd.add_argument("--metadata", type=Path, default=None)
 
     norm_cmd = sub.add_parser("normalize-sbom", help="validate and deterministically normalize CycloneDX SBOM")
     norm_cmd.add_argument("--input", type=Path, required=True)
@@ -1597,6 +1718,7 @@ def main(argv: list[str] | None = None) -> int:
     norm_cmd.add_argument("--repo", required=True)
     norm_cmd.add_argument("--timestamp", required=True)
     norm_cmd.add_argument("--root", type=Path, default=ROOT)
+    norm_cmd.add_argument("--metadata", type=Path, default=None)
 
     sums_cmd = sub.add_parser("verify-sums", help="verify release-sbom directory contents and SHA256SUMS")
     sums_cmd.add_argument("--dir", type=Path, required=True)
@@ -1619,8 +1741,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "tag":
-            print(validate_tag(args.tag, args.root))
+            meta = _load_cargo_metadata(args.metadata) if args.metadata is not None else None
+            print(validate_tag(args.tag, args.root, cargo_metadata=meta))
         elif args.command == "normalize-sbom":
+            meta = _load_cargo_metadata(args.metadata) if args.metadata is not None else None
             count = normalize_sbom(
                 args.input,
                 tag=args.tag,
@@ -1629,6 +1753,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo=args.repo,
                 timestamp=args.timestamp,
                 root=args.root,
+                cargo_metadata=meta,
             )
             print(f"ok: CycloneDX SBOM normalized ({count} components)")
         elif args.command == "verify-sums":

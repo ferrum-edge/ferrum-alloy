@@ -513,12 +513,6 @@ jobs:
         run: |
           python3 -I -m unittest discover -s ci/tests -p 'test_*.py' -v
           python3 -I ci/check_advisory_expiry.py
-      - run: cargo deny check
-      - name: Fuzz crate dependencies
-        # The fuzz crate is its own workspace with its own lockfile. Alloy's
-        # optional batteries are off there, so an advisory ignored for them
-        # may not be detected.
-        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check -A advisory-not-detected
       - name: Install pinned Rust toolchain for release smoke test
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -529,18 +523,26 @@ jobs:
           version: v0.77.0
           cache: false
       - name: Release SBOM and lockfile smoke test
+        # Runs before unlocked `cargo deny check` so Cargo cannot refresh a stale
+        # Cargo.lock before lockfile validation and SBOM generation inspect it.
         env:
           RELEASE_REPO: ${{ github.repository }}
           TRIVY_DISABLE_TELEMETRY: "true"
           TRIVY_SKIP_VERSION_CHECK: "true"
         run: |
           set -euo pipefail
-          # 1. Verify the exact lockfile freshness gate used by release.yml passes on
-          #    the repository and rejects a stale Cargo.lock whose manifest changed.
-          cargo metadata --locked --format-version 1 > /dev/null
+          # 1. Confirm Cargo.lock matches the committed blob, passes Cargo's
+          #    locked metadata check, and that stale lockfiles are rejected.
+          git diff --exit-code -- Cargo.lock
           stale_dir="$(mktemp -d "$RUNNER_TEMP/stale-lock.XXXXXX")"
           sbom_dir="$(mktemp -d "$RUNNER_TEMP/sbom-smoke.XXXXXX")"
-          trap 'rm -rf "$stale_dir" "$sbom_dir"' EXIT
+          meta_file="$RUNNER_TEMP/cargo-metadata-smoke.json"
+          trap 'rm -rf "$stale_dir" "$sbom_dir" "$meta_file"' EXIT
+          cargo metadata --locked --format-version 1 > "$meta_file"
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          tag="v${version}"
+          python3 -I ci/release_check.py tag --tag "$tag" --metadata "$meta_file" > /dev/null
+
           mkdir -p "$stale_dir/dep-a/src" "$stale_dir/dep-b/src" "$stale_dir/app/src"
           printf '[package]\nname = "dep-a"\nversion = "0.1.0"\nedition = "2024"\n' > "$stale_dir/dep-a/Cargo.toml"
           printf 'pub fn a() {}\n' > "$stale_dir/dep-a/src/lib.rs"
@@ -556,10 +558,9 @@ jobs:
             exit 1
           fi
 
-          # 2. Verify two independent pinned Trivy scans of Cargo.lock normalize to
-          #    byte-for-byte identical CycloneDX SBOMs and SHA256SUMS.
-          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          tag="v${version}"
+          # 2. Verify two independent pinned Trivy scans of the committed Cargo.lock
+          #    normalize to byte-for-byte identical CycloneDX SBOMs and SHA256SUMS.
+          git diff --exit-code -- Cargo.lock
           sbom_name="ferrum-alloy-${tag}.cdx.json"
           commit_sha="$(git rev-parse HEAD)"
           commit_ts="$(git show -s --format=%cI "$commit_sha")"
@@ -579,12 +580,19 @@ jobs:
               --version "$version" \
               --commit "$commit_sha" \
               --repo "$RELEASE_REPO" \
-              --timestamp "$commit_ts"
+              --timestamp "$commit_ts" \
+              --metadata "$meta_file"
             (cd "$out" && sha256sum -- "$sbom_name" > SHA256SUMS)
             python3 -I ci/release_check.py verify-sums --dir "$out" --tag "$tag"
           done
           cmp "$sbom_dir/run-1/$sbom_name" "$sbom_dir/run-2/$sbom_name"
           cmp "$sbom_dir/run-1/SHA256SUMS" "$sbom_dir/run-2/SHA256SUMS"
+      - run: cargo deny check
+      - name: Fuzz crate dependencies
+        # The fuzz crate is its own workspace with its own lockfile. Alloy's
+        # optional batteries are off there, so an advisory ignored for them
+        # may not be detected.
+        run: cargo deny --locked --manifest-path fuzz/Cargo.toml check -A advisory-not-detected
 
   package:
     name: Package dry run

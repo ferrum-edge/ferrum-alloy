@@ -303,7 +303,9 @@ class FakeGitHubApi:
         self._next_asset_id = 500
         self.calls: list[tuple[str, str]] = []
         self.patch_bodies: list[dict[str, Any]] = []
+        self.on_before_list_releases: Any = None
         self.on_after_list_releases: Any = None
+        self.on_post_release: Any = None
         self.on_after_upload: Any = None
         self.on_tag_lookup: Any = None
         self.on_after_patch: Any = None
@@ -361,6 +363,10 @@ class FakeGitHubApi:
             raise release_check.ReleaseError("HTTP 404")
 
         if method == "GET" and path == "releases":
+            if self.on_before_list_releases is not None:
+                cb = self.on_before_list_releases
+                self.on_before_list_releases = None
+                cb(self)
             snapshot = [dict(r, assets=list(r["assets"])) for r in self.releases]
             if self.on_after_list_releases is not None:
                 cb = self.on_after_list_releases
@@ -381,6 +387,10 @@ class FakeGitHubApi:
 
         if method == "POST" and path == "releases":
             assert body is not None
+            if self.on_post_release is not None:
+                cb = self.on_post_release
+                self.on_post_release = None
+                cb(self, body)
             rel_id = self._next_release_id
             self._next_release_id += 1
             rel = {
@@ -742,6 +752,76 @@ real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-
                 encoding="utf-8",
             )
             self.assertEqual(release_check.validate_tag("v1.2.3", root), "1.2.3")
+
+
+        # 9. Implicit in-tree path dependency with a symlinked Cargo.toml must be
+        #    rejected consistently (both in standalone fallback and via cargo_metadata).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_workspace(
+                root,
+                version="1.2.3",
+                members=["crates/ferrum-alloy", "crates/ferrum-alloy-cli"],
+            )
+            outside = root / "outside-manifest.toml"
+            outside.write_text(
+                '[package]\nname = "implicit-sym"\nversion = "0.9.0"\n',
+                encoding="utf-8",
+            )
+            sym_crate = root / "crates" / "implicit-sym"
+            sym_crate.mkdir(parents=True)
+            os.symlink(outside, sym_crate / "Cargo.toml")
+            with (root / "crates" / "ferrum-alloy" / "Cargo.toml").open("a", encoding="utf-8") as fh:
+                fh.write('\n[dependencies]\nimplicit-sym = { path = "../implicit-sym" }\n')
+
+            with self.assertRaisesRegex(release_check.ReleaseError, "not a symlink"):
+                release_check.validate_tag("v1.2.3", root)
+
+            meta_with_sym = {
+                "workspace_root": str(root.resolve()),
+                "workspace_members": [
+                    "path+file:///ferrum-alloy#1.2.3",
+                    "path+file:///ferrum-alloy-cli#1.2.3",
+                    "path+file:///implicit-sym#0.9.0",
+                ],
+                "packages": [
+                    {
+                        "id": "path+file:///ferrum-alloy#1.2.3",
+                        "manifest_path": str((root / "crates/ferrum-alloy/Cargo.toml").resolve()),
+                    },
+                    {
+                        "id": "path+file:///ferrum-alloy-cli#1.2.3",
+                        "manifest_path": str((root / "crates/ferrum-alloy-cli/Cargo.toml").resolve()),
+                    },
+                    {
+                        "id": "path+file:///implicit-sym#0.9.0",
+                        "manifest_path": str(root.resolve() / "crates/implicit-sym/Cargo.toml"),
+                    },
+                ],
+            }
+            with self.assertRaisesRegex(release_check.ReleaseError, "not a symlink"):
+                release_check.validate_tag("v1.2.3", root, cargo_metadata=meta_with_sym)
+
+            # Replacing the symlink with a regular file whose version does not inherit
+            # workspace version is caught by cargo_metadata membership validation.
+            (sym_crate / "Cargo.toml").unlink()
+            (sym_crate / "Cargo.toml").write_text(
+                '[package]\nname = "implicit-sym"\nversion = "0.9.0"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(release_check.ReleaseError, "version.workspace = true"):
+                release_check.validate_tag("v1.2.3", root, cargo_metadata=meta_with_sym)
+
+            # Valid cargo_metadata with only the two compliant workspace members passes.
+            meta_ok = {
+                "workspace_root": str(root.resolve()),
+                "workspace_members": [
+                    "path+file:///ferrum-alloy#1.2.3",
+                    "path+file:///ferrum-alloy-cli#1.2.3",
+                ],
+                "packages": meta_with_sym["packages"][:2],
+            }
+            self.assertEqual(release_check.validate_tag("v1.2.3", root, cargo_metadata=meta_ok), "1.2.3")
 
 
 class ReleaseCheckSbomTests(unittest.TestCase):
@@ -1631,6 +1711,84 @@ class PublishLifecycleTests(unittest.TestCase):
                     api=api_pre_after,
                 )
 
+            # Same-tag release published between initial tag lookup (404) and GET /releases
+            # is routed through tag + asset verification without creating a duplicate draft.
+            def _seed_published(client: FakeGitHubApi, *, sbom_bytes: bytes) -> None:
+                sums_bytes = sums.read_bytes()
+                client.releases.append(
+                    {
+                        "id": 700,
+                        "tag_name": "v1.2.3",
+                        "name": "v1.2.3",
+                        "body": "Concurrent winner",
+                        "draft": False,
+                        "prerelease": False,
+                        "assets": [
+                            {"id": 701, "name": sbom.name, "state": "uploaded"},
+                            {"id": 702, "name": "SHA256SUMS", "state": "uploaded"},
+                        ],
+                    }
+                )
+                client.asset_blobs[701] = sbom_bytes
+                client.asset_blobs[702] = sums_bytes
+
+            api_mid_pub = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            api_mid_pub.on_before_list_releases = lambda client: _seed_published(
+                client, sbom_bytes=sbom.read_bytes()
+            )
+            self.assertEqual(
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api_mid_pub,
+                ),
+                "verified-existing",
+            )
+            self.assertFalse(any(m == "POST" and ep.endswith("/releases") for m, ep in api_mid_pub.calls))
+
+            # Same-tag release appearing between reads with mismatched assets is rejected.
+            api_mid_bad = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            api_mid_bad.on_before_list_releases = lambda client: _seed_published(
+                client, sbom_bytes=b'{"tampered": true}\n'
+            )
+            with self.assertRaisesRegex(release_check.ReleaseError, "has SHA-256"):
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api_mid_bad,
+                )
+            self.assertFalse(any(m == "POST" and ep.endswith("/releases") for m, ep in api_mid_bad.calls))
+
+            # Duplicate-create response (HTTP 422 already_exists) on POST /releases refetches
+            # and verifies the winner.
+            api_dup = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+
+            def _dup_create(client: FakeGitHubApi, _body: dict[str, Any]) -> None:
+                _seed_published(client, sbom_bytes=sbom.read_bytes())
+                raise release_check.ReleaseError("HTTP 422 Validation Failed: already_exists")
+
+            api_dup.on_post_release = _dup_create
+            self.assertEqual(
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api_dup,
+                ),
+                "verified-existing",
+            )
+
 
 class ReleaseWorkflowContractTests(unittest.TestCase):
     def setUp(self):
@@ -1680,7 +1838,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
 
     def test_all_actions_pinned_by_full_40_hex_sha_and_no_run_interpolation(self):
         uses = collect_step_fields(self.wf, "uses")
-        self.assertEqual(len(uses), 9)
+        self.assertEqual(len(uses), 10)
         for ref in uses:
             self.assertRegex(ref, PINNED_ACTION, f"unpinned action reference: {ref}")
 
@@ -1715,7 +1873,15 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                     f"{job_name}.steps[{idx}] must not declare continue-on-error",
                 )
 
-        # Validate job must use full history + tags, verify tag/version/ancestry, and check Cargo.lock freshness.
+        # Validate job must use full history + tags, verify Cargo.lock freshness via Cargo metadata,
+        # validate tag/version against that metadata, check ancestry, and export both outputs.
+        self.assertEqual(
+            jobs["validate"].get("outputs"),
+            {
+                "tag": "${{ steps.tag.outputs.tag }}",
+                "version": "${{ steps.tag.outputs.version }}",
+            },
+        )
         val_steps = jobs["validate"]["steps"]
         self.assertEqual(len(val_steps), 5)
         self.assertTrue(str(val_steps[0].get("uses", "")).startswith("actions/checkout@"))
@@ -1723,28 +1889,38 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             val_steps[0].get("with"),
             {"fetch-depth": 0, "fetch-tags": True, "persist-credentials": False},
         )
+        self.assertTrue(str(val_steps[1].get("uses", "")).startswith("dtolnay/rust-toolchain@"))
+        self.assertEqual(val_steps[1].get("with"), {"toolchain": expected_toolchain})
         self.assertEqual(
-            val_steps[1].get("env"),
+            active_shell_lines(str(val_steps[2]["run"])),
+            [
+                "set -euo pipefail",
+                'cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/cargo-metadata.json"',
+            ],
+        )
+        self.assertEqual(val_steps[3].get("id"), "tag")
+        self.assertEqual(
+            val_steps[3].get("env"),
             {"RELEASE_TAG": "${{ github.ref_name }}", "REF_TYPE": "${{ github.ref_type }}"},
         )
         self.assertEqual(
-            active_shell_lines(str(val_steps[1]["run"])),
+            active_shell_lines(str(val_steps[3]["run"])),
             [
                 "set -euo pipefail",
                 'if [ "$REF_TYPE" != "tag" ]; then',
                 'echo "::error::release workflow requires a tag ref (got ref_type=\'${REF_TYPE}\')"',
                 "exit 1",
                 "fi",
-                'version="$(python3 -I ci/release_check.py tag --tag "$RELEASE_TAG")"',
+                'version="$(python3 -I ci/release_check.py tag --tag "$RELEASE_TAG" --metadata "$RUNNER_TEMP/cargo-metadata.json")"',
                 "{",
                 'echo "tag=$RELEASE_TAG"',
                 'echo "version=$version"',
                 '} >> "$GITHUB_OUTPUT"',
             ],
         )
-        self.assertEqual(val_steps[2].get("env"), {"RELEASE_TAG": "${{ steps.tag.outputs.tag }}"})
+        self.assertEqual(val_steps[4].get("env"), {"RELEASE_TAG": "${{ steps.tag.outputs.tag }}"})
         self.assertEqual(
-            active_shell_lines(str(val_steps[2]["run"])),
+            active_shell_lines(str(val_steps[4]["run"])),
             [
                 "set -euo pipefail",
                 'tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"',
@@ -1759,27 +1935,35 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 "fi",
             ],
         )
-        self.assertTrue(str(val_steps[3].get("uses", "")).startswith("dtolnay/rust-toolchain@"))
-        self.assertEqual(val_steps[3].get("with"), {"toolchain": expected_toolchain})
-        self.assertEqual(
-            active_shell_lines(str(val_steps[4]["run"])),
-            [
-                "set -euo pipefail",
-                "cargo metadata --locked --format-version 1 > /dev/null",
-            ],
-        )
 
         self.assertEqual(jobs["sbom"]["needs"], "validate")
+        self.assertEqual(
+            jobs["sbom"].get("outputs"),
+            {"artifact_id": "${{ steps.upload.outputs.artifact-id }}"},
+        )
         sbom_steps = jobs["sbom"]["steps"]
-        self.assertEqual(len(sbom_steps), 4)
+        self.assertEqual(len(sbom_steps), 5)
         self.assertTrue(str(sbom_steps[0].get("uses", "")).startswith("actions/checkout@"))
         self.assertEqual(sbom_steps[0].get("with"), {"persist-credentials": False})
-        trivy_step = sbom_steps[1]
+        self.assertEqual(sbom_steps[1].get("uses"), val_steps[1].get("uses"))
+        self.assertEqual(sbom_steps[1].get("with"), {"toolchain": expected_toolchain})
+        trivy_step = sbom_steps[2]
         self.assertTrue(str(trivy_step.get("uses", "")).startswith("aquasecurity/setup-trivy@"))
         trivy_with = trivy_step.get("with") or {}
         self.assertRegex(str(trivy_with.get("version", "")), r"^v\d+\.\d+\.\d+$")
         self.assertIs(trivy_with.get("cache"), False)
-        gen_step = sbom_steps[2]
+        gen_step = sbom_steps[3]
+        self.assertEqual(
+            gen_step.get("env"),
+            {
+                "RELEASE_TAG": "${{ needs.validate.outputs.tag }}",
+                "RELEASE_VERSION": "${{ needs.validate.outputs.version }}",
+                "RELEASE_COMMIT": "${{ github.sha }}",
+                "RELEASE_REPO": "${{ github.repository }}",
+                "TRIVY_DISABLE_TELEMETRY": "true",
+                "TRIVY_SKIP_VERSION_CHECK": "true",
+            },
+        )
         self.assertEqual(
             active_shell_lines(str(gen_step["run"])),
             [
@@ -1788,14 +1972,16 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 'sbom_name="ferrum-alloy-${RELEASE_TAG}.cdx.json"',
                 'sbom_path="release-artifacts/${sbom_name}"',
                 'commit_ts="$(git show -s --format=%cI "$RELEASE_COMMIT")"',
+                'cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/cargo-metadata.json"',
                 "trivy fs --format cyclonedx --scanners '' --offline-scan --quiet --output \"$sbom_path\" Cargo.lock",
-                'python3 -I ci/release_check.py normalize-sbom --input "$sbom_path" --tag "$RELEASE_TAG" --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --repo "$RELEASE_REPO" --timestamp "$commit_ts"',
+                'python3 -I ci/release_check.py normalize-sbom --input "$sbom_path" --tag "$RELEASE_TAG" --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --repo "$RELEASE_REPO" --timestamp "$commit_ts" --metadata "$RUNNER_TEMP/cargo-metadata.json"',
                 '(cd release-artifacts && sha256sum -- "$sbom_name" > SHA256SUMS)',
                 'python3 -I ci/release_check.py verify-sums --dir release-artifacts --tag "$RELEASE_TAG"',
                 "cat release-artifacts/SHA256SUMS",
             ],
         )
-        upload_step = sbom_steps[3]
+        upload_step = sbom_steps[4]
+        self.assertEqual(upload_step.get("id"), "upload")
         self.assertTrue(str(upload_step.get("uses", "")).startswith("actions/upload-artifact@"))
         upload_with = upload_step.get("with") or {}
         self.assertEqual(
@@ -1812,7 +1998,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         )
         self.assertEqual(upload_with.get("if-no-files-found"), "error")
         self.assertEqual(upload_with.get("retention-days"), 30)
-        self.assertEqual(jobs["sbom"]["outputs"]["artifact_id"], "${{ steps.upload.outputs.artifact-id }}")
 
         self.assertEqual(jobs["attest"]["needs"], ["validate", "sbom"])
         attest_steps = jobs["attest"]["steps"]
@@ -1900,8 +2085,8 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_ci_workflow_runs_pinned_release_sbom_and_lockfile_smoke_test(self):
         ci_wf = parse_workflow_yaml((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         dep_steps = ci_wf["jobs"]["dependencies"]["steps"]
-        rel_toolchain_step = self.wf["jobs"]["validate"]["steps"][3]
-        rel_trivy_step = self.wf["jobs"]["sbom"]["steps"][1]
+        rel_toolchain_step = self.wf["jobs"]["validate"]["steps"][1]
+        rel_trivy_step = self.wf["jobs"]["sbom"]["steps"][2]
 
         ci_toolchain = next(
             s for s in dep_steps if str(s.get("uses", "")).startswith("dtolnay/rust-toolchain@")
@@ -1914,15 +2099,25 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual(ci_trivy.get("uses"), rel_trivy_step.get("uses"))
         self.assertEqual(ci_trivy.get("with"), rel_trivy_step.get("with"))
 
-        smoke = next(s for s in dep_steps if s.get("name") == "Release SBOM and lockfile smoke test")
+        smoke_idx = next(
+            i for i, s in enumerate(dep_steps) if s.get("name") == "Release SBOM and lockfile smoke test"
+        )
+        deny_idx = next(
+            i for i, s in enumerate(dep_steps) if str(s.get("run", "")).strip() == "cargo deny check"
+        )
+        self.assertLess(smoke_idx, deny_idx, "smoke test must run before unlocked cargo deny check")
+
+        smoke = dep_steps[smoke_idx]
         self.assertNotIn("if", smoke)
         self.assertNotIn("continue-on-error", smoke)
         smoke_cmds = active_shell_lines(str(smoke["run"]))
-        self.assertIn("cargo metadata --locked --format-version 1 > /dev/null", smoke_cmds)
+        self.assertIn("git diff --exit-code -- Cargo.lock", smoke_cmds)
+        self.assertIn('cargo metadata --locked --format-version 1 > "$meta_file"', smoke_cmds)
+        self.assertTrue(any('ci/release_check.py tag --tag "$tag" --metadata "$meta_file"' in c for c in smoke_cmds))
         self.assertTrue(any("cargo generate-lockfile" in c for c in smoke_cmds))
         self.assertTrue(any("--locked --offline --format-version 1" in c for c in smoke_cmds))
         self.assertTrue(any("trivy fs --format cyclonedx --scanners '' --offline-scan --quiet" in c for c in smoke_cmds))
-        self.assertTrue(any("python3 -I ci/release_check.py normalize-sbom" in c for c in smoke_cmds))
+        self.assertTrue(any('python3 -I ci/release_check.py normalize-sbom' in c and '--metadata "$meta_file"' in c for c in smoke_cmds))
         self.assertTrue(any("python3 -I ci/release_check.py verify-sums" in c for c in smoke_cmds))
         self.assertIn('cmp "$sbom_dir/run-1/$sbom_name" "$sbom_dir/run-2/$sbom_name"', smoke_cmds)
         self.assertIn('cmp "$sbom_dir/run-1/SHA256SUMS" "$sbom_dir/run-2/SHA256SUMS"', smoke_cmds)
