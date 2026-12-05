@@ -859,6 +859,68 @@ fn diagnose_url_reports_a_refusal_without_details() {
 }
 
 #[test]
+fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
+    use std::io::{ErrorKind, Read as _};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use rcgen::{CertificateParams, KeyPair};
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+
+    // A certificate no platform trust store holds, as from a private CA.
+    let key = KeyPair::generate().unwrap();
+    let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    let certificate = params.self_signed(&key).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("no TLS connection arrived: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        let mut stream = rustls::StreamOwned::new(connection, socket);
+        let mut byte = [0; 1];
+        // The client rejects the certificate, so no request arrives.
+        assert!(!matches!(stream.read(&mut byte), Ok(1)));
+    });
+    let args = ["diagnose", "--url", &url, "--request-id", "req-7"];
+    let output = bin()
+        .env(TOKEN_ENV, "a-credential")
+        .args(args)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(code(&output), 1);
+    let error = stderr(&output);
+    assert!(error.contains("fetching the report failed"), "{error}");
+    // reqwest's own message names only the URL; the cause says why.
+    assert!(error.contains("invalid peer certificate"), "{error}");
+    assert!(!error.contains("a-credential"), "{error}");
+}
+
+#[test]
 fn diagnose_url_never_takes_a_credential_from_arguments() {
     let url = "http://127.0.0.1:9";
     for flag in [["--token", "argv-secret"], ["--bearer", "argv-secret"]] {

@@ -164,7 +164,7 @@ pub(crate) fn fetch(
         // read. Keep a request-level timeout as the complete-operation deadline.
         .timeout(timeout)
         .send()
-        .map_err(|e| CliError::Io(format!("fetching the report failed: {e}")))?;
+        .map_err(|e| CliError::Io(format!("fetching the report failed: {}", with_causes(&e))))?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => return Err(CliError::Io(NOT_FOUND.into())),
@@ -192,13 +192,37 @@ pub(crate) fn fetch(
     response
         .take(limit)
         .read_to_end(&mut body)
-        .map_err(|e| CliError::Io(format!("reading the report failed: {e}")))?;
+        .map_err(|e| CliError::Io(format!("reading the report failed: {}", with_causes(&e))))?;
     if body.len() > max_bytes {
         return Err(CliError::Invalid(format!(
             "the report is larger than {max_bytes} bytes"
         )));
     }
     Ok(body)
+}
+
+/// Most causes appended by [`with_causes`].
+const MAX_CAUSES: usize = 8;
+
+/// `error` followed by its `source()` chain, `: `-separated. reqwest's own
+/// message for a failed send names only the URL ("error sending request
+/// for url"); the reason, such as a TLS certificate the platform trust
+/// store does not accept, a refused connection, or a timeout, is in the
+/// chain. A cause whose text the message already contains is skipped,
+/// since some layers repeat their source's text.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    for _ in 0..MAX_CAUSES {
+        let Some(cause) = source else { break };
+        let cause_text = cause.to_string();
+        if !cause_text.is_empty() && !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 #[cfg(test)]
@@ -268,5 +292,50 @@ mod tests {
             let url = report_url("http://127.0.0.1:9090", id, false).unwrap();
             assert_eq!(url.path(), format!("/diagnostics/v1/requests/{id}"));
         }
+    }
+
+    #[derive(Debug)]
+    struct Layer(&'static str, Option<Box<Layer>>);
+
+    impl std::fmt::Display for Layer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Layer {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|layer| layer as _)
+        }
+    }
+
+    fn chain(texts: &[&'static str]) -> Layer {
+        texts
+            .iter()
+            .rev()
+            .fold(None, |inner, text| Some(Layer(text, inner.map(Box::new))))
+            .unwrap()
+    }
+
+    #[test]
+    fn errors_name_their_cause() {
+        let error = chain(&[
+            "error sending request for url (https://127.0.0.1:9090/x)",
+            "client error (Connect)",
+            "invalid peer certificate: UnknownIssuer",
+        ]);
+        assert_eq!(
+            with_causes(&error),
+            "error sending request for url (https://127.0.0.1:9090/x): \
+             client error (Connect): invalid peer certificate: UnknownIssuer"
+        );
+        // Repeated and empty texts are dropped; the chain is bounded.
+        let error = chain(&["a: timed out", "timed out", "", "refused"]);
+        assert_eq!(with_causes(&error), "a: timed out: refused");
+        let deep: Vec<&'static str> = (0..20)
+            .map(|n| &*Box::leak(format!("<{n}>").into_boxed_str()))
+            .collect();
+        let text = with_causes(&chain(&deep));
+        assert!(text.ends_with(&format!("<{MAX_CAUSES}>")), "{text}");
     }
 }

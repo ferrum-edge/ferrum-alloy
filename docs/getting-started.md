@@ -275,6 +275,13 @@ FERRUM_ALLOY_DIAGNOSTICS_TOKEN=... ferrum-alloy diagnose --url http://127.0.0.1:
 ferrum-alloy diagnose --url https://ops.example/orders --request-id <id> --token-file token.txt
 ```
 
+Over `https`, the command trusts only the platform trust store, and it has no option for a CA file. A management certificate issued by a private CA is accepted once that CA is trusted where the platform looks:
+
+- macOS and Windows: the system's certificate trust settings, for example the CA added to the login keychain and marked trusted. `SSL_CERT_FILE` is not read.
+- Linux and other Unix systems: the system CA bundle, or, when `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, only the certificates those name (`SSL_CERT_FILE=ca.pem ferrum-alloy diagnose --url https://...`).
+
+When the certificate is not trusted, the error names the cause after the URL, for example `invalid peer certificate: UnknownIssuer`, as it does for a refused connection or a timeout.
+
 Use `RequestContext::diagnostic_id()` or the `alloy.diagnostic_id` server-span field for an independent local lookup. An accepted gateway id remains a convenience alias only while it names one retained local request; reuse makes that alias ambiguous, even for matching remote traces. Separate gateway retries have separate reports linked by their actual trace ids. Reports keep the actual correlation id in `subject.request_id` and the local lookup id in collection notes; Alloy adds no diagnostic-id response header.
 
 Every refusal is the same `404`: a denied caller, another tenant's request, an ambiguous alias, and an unknown, evicted or expired id look alike. While retrieval is installed, the management listener must bind to loopback, or, to serve other hosts directly, have `management.tls` and `management.token` with Alloy serving it (`run`, `serve` or `serve_on`). Alternatively, reach a loopback listener through a TLS-terminating proxy on the same host. Retention is bounded by `[diagnostics]` (see [configuration](configuration.md#diagnostics-feature-diagnostics)), and a live report is never treated as verified.
