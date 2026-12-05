@@ -247,9 +247,29 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
                 raise ReleaseError(f"Cargo.toml: [workspace].members path {raw!r} does not exist")
             literal_member_dirs.append(candidate)
 
+    glob_candidates: list[Path] = []
+    for norm in glob_patterns:
+        raw_matches = sorted(root_resolved.glob(norm))
+        if raw_matches:
+            for p in raw_matches:
+                if p.is_dir() and (p / "Cargo.toml").exists():
+                    glob_candidates.append(p)
+        else:
+            # Cargo falls back to treating a pattern with zero filesystem matches
+            # as a literal path (so its prefix takes precedence over exclude too).
+            literal_fallback = (root_resolved / norm).resolve()
+            if not literal_fallback.is_relative_to(root_resolved):
+                raise ReleaseError(f"Cargo.toml: workspace member {norm!r} escapes workspace root")
+            if not literal_fallback.is_dir():
+                raise ReleaseError(
+                    f"Cargo.toml: [workspace].members pattern {norm!r} matched no directories"
+                )
+            literal_member_dirs.append(literal_fallback)
+
     def _is_effectively_excluded(path: Path) -> bool:
         resolved = path.resolve()
-        # Literal member prefixes take precedence over exclude in Cargo.
+        # Literal member prefixes (including unmatched-glob literal fallbacks)
+        # take precedence over exclude in Cargo, independent of member order.
         if any(resolved.is_relative_to(lit) for lit in literal_member_dirs):
             return False
         return any(resolved.is_relative_to(excl) for excl in excluded_dirs)
@@ -269,23 +289,8 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
 
     for lit in literal_member_dirs:
         _add_member(lit)
-
-    for norm in glob_patterns:
-        candidates = sorted(
-            p for p in root_resolved.glob(norm) if p.is_dir() and (p / "Cargo.toml").exists()
-        )
-        if not candidates:
-            # Cargo falls back to treating an unmatched pattern as a literal path.
-            literal_fallback = (root_resolved / norm).resolve()
-            if literal_fallback.is_relative_to(root_resolved) and literal_fallback.is_dir():
-                literal_member_dirs.append(literal_fallback)
-                _add_member(literal_fallback)
-                continue
-            raise ReleaseError(
-                f"Cargo.toml: [workspace].members pattern {norm!r} matched no crate directories"
-            )
-        for candidate in candidates:
-            _add_member(candidate)
+    for candidate in glob_candidates:
+        _add_member(candidate)
 
     workspace_deps = workspace.get("dependencies")
     ws_deps_dict = workspace_deps if isinstance(workspace_deps, dict) else {}
@@ -469,8 +474,10 @@ def _workspace_member_map(root: Path, manifest: dict[str, Any]) -> dict[str, str
     return mapping
 
 
-def _inspect_lockfile_identities(root: Path) -> dict[tuple[str, str], str | None]:
-    """Map every `(name, version)` in Cargo.lock to its `source` (None if local).
+def _inspect_lockfile_identities(
+    root: Path,
+) -> tuple[dict[tuple[str, str], str | None], dict[tuple[str, str], set[tuple[str, str]]]]:
+    """Return `(sources, dep_edges)` from Cargo.lock and refuse ambiguous identities.
 
     Refuses duplicate `(name, version)` entries because Trivy's Cargo parser keys
     package IDs by `(name, version)` without source.
@@ -483,6 +490,8 @@ def _inspect_lockfile_identities(root: Path) -> dict[tuple[str, str], str | None
         raise ReleaseError("Cargo.lock: missing [[package]] entries")
 
     sources: dict[tuple[str, str], str | None] = {}
+    versions_by_name: dict[str, list[str]] = {}
+    raw_deps: dict[tuple[str, str], list[str]] = {}
     for entry in packages:
         if not isinstance(entry, dict):
             continue
@@ -498,7 +507,37 @@ def _inspect_lockfile_identities(root: Path) -> dict[tuple[str, str], str | None
                 f"(sources {sources[key]!r} and {source!r}); refusing to normalize SBOM"
             )
         sources[key] = source if isinstance(source, str) else None
-    return sources
+        versions_by_name.setdefault(name, []).append(ver)
+        deps = entry.get("dependencies")
+        raw_deps[key] = [d for d in deps if isinstance(d, str)] if isinstance(deps, list) else []
+
+    dep_edges: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for src_key, dep_list in raw_deps.items():
+        targets: set[tuple[str, str]] = set()
+        for dep_spec in dep_list:
+            parts = dep_spec.split()
+            if not parts:
+                continue
+            dep_name = parts[0]
+            if len(parts) >= 2:
+                dep_ver = parts[1]
+            else:
+                matches = versions_by_name.get(dep_name, [])
+                if len(matches) != 1:
+                    raise ReleaseError(
+                        f"Cargo.lock dependency {dep_spec!r} on {src_key[0]}@{src_key[1]} "
+                        f"resolved to {len(matches)} package versions"
+                    )
+                dep_ver = matches[0]
+            dst_key = (dep_name, dep_ver)
+            if dst_key not in sources:
+                raise ReleaseError(
+                    f"Cargo.lock dependency {dep_name}@{dep_ver} on {src_key[0]}@{src_key[1]} "
+                    "is missing from [[package]]"
+                )
+            targets.add(dst_key)
+        dep_edges[src_key] = targets
+    return sources, dep_edges
 
 
 def normalize_sbom(
@@ -532,7 +571,7 @@ def normalize_sbom(
         raise ReleaseError(f"{cargo_toml}: missing [workspace.package].license")
 
     member_paths = _workspace_member_map(root, manifest)
-    lock_sources = _inspect_lockfile_identities(root)
+    lock_sources, lock_dep_edges = _inspect_lockfile_identities(root)
 
     _require_regular_file(sbom_path, str(sbom_path))
     try:
@@ -571,15 +610,42 @@ def normalize_sbom(
             f"SBOM contains unsupported top-level section(s) {unsupported_top} outside flat Cargo SBOM shape"
         )
     for forbidden_comp_key in ("components", "pedigree"):
-        if root_component.get(forbidden_comp_key):
+        if forbidden_comp_key in root_component:
             raise ReleaseError(
                 f"SBOM metadata.component must not contain {forbidden_comp_key!r}"
             )
         for idx, comp in enumerate(components):
-            if comp.get(forbidden_comp_key):
+            if forbidden_comp_key in comp:
                 raise ReleaseError(
                     f"SBOM components[{idx}] must not contain {forbidden_comp_key!r}"
                 )
+
+    # Validate metadata.tools contains no nested component trees, services, or bom-refs.
+    tools = metadata.get("tools")
+    if tools is not None:
+        if isinstance(tools, dict):
+            if "services" in tools:
+                raise ReleaseError("SBOM metadata.tools must not contain 'services'")
+            tool_comps = tools.get("components")
+            if tool_comps is not None:
+                if not isinstance(tool_comps, list) or not all(isinstance(t, dict) for t in tool_comps):
+                    raise ReleaseError("SBOM metadata.tools.components must be a list of objects")
+                for tidx, tool_comp in enumerate(tool_comps):
+                    for forbidden in ("components", "pedigree", "bom-ref"):
+                        if forbidden in tool_comp:
+                            raise ReleaseError(
+                                f"SBOM metadata.tools.components[{tidx}] must not contain {forbidden!r}"
+                            )
+        elif isinstance(tools, list):
+            for tidx, tool_entry in enumerate(tools):
+                if isinstance(tool_entry, dict):
+                    for forbidden in ("components", "pedigree", "bom-ref"):
+                        if forbidden in tool_entry:
+                            raise ReleaseError(
+                                f"SBOM metadata.tools[{tidx}] must not contain {forbidden!r}"
+                            )
+        else:
+            raise ReleaseError("SBOM metadata.tools must be an object or list")
 
     # Record input bom-ref namespace before rewriting so dangling input refs
     # cannot accidentally match a newly generated output bom-ref.
@@ -640,6 +706,7 @@ def normalize_sbom(
     encoded_repo = urllib.parse.quote(repo, safe="/")
     lockfile_app_ref: str | None = None
     seen_lock_packages: set[tuple[str, str]] = set()
+    pkg_bom_refs: dict[tuple[str, str], str] = {}
     for comp in components:
         props = comp.get("properties")
         if isinstance(props, list) and all(isinstance(p, dict) for p in props):
@@ -664,6 +731,10 @@ def normalize_sbom(
             lockfile_app_ref = new_ref
             continue
 
+        if comp_type != "library":
+            raise ReleaseError(
+                f"SBOM Cargo package component {label} has unsupported type {comp_type!r}, expected 'library'"
+            )
         if not isinstance(comp_name, str) or not isinstance(comp_ver, str):
             raise ReleaseError(f"SBOM component {label} is missing string name/version")
         key = (comp_name, comp_ver)
@@ -693,7 +764,9 @@ def normalize_sbom(
                 )
             comp["purl"] = new_purl
             comp["externalReferences"] = [{"type": "vcs", "url": vcs_url}]
-            comp["bom-ref"] = _assign_ref(old_ref, new_purl, label)
+            assigned = _assign_ref(old_ref, new_purl, label)
+            comp["bom-ref"] = assigned
+            pkg_bom_refs[key] = assigned
             continue
 
         if source not in CRATES_IO_SOURCES:
@@ -714,21 +787,23 @@ def normalize_sbom(
                     f"?repository_url={urllib.parse.quote(reg_url, safe='')}"
                 )
             comp["purl"] = new_purl
-            comp["bom-ref"] = _assign_ref(old_ref, new_purl, label)
+            assigned = _assign_ref(old_ref, new_purl, label)
+            comp["bom-ref"] = assigned
+            pkg_bom_refs[key] = assigned
             continue
 
-        if isinstance(old_ref, str) and UUID_RE.fullmatch(old_ref):
-            fingerprint = json.dumps(
-                {k: v for k, v in comp.items() if k != "bom-ref"},
-                sort_keys=True,
-                separators=(",", ":"),
+        # Crates.io package: require canonical pkg:cargo/<name>@<version> PURL.
+        expected_cargo_purl = (
+            f"pkg:cargo/{urllib.parse.quote(comp_name, safe='')}@{urllib.parse.quote(comp_ver, safe='')}"
+        )
+        if comp.get("purl") != expected_cargo_purl:
+            raise ReleaseError(
+                f"SBOM component {comp_name}@{comp_ver} has PURL {comp.get('purl')!r}, "
+                f"expected {expected_cargo_purl!r}"
             )
-            seed = f"https://github.com/{repo}/blob/{commit}/Cargo.lock#{fingerprint}"
-            new_ref = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
-            comp["bom-ref"] = _assign_ref(old_ref, new_ref, label)
-            continue
-
-        comp["bom-ref"] = _assign_ref(old_ref, str(old_ref), label)
+        assigned = _assign_ref(old_ref, expected_cargo_purl, label)
+        comp["bom-ref"] = assigned
+        pkg_bom_refs[key] = assigned
 
     if lockfile_app_ref is None:
         raise ReleaseError("SBOM is missing the Cargo.lock application component")
@@ -797,6 +872,23 @@ def normalize_sbom(
         raise ReleaseError(
             "SBOM dependencies graph must include entries for both metadata.component and Cargo.lock"
         )
+    deps_by_ref = {entry["ref"]: set(entry.get("dependsOn") or []) for entry in normalized_deps}
+    if lockfile_app_ref not in deps_by_ref.get(new_root_ref, set()):
+        raise ReleaseError("SBOM dependencies graph is missing metadata.component -> Cargo.lock link")
+    if not deps_by_ref.get(lockfile_app_ref):
+        raise ReleaseError("SBOM dependencies graph Cargo.lock entry has no dependsOn packages")
+    for src_key, expected_targets in lock_dep_edges.items():
+        if not expected_targets:
+            continue
+        src_ref = pkg_bom_refs[src_key]
+        actual_targets = deps_by_ref.get(src_ref, set())
+        for dst_key in sorted(expected_targets):
+            dst_ref = pkg_bom_refs[dst_key]
+            if dst_ref not in actual_targets:
+                raise ReleaseError(
+                    f"SBOM dependencies graph is missing Cargo.lock edge "
+                    f"{src_key[0]}@{src_key[1]} -> {dst_key[0]}@{dst_key[1]}"
+                )
     normalized_deps.sort(key=lambda d: str(d["ref"]))
     doc["dependencies"] = normalized_deps
 
@@ -1044,6 +1136,10 @@ def _require_workflow_draft(
         raise ReleaseError(
             f"release {draft_id} for {tag} is no longer a draft; refusing to mutate a published release"
         )
+    if fresh.get("prerelease") is True:
+        raise ReleaseError(
+            f"draft release {draft_id} for {tag} is marked prerelease; refusing to publish stable tag {tag}"
+        )
     if fresh.get("tag_name") != tag:
         raise ReleaseError(
             f"draft release {draft_id} targets {fresh.get('tag_name')!r}, not {tag!r}"
@@ -1206,6 +1302,7 @@ def _finalize_workflow_draft(
         f"repos/{repo}/releases/{draft_id}",
         body={
             "draft": False,
+            "prerelease": False,
             "tag_name": tag,
             "name": tag,
             "body": final_body,
