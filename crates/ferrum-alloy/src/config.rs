@@ -240,13 +240,21 @@ pub struct ServerConfig {
     pub idle_timeout_ms: u64,
     /// Time a connection may go without writing any response data while
     /// response data waits to be written (the peer withholds HTTP/2
-    /// `WINDOW_UPDATE` or keeps a zero TCP receive window), before it is
-    /// closed (HTTP/2 `GOAWAY`).
+    /// `WINDOW_UPDATE` or keeps a zero TCP receive window). A stall is
+    /// usually detected about one to one and a half times this value after
+    /// progress stops; the connection then starts a graceful shutdown
+    /// (HTTP/2 `GOAWAY`, if the transport takes it) and is dropped if still
+    /// open after a grace period of
+    /// `header_read_timeout_ms`, capped at one second. See
+    /// `docs/configuration.md`, "Connection timeouts".
     pub write_stall_timeout_ms: u64,
     /// Time a connection may go without delivering any request-body data
     /// while a handler is waiting to read it (the peer trickles or stops
-    /// sending the body it declared), before it is closed (HTTP/2
-    /// `GOAWAY`). A peer that keeps sending, however slowly, is never cut:
+    /// sending the body it declared). A stall is usually detected about one
+    /// to one and a half times this value after progress stops; the
+    /// connection then starts a graceful shutdown (HTTP/2 `GOAWAY`, if the
+    /// transport takes it) and is dropped if still open after a grace
+    /// period of `header_read_timeout_ms`, capped at one second. A peer that keeps sending, however slowly, is never cut:
     /// this is not a minimum transfer rate. Waiting starts when a body
     /// read pends and ends when a frame is delivered or the body is
     /// dropped: time before the first read does not count, but time the

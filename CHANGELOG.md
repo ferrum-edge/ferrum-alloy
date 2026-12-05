@@ -17,6 +17,18 @@ under the [stability policy](docs/release.md#stability-policy).
   `docs/releases/<tag>.md` (when present as a non-empty regular file, or
   GitHub's generated release notes).
 
+### Fixed
+
+- `docs/configuration.md` now gives the real close time for
+  `body_read_stall_timeout_ms` and `write_stall_timeout_ms`. A stall is still
+  usually detected and counted about one to one and a half times the value
+  after progress stops; detection then starts a graceful shutdown with a close
+  grace period of `header_read_timeout_ms`, capped at one second, and a
+  connection still open when that deadline passes is dropped. The page said
+  a stalled connection closes within one and a half times the value and
+  mentioned the grace period for HTTP/2 only; it applies on HTTP/1.1 too
+  (#364).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Alloy, distributed from Git only as the
