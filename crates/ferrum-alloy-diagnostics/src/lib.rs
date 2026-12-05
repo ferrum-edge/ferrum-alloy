@@ -22,5 +22,5 @@ pub mod render;
 pub mod rules;
 
 pub use model::{DiagnosticReport, Finding, Observation};
-pub use parse::{Limits, ParsedReport, ReportError, parse_offline};
+pub use parse::{Limits, ParsedReport, ReportError, parse_fetched, parse_offline};
 pub use rules::{Thresholds, analyze};

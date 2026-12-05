@@ -685,6 +685,13 @@ fn diagnose_url_fetches_a_live_report_with_the_credential_from_the_environment()
     let collection = &value["report"]["collection"];
     assert_eq!(collection["verification"], "unverified");
     assert_eq!(collection["method"], "live_export");
+    // The provenance note says the report was fetched, not read from a file.
+    assert_eq!(
+        collection["notes"],
+        serde_json::json!([
+            "fetched live from the service; the service's live-export claim is not authenticated"
+        ])
+    );
     for finding in value["report"]["findings"].as_array().into_iter().flatten() {
         assert_ne!(finding["confidence"], "confirmed", "{finding}");
     }

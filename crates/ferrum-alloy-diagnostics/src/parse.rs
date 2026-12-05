@@ -219,6 +219,54 @@ pub struct ParsedReport {
 /// report never carries them. Recompute findings with
 /// [`analyze`](crate::rules::analyze).
 pub fn parse_offline(input: &[u8], limits: &Limits) -> Result<ParsedReport, ReportError> {
+    parse_untrusted(input, limits, Source::OfflineFile)
+}
+
+/// Parses a report just fetched from a running service, for example the
+/// response of its diagnostics endpoint.
+///
+/// The bytes are checked and downgraded exactly as [`parse_offline`] does:
+/// a reader cannot authenticate the service that produced them. Only the
+/// provenance wording differs. A `live_export` report gets a note saying it
+/// was fetched from the service and that the claim is not authenticated,
+/// instead of the note for a report read from a file.
+pub fn parse_fetched(input: &[u8], limits: &Limits) -> Result<ParsedReport, ReportError> {
+    parse_untrusted(input, limits, Source::LiveFetch)
+}
+
+/// Where untrusted report bytes came from. It selects only the wording of
+/// the provenance note and of the verification warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    OfflineFile,
+    LiveFetch,
+}
+
+impl Source {
+    fn unauthenticated(self) -> &'static str {
+        match self {
+            Self::OfflineFile => "offline input cannot be authenticated",
+            Self::LiveFetch => "a fetched report cannot be authenticated",
+        }
+    }
+
+    fn live_export_note(self) -> &'static str {
+        match self {
+            Self::OfflineFile => {
+                "read from an offline file; the live-export claim was not verified"
+            }
+            Self::LiveFetch => {
+                "fetched live from the service; the service's live-export claim is not authenticated"
+            }
+        }
+    }
+}
+
+fn parse_untrusted(
+    input: &[u8],
+    limits: &Limits,
+    source: Source,
+) -> Result<ParsedReport, ReportError> {
     if input.len() > limits.max_bytes {
         return Err(ReportError::TooLarge(format!(
             "{} bytes > {} bytes",
@@ -248,8 +296,9 @@ pub fn parse_offline(input: &[u8], limits: &Limits) -> Result<ParsedReport, Repo
             &mut warnings,
             "/collection/verification",
             format!(
-                "report claims verification {:?}; offline input cannot be authenticated and is treated as unverified",
-                claimed_verification.as_str()
+                "report claims verification {:?}; {} and is treated as unverified",
+                claimed_verification.as_str(),
+                source.unauthenticated()
             ),
         );
     }
@@ -258,7 +307,7 @@ pub fn parse_offline(input: &[u8], limits: &Limits) -> Result<ParsedReport, Repo
         report
             .collection
             .notes
-            .push("read from an offline file; the live-export claim was not verified".to_owned());
+            .push(source.live_export_note().to_owned());
     }
     let mut downgraded = 0usize;
     for observation in &mut report.observations {

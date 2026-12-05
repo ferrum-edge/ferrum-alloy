@@ -16,6 +16,18 @@ under the [stability policy](docs/release.md#stability-policy).
   attestation for the SBOM, and idempotently publishes the GitHub Release using
   `docs/releases/<tag>.md` (when present as a non-empty regular file, or
   GitHub's generated release notes).
+- `ferrum_alloy_diagnostics::parse_fetched` (also `parse::parse_fetched`):
+  parses a report just fetched from a running service. It checks and
+  downgrades exactly as `parse_offline` does; only the provenance note and
+  the verification warning name the source.
+
+### Fixed
+
+- `ferrum-alloy diagnose --url` no longer labels the live report it just
+  fetched as "read from an offline file". The report is still treated as
+  unverified; its collection note now reads "fetched live from the service;
+  the service's live-export claim is not authenticated". A saved report read
+  with `--input` keeps the offline-file note (#363).
 
 ## [1.0.0] - 2026-12-04
 

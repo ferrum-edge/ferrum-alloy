@@ -2,7 +2,9 @@
 //!
 //! Deterministic rules only, and no external AI service. The only network
 //! access is `--url` (a service report) and `--edge-admin-url` (one G01
-//! record). Reports are always read with `parse_offline`. Only an admin
+//! record). Reports are always read untrusted: a file with `parse_offline`,
+//! a `--url` response with `parse_fetched`, which differ only in the
+//! provenance note. Only an admin
 //! record bound to a separate explicit client observation can authenticate
 //! a gateway record finding (ADR 0009).
 //!
@@ -20,7 +22,7 @@ use ferrum_alloy_diagnostics::model::{
     Collection, CollectionMethod, DiagnosticReport, Producer, ProducerKind, Verification,
 };
 use ferrum_alloy_diagnostics::otlp::{self, ImportLimits};
-use ferrum_alloy_diagnostics::parse::{Limits, parse_offline};
+use ferrum_alloy_diagnostics::parse::{Limits, parse_fetched, parse_offline};
 use ferrum_alloy_diagnostics::render::render_text;
 use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
 
@@ -197,7 +199,7 @@ fn run_redacted(
         let url = crate::live::report_url(base, request_id, token.is_some())?;
         let timeout = Duration::from_millis(args.timeout_ms);
         let bytes = crate::live::fetch(url, token.as_deref(), timeout, limits.max_bytes)?;
-        let parsed = parse_offline(&bytes, &limits)
+        let parsed = parse_fetched(&bytes, &limits)
             .map_err(|e| CliError::Invalid(format!("the live report: {e}")))?;
         (
             parsed.report,
