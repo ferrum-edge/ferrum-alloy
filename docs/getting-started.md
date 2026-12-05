@@ -197,7 +197,10 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    the export (exit 3) and is named in the error. Edge composes the root key `/` as the public
    path without a trailing slash, so of the bare prefix and the prefix with a trailing slash
    (`/internal/public` and `/internal/public/` above) only the bare one can be exported; the other
-   fails the export too.
+   fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
+   Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`
+   (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
+   fails).
 
    To let AI agents call selected operations through Edge's OpenAPI to MCP bridge (supported Edge
    `1.x` releases), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
