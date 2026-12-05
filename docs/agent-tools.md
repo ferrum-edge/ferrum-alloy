@@ -75,6 +75,17 @@ enabled = true                 # default false
 
 `endpoint_path` must be below `api.public_path`. The publisher (Nexus, an operator) supplies `x-ferrum-proxy` with `listen_path` set to `api.public_path`, as for any exported document, and replaces the root `servers` with `[{"url": "/"}]`. Edge builds each tool's path from the listen path, then the server URL, then the Paths key, so keeping the exported `servers` (the public path again) would double the prefix: `/shop/shop/orders`. Nexus and CI's `edge-config` step both replace it.
 
+### Publishing through Ferrum Nexus
+
+The selection above is what Edge applies when the exported document is imported directly with `POST /api-specs`, as an operator, the starter README, or CI's `edge-config` step does. Ferrum Nexus (checked against `v1.0.0`) does not use it; this is Nexus's documented design, not a defect in either product. Nexus treats a provider's document as input, not configuration ([agent marketplace](https://github.com/ferrum-edge/ferrum-nexus/blob/v1.0.0/docs/agent-marketplace.md), "Exact configuration boundary"):
+
+- It strips every root `x-ferrum-*` key, including the document-level `x-ferrum-mcp` this export writes and any `x-ferrum-plugins` (so an embedded `mcp_gateway` policy is dropped too). With "Available to AI agents" off, its default, the API publishes no tools, whatever the operations are marked.
+- With "Available to AI agents" on, the provider's selection in the publish form's operation picker decides which operations become tools. Nexus removes every operation's own `x-ferrum-*` keys and writes new `x-ferrum-mcp` marks from that selection: the tool name and description entered in the picker, and `readOnlyHint`/`destructiveHint` derived from the method (`destructiveHint: true` for every `POST`, `PUT`, `PATCH`, and `DELETE`), not the exported annotations. Each tool is then allowed only to callers whose approved access grant covers it.
+- The picker does not read the exported marks. It preselects every `GET` operation, including ones the service did not declare with `AgentTool::expose()` and ones it marked `AgentTool::hide()`. It prefills each tool name from the `operationId` and each description from the operation summary, then its description, not from `AgentTool::description`.
+- The `[agents]` `namespace` and `endpoint_path` do not apply. Nexus names tools `<slug>.<tool-name>` and serves the endpoint at `/<namespace>/<slug>/mcp` ([provider guide](https://github.com/ferrum-edge/ferrum-nexus/blob/v1.0.0/docs/guides/provider-guide.md), "Available to AI agents").
+
+So when you publish an exported document through Nexus, select in the picker exactly the operations listed in the export's `x-ferrum-mcp.include` (the handlers declared with `AgentTool::expose()`), clear any other preselected `GET`, and copy the reviewed descriptions from the operations' `x-ferrum-mcp.description`. The export's checks, warnings and annotations describe a direct Edge import; Nexus validates the picker's selection itself.
+
 ## What the export checks
 
 The checks mirror Edge's admission of `x-ferrum-mcp`, plus the agent-safety rules above. With the document-level extension enabled, Edge's selection is applied, and every selected operation must:
