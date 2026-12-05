@@ -151,13 +151,18 @@ def _is_strict_workspace_true(value: Any) -> bool:
     )
 
 
+def _lexical_norm(base: Path, rel: str | Path) -> Path:
+    """Normalize `base / rel` lexically (collapsing `.` and `..`) without resolving symlinks."""
+    return Path(os.path.normpath(str(base / rel)))
+
+
 def _iter_package_path_deps(
     pkg_manifest: dict[str, Any],
     pkg_dir: Path,
     workspace_deps: dict[str, Any],
-    root_resolved: Path,
+    root_norm: Path,
 ) -> list[Path]:
-    """Return resolved path-dependency directories actually referenced by a package.
+    """Return lexically normalized path-dependency directories referenced by a package.
 
     Follows both direct `path = "..."` dependencies and `workspace = true`
     dependencies whose `[workspace.dependencies]` definition carries a `path`.
@@ -176,9 +181,9 @@ def _iter_package_path_deps(
                 # ignores member-side `package`/`path` keys.
                 ws_spec = workspace_deps.get(dep_key)
                 if isinstance(ws_spec, dict) and isinstance(ws_spec.get("path"), str):
-                    paths.append((root_resolved / ws_spec["path"]).resolve())
+                    paths.append(_lexical_norm(root_norm, ws_spec["path"]))
             elif isinstance(spec.get("path"), str):
-                paths.append((pkg_dir / spec["path"]).resolve())
+                paths.append(_lexical_norm(pkg_dir, spec["path"]))
 
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
         _collect(pkg_manifest.get(section))
@@ -196,11 +201,12 @@ def _iter_package_path_deps(
 def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tuple[str, Path]]:
     """Expand Cargo workspace members matching Cargo's discovery & exclusion rules.
 
+    * Paths are normalized lexically (matching `cargo_util::paths::normalize_path`)
+      without dereferencing in-tree symlinks.
     * `[workspace].exclude` entries are literal path prefixes (no glob expansion).
-    * Literal entries in `[workspace].members` take precedence over `exclude` for
-      both the literal member itself and its descendants (matching Cargo).
-    * Glob entries in `[workspace].members` honor `exclude` (including descendants)
-      unless covered by a literal member prefix.
+    * Exclusions are evaluated against normalized manifest paths (`<dir>/Cargo.toml`)
+      using un-normalized configured `members` / `exclude` prefixes BEFORE
+      checking member existence or loading manifests (matching Cargo).
     * In-tree path dependencies actually declared or inherited (`workspace = true`)
       by discovered members are included unless excluded or declaring their own
       `[workspace]`. Unused `[workspace.dependencies]` are not seeded.
@@ -217,7 +223,7 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
     if not isinstance(raw_members, list) or not all(isinstance(m, str) for m in raw_members):
         raise ReleaseError("Cargo.toml: [workspace].members must be a list of strings")
 
-    root_resolved = root.resolve()
+    root_norm = root.resolve()
     excluded_prefixes: list[Path] = []
     raw_exclude = workspace.get("exclude")
     if raw_exclude is not None:
@@ -226,8 +232,7 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         for raw in raw_exclude:
             if not raw.strip() or Path(raw).is_absolute():
                 raise ReleaseError(f"Cargo.toml: invalid [workspace].exclude entry {raw!r}")
-            # Cargo compares normalized manifest paths against un-normalized configured prefixes.
-            excluded_prefixes.append(root_resolved / Path(raw))
+            excluded_prefixes.append(root_norm / Path(raw))
 
     literal_member_dirs: list[Path] = []
     glob_patterns: list[str] = []
@@ -238,47 +243,42 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         if Path(raw).is_absolute():
             raise ReleaseError(f"Cargo.toml: [workspace].members entry {raw!r} must be relative")
         norm = os.path.normpath(raw)
-        resolved_candidate = (root_resolved / norm).resolve()
-        if not resolved_candidate.is_relative_to(root_resolved):
+        lex_candidate = _lexical_norm(root_norm, raw)
+        if not lex_candidate.is_relative_to(root_norm):
             raise ReleaseError(f"Cargo.toml: workspace member {raw!r} escapes workspace root")
-        # Keep the raw configured prefix (without collapsing `..`) matching Cargo's
-        # `Workspace::is_excluded` check against normalized manifest paths.
-        raw_member_prefixes.append(root_resolved / Path(raw))
+        raw_member_prefixes.append(root_norm / Path(raw))
         if _has_glob_magic(norm):
             glob_patterns.append(norm)
         else:
-            if not resolved_candidate.is_dir():
-                raise ReleaseError(f"Cargo.toml: [workspace].members path {raw!r} does not exist")
-            literal_member_dirs.append(resolved_candidate)
+            literal_member_dirs.append(lex_candidate)
 
     def _is_effectively_excluded(path: Path) -> bool:
-        manifest_path = path.resolve() / "Cargo.toml"
-        # Cargo tests whether the normalized manifest path starts with any raw
-        # `members` prefix (precedence) before checking raw `exclude` prefixes.
+        manifest_path = _lexical_norm(path, "Cargo.toml")
         if any(manifest_path.is_relative_to(pref) for pref in raw_member_prefixes):
             return False
         return any(manifest_path.is_relative_to(excl) for excl in excluded_prefixes)
 
     glob_candidates: list[Path] = []
     for norm in glob_patterns:
-        raw_matches = sorted(root_resolved.glob(norm))
+        raw_matches = sorted(root_norm.glob(norm))
         if raw_matches:
             for p in raw_matches:
                 if not p.is_dir():
                     continue
-                resolved = p.resolve()
-                if _is_effectively_excluded(resolved):
+                lex_p = _lexical_norm(root_norm, p.relative_to(root_norm))
+                if _is_effectively_excluded(lex_p):
                     continue
-                if not (resolved / "Cargo.toml").exists():
-                    rel_missing = resolved.relative_to(root_resolved).as_posix()
+                if not (lex_p / "Cargo.toml").exists():
+                    rel_missing = lex_p.relative_to(root_norm).as_posix()
                     raise ReleaseError(
                         f"Cargo.toml: [workspace].members pattern {norm!r} matched directory "
                         f"{rel_missing!r} without Cargo.toml"
                     )
-                glob_candidates.append(resolved)
+                glob_candidates.append(lex_p)
         else:
-            # Cargo falls back to treating a pattern with zero filesystem matches as a literal path.
-            literal_fallback = (root_resolved / norm).resolve()
+            literal_fallback = _lexical_norm(root_norm, norm)
+            if _is_effectively_excluded(literal_fallback):
+                continue
             if not literal_fallback.is_dir():
                 raise ReleaseError(
                     f"Cargo.toml: [workspace].members pattern {norm!r} matched no directories"
@@ -288,18 +288,21 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
     discovered: dict[Path, str] = {}
     queue: deque[Path] = deque()
 
-    def _add_member(candidate: Path) -> None:
-        resolved = candidate.resolve()
-        if not resolved.is_relative_to(root_resolved):
+    def _add_member(candidate: Path, *, require_exists: bool = False) -> None:
+        lex_dir = Path(os.path.normpath(str(candidate)))
+        if not lex_dir.is_relative_to(root_norm):
             raise ReleaseError(f"Cargo.toml: workspace member {candidate} escapes workspace root")
-        if _is_effectively_excluded(resolved):
+        if _is_effectively_excluded(lex_dir):
             return
-        if resolved not in discovered:
-            discovered[resolved] = resolved.relative_to(root_resolved).as_posix()
-            queue.append(resolved)
+        if require_exists and not lex_dir.is_dir():
+            rel_bad = lex_dir.relative_to(root_norm).as_posix()
+            raise ReleaseError(f"Cargo.toml: [workspace].members path {rel_bad!r} does not exist")
+        if lex_dir not in discovered:
+            discovered[lex_dir] = lex_dir.relative_to(root_norm).as_posix()
+            queue.append(lex_dir)
 
     for lit in literal_member_dirs:
-        _add_member(lit)
+        _add_member(lit, require_exists=True)
     for candidate in glob_candidates:
         _add_member(candidate)
 
@@ -307,28 +310,26 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
     ws_deps_dict = workspace_deps if isinstance(workspace_deps, dict) else {}
 
     def _maybe_add_implicit(dep_dir: Path) -> None:
-        if dep_dir == root_resolved or not dep_dir.is_relative_to(root_resolved):
+        lex_dep = Path(os.path.normpath(str(dep_dir)))
+        if lex_dep == root_norm or not lex_dep.is_relative_to(root_norm):
             return
-        if dep_dir in discovered or _is_effectively_excluded(dep_dir):
+        if lex_dep in discovered or _is_effectively_excluded(lex_dep):
             return
-        dep_manifest_path = dep_dir / "Cargo.toml"
+        dep_manifest_path = lex_dep / "Cargo.toml"
         if not dep_manifest_path.is_file() or dep_manifest_path.is_symlink():
             return
         dep_manifest = _load_toml(
             dep_manifest_path,
-            f"{dep_dir.relative_to(root_resolved).as_posix()}/Cargo.toml",
+            f"{lex_dep.relative_to(root_norm).as_posix()}/Cargo.toml",
         )
-        # A subdirectory with its own [workspace] is an independent workspace, not a member.
         if isinstance(dep_manifest.get("workspace"), dict):
             return
         if isinstance(dep_manifest.get("package"), dict):
-            _add_member(dep_dir)
+            _add_member(lex_dep)
 
-    # If the root Cargo.toml is itself a package (non-virtual workspace), it is
-    # implicitly a workspace member (rel ".") and its path deps are discovered.
     if isinstance(manifest.get("package"), dict):
-        discovered[root_resolved] = "."
-        for dep_dir in _iter_package_path_deps(manifest, root_resolved, ws_deps_dict, root_resolved):
+        discovered[root_norm] = "."
+        for dep_dir in _iter_package_path_deps(manifest, root_norm, ws_deps_dict, root_norm):
             _maybe_add_implicit(dep_dir)
 
     while queue:
@@ -338,9 +339,9 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
             continue
         member_manifest = _load_toml(
             member_toml,
-            f"{member_dir.relative_to(root_resolved).as_posix()}/Cargo.toml",
+            f"{member_dir.relative_to(root_norm).as_posix()}/Cargo.toml",
         )
-        for dep_dir in _iter_package_path_deps(member_manifest, member_dir, ws_deps_dict, root_resolved):
+        for dep_dir in _iter_package_path_deps(member_manifest, member_dir, ws_deps_dict, root_norm):
             _maybe_add_implicit(dep_dir)
 
     result = [(rel, path) for path, rel in discovered.items()]
@@ -349,9 +350,10 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
 
 
 def _is_under_crates(path: Path, root: Path) -> bool:
-    crates_dir = (root / "crates").resolve()
-    resolved = path.resolve()
-    return resolved.is_relative_to(crates_dir) and resolved != crates_dir
+    root_norm = root.resolve()
+    crates_dir = root_norm / "crates"
+    lex = Path(os.path.normpath(str(path)))
+    return lex.is_relative_to(crates_dir) and lex != crates_dir
 
 
 def validate_tag(tag: str, root: Path = ROOT) -> str:
@@ -381,6 +383,13 @@ def validate_tag(tag: str, root: Path = ROOT) -> str:
             f"(expected 'v{version}')"
         )
 
+    members = resolve_workspace_members(root, manifest)
+    crate_members = [(rel, path) for rel, path in members if _is_under_crates(path, root)]
+    if not crate_members:
+        raise ReleaseError("Cargo.toml: no crates/* members found in [workspace].members")
+    crate_member_dirs = {path for _, path in crate_members}
+
+    root_norm = root.resolve()
     deps = workspace.get("dependencies")
     if isinstance(deps, dict):
         for dep_name, dep_spec in deps.items():
@@ -388,19 +397,16 @@ def validate_tag(tag: str, root: Path = ROOT) -> str:
                 continue
             dep_path = dep_spec.get("path")
             if isinstance(dep_path, str):
-                resolved_dep = (root / dep_path).resolve()
-                if _is_under_crates(resolved_dep, root):
+                lex_dep = _lexical_norm(root_norm, dep_path)
+                # Enforce workspace version lockstep only for actual workspace crate members
+                # (not excluded path dependencies under crates/).
+                if lex_dep in crate_member_dirs:
                     dep_version = dep_spec.get("version")
                     if dep_version != version:
                         raise ReleaseError(
                             f"Cargo.toml: [workspace.dependencies].{dep_name} version {dep_version!r} "
                             f"does not match workspace.package.version {version!r}"
                         )
-
-    members = resolve_workspace_members(root, manifest)
-    crate_members = [(rel, path) for rel, path in members if _is_under_crates(path, root)]
-    if not crate_members:
-        raise ReleaseError("Cargo.toml: no crates/* members found in [workspace].members")
 
     crate_names: list[str] = []
     for rel, member_dir in crate_members:

@@ -90,12 +90,23 @@ def collect_step_fields(workflow_doc: dict[str, Any], field: str) -> list[str]:
 
 
 def active_shell_lines(script: str) -> list[str]:
-    """Return stripped non-empty, non-comment lines of a shell script."""
-    return [
-        line.strip()
-        for line in script.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
+    """Return stripped non-empty, non-comment logical commands (joining `\\` continuations)."""
+    commands: list[str] = []
+    current = ""
+    for raw in script.splitlines():
+        stripped = raw.strip()
+        if not current and (not stripped or stripped.startswith("#")):
+            continue
+        if stripped.endswith("\\"):
+            part = stripped[:-1].rstrip()
+            current = f"{current} {part}".strip() if current else part
+        else:
+            current = f"{current} {stripped}".strip() if current else stripped
+            commands.append(current)
+            current = ""
+    if current:
+        commands.append(current)
+    return commands
 
 
 def make_workspace(
@@ -644,15 +655,53 @@ real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-
             self.assertIn("crates/ferrum-alloy-cli", rels)
 
             # Raw member containing `..` (`crates/../crates/ferrum-alloy`) does NOT override
-            # an exclusion for the normalized path (`crates/ferrum-alloy`).
+            # an exclusion for the normalized path (`crates/ferrum-alloy`), and a missing
+            # excluded literal member (`crates/../crates/legacy`) is skipped without error.
             dotdot_manifest = {
                 "workspace": {
-                    "members": ["crates/../crates/ferrum-alloy", "crates/ferrum-alloy-cli"],
-                    "exclude": ["crates/ferrum-alloy"],
+                    "members": [
+                        "crates/../crates/ferrum-alloy",
+                        "crates/../crates/legacy",
+                        "crates/ferrum-alloy-cli",
+                    ],
+                    "exclude": ["crates/ferrum-alloy", "crates/legacy"],
                 }
             }
             rels_dotdot = [rel for rel, _ in release_check.resolve_workspace_members(root, dotdot_manifest)]
             self.assertNotIn("crates/ferrum-alloy", rels_dotdot)
+            self.assertNotIn("crates/legacy", rels_dotdot)
+
+            # Excluded symlink under crates/ pointing to an included crate stays excluded lexically.
+            sym_dir = root / "crates" / "excluded-link"
+            os.symlink(root / "crates" / "ferrum-alloy", sym_dir)
+            sym_manifest = {
+                "workspace": {
+                    "members": ["crates/ferrum-alloy", "crates/ferrum-alloy-cli", "crates/*"],
+                    "exclude": ["crates/excluded-link", "crates/pkg[1]", "crates/pkg1"],
+                }
+            }
+            rels_sym = [rel for rel, _ in release_check.resolve_workspace_members(root, sym_manifest)]
+            self.assertNotIn("crates/excluded-link", rels_sym)
+            sym_dir.unlink()
+
+        # 8. An excluded crate under crates/ declared in [workspace.dependencies] at a
+        #    different version must NOT fail validate_tag.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_workspace(
+                root,
+                version="1.2.3",
+                members=["crates/ferrum-alloy", "crates/ferrum-alloy-cli"],
+                exclude=["crates/legacy-alloy"],
+                extra_ws_deps='legacy-alloy = { path = "crates/legacy-alloy", version = "0.9.0" }\n',
+            )
+            legacy_dir = root / "crates" / "legacy-alloy"
+            legacy_dir.mkdir(parents=True)
+            (legacy_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ferrum-alloy"\nversion = "0.9.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(release_check.validate_tag("v1.2.3", root), "1.2.3")
 
 
 class ReleaseCheckSbomTests(unittest.TestCase):
@@ -1590,7 +1639,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         jobs = self.wf["jobs"]
         for job_name, job_cfg in jobs.items():
             self.assertNotIn("if", job_cfg, f"job {job_name} must not override default success condition")
-            self.assertFalse(job_cfg.get("continue-on-error", False), f"job {job_name} must not continue-on-error")
+            self.assertNotIn("continue-on-error", job_cfg, f"job {job_name} must not declare continue-on-error")
 
         self.assertEqual(jobs["sbom"]["needs"], "validate")
         sbom_steps = jobs["sbom"]["steps"]
@@ -1598,19 +1647,23 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertRegex(str((trivy_step.get("with") or {}).get("version", "")), r"^v\d+\.\d+\.\d+$")
         gen_step = next(s for s in sbom_steps if "Generate reproducible CycloneDX SBOM" in str(s.get("name", "")))
         self.assertNotIn("if", gen_step)
-        self.assertFalse(gen_step.get("continue-on-error", False))
-        gen_lines = active_shell_lines(str(gen_step["run"]))
-        # No conditional branches may wrap Trivy, normalization, or checksum generation.
-        self.assertFalse(any(re.match(r"^(if|elif)\b", line) for line in gen_lines))
-        trivy_idx = next(i for i, line in enumerate(gen_lines) if line.startswith("trivy fs"))
-        norm_idx = next(i for i, line in enumerate(gen_lines) if line.startswith("python3 -I ci/release_check.py normalize-sbom"))
-        sums_idx = next(i for i, line in enumerate(gen_lines) if 'sha256sum -- "$sbom_name" > SHA256SUMS' in line)
-        ver_idx = next(
-            i for i, line in enumerate(gen_lines) if 'python3 -I ci/release_check.py verify-sums --dir release-artifacts --tag "$RELEASE_TAG"' in line
+        self.assertNotIn("continue-on-error", gen_step)
+        gen_cmds = active_shell_lines(str(gen_step["run"]))
+        self.assertEqual(
+            gen_cmds,
+            [
+                "set -euo pipefail",
+                "mkdir -p release-artifacts",
+                'sbom_name="ferrum-alloy-${RELEASE_TAG}.cdx.json"',
+                'sbom_path="release-artifacts/${sbom_name}"',
+                'commit_ts="$(git show -s --format=%cI "$RELEASE_COMMIT")"',
+                "trivy fs --format cyclonedx --scanners '' --offline-scan --quiet --output \"$sbom_path\" Cargo.lock",
+                'python3 -I ci/release_check.py normalize-sbom --input "$sbom_path" --tag "$RELEASE_TAG" --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" --repo "$RELEASE_REPO" --timestamp "$commit_ts"',
+                '(cd release-artifacts && sha256sum -- "$sbom_name" > SHA256SUMS)',
+                'python3 -I ci/release_check.py verify-sums --dir release-artifacts --tag "$RELEASE_TAG"',
+                "cat release-artifacts/SHA256SUMS",
+            ],
         )
-        self.assertLess(trivy_idx, norm_idx)
-        self.assertLess(norm_idx, sums_idx)
-        self.assertLess(sums_idx, ver_idx)
         upload_step = next(s for s in sbom_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
         self.assertIn("attempt-${{ github.run_attempt }}", str((upload_step.get("with") or {}).get("name", "")))
         self.assertEqual(jobs["sbom"]["outputs"]["artifact_id"], "${{ steps.upload.outputs.artifact-id }}")
@@ -1634,13 +1687,14 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         attest_action = attest_steps[attest_idx]
         self.assertEqual((attest_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
         self.assertNotIn("if", verify_step)
-        self.assertFalse(verify_step.get("continue-on-error", False))
+        self.assertNotIn("continue-on-error", verify_step)
         self.assertNotIn("if", attest_action)
-        self.assertFalse(attest_action.get("continue-on-error", False))
+        self.assertNotIn("continue-on-error", attest_action)
         verify_lines = active_shell_lines(str(verify_step["run"]))
+        self.assertIn("set -euo pipefail", verify_lines)
         self.assertIn('if [ ! -f "$expected" ] || [ -L "$expected" ]; then', verify_lines)
         self.assertIn('if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then', verify_lines)
-        self.assertIn("sha256sum --strict -c SHA256SUMS", verify_lines)
+        self.assertEqual(verify_lines[-1], "sha256sum --strict -c SHA256SUMS")
         self.assertGreaterEqual(verify_lines.count("exit 1"), 3)
         self.assertIs((attest_action.get("with") or {}).get("create-storage-record"), False)
 
@@ -1660,17 +1714,23 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertLess(rel_dl_idx, rel_verify_idx)
         self.assertLess(rel_verify_idx, rel_pub_idx)
         self.assertNotIn("if", release_steps[rel_verify_idx])
-        self.assertFalse(release_steps[rel_verify_idx].get("continue-on-error", False))
+        self.assertNotIn("continue-on-error", release_steps[rel_verify_idx])
         self.assertNotIn("if", release_steps[rel_pub_idx])
-        self.assertFalse(release_steps[rel_pub_idx].get("continue-on-error", False))
-        rel_verify_lines = active_shell_lines(str(release_steps[rel_verify_idx]["run"]))
-        self.assertIn(
-            'python3 -I ci/release_check.py verify-sums --dir artifacts --tag "$RELEASE_TAG"',
-            rel_verify_lines,
+        self.assertNotIn("continue-on-error", release_steps[rel_pub_idx])
+        self.assertEqual(
+            active_shell_lines(str(release_steps[rel_verify_idx]["run"])),
+            [
+                "set -euo pipefail",
+                'python3 -I ci/release_check.py verify-sums --dir artifacts --tag "$RELEASE_TAG"',
+            ],
         )
-        rel_pub_lines = active_shell_lines(str(release_steps[rel_pub_idx]["run"]))
-        self.assertTrue(any("python3 -I ci/release_check.py publish" in line for line in rel_pub_lines))
-        self.assertTrue(any('--notes "docs/releases/${RELEASE_TAG}.md"' in line for line in rel_pub_lines))
+        self.assertEqual(
+            active_shell_lines(str(release_steps[rel_pub_idx]["run"])),
+            [
+                "set -euo pipefail",
+                'python3 -I ci/release_check.py publish --repo "$GH_REPO" --tag "$RELEASE_TAG" --sha "$RELEASE_SHA" --sbom "artifacts/ferrum-alloy-${RELEASE_TAG}.cdx.json" --sums "artifacts/SHA256SUMS" --notes "docs/releases/${RELEASE_TAG}.md"',
+            ],
+        )
         self.assertEqual(
             (release_steps[rel_dl_idx].get("with") or {}).get("artifact-ids"),
             "${{ needs.sbom.outputs.artifact_id }}",
