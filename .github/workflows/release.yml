@@ -1,0 +1,295 @@
+name: Release
+
+# Pushing a version tag `vX.Y.Z` on a commit reachable from `origin/main`
+# automatically validates the workspace version, generates and attests the
+# CycloneDX SBOM from `Cargo.lock`, and publishes the GitHub Release.
+# See docs/release.md.
+on:
+  push:
+    tags:
+      - "v*"
+
+# Every job declares its own least-privilege permissions.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag and version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Verify tag matches Cargo.toml workspace version
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::release workflow requires a tag ref (got ref_type='${REF_TYPE}')"
+            exit 1
+          fi
+          version="$(python3 -I ci/release_check.py tag --tag "$RELEASE_TAG")"
+          {
+            echo "tag=$RELEASE_TAG"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify tag resolves to this commit and is reachable from origin/main
+        env:
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          if [ "$tag_commit" != "$GITHUB_SHA" ]; then
+            echo "::error::tag ${RELEASE_TAG} resolves to ${tag_commit}, but this run is for ${GITHUB_SHA}"
+            exit 1
+          fi
+          git rev-parse --verify "refs/remotes/origin/main^{commit}" >/dev/null
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::release tag ${RELEASE_TAG} (${GITHUB_SHA}) must point to a commit reachable from origin/main"
+            exit 1
+          fi
+
+  sbom:
+    name: Generate CycloneDX SBOM
+    needs: validate
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: false
+
+      - name: Generate CycloneDX SBOM and SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_REPO: ${{ github.repository }}
+          TRIVY_DISABLE_TELEMETRY: "true"
+          TRIVY_SKIP_VERSION_CHECK: "true"
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          sbom_name="ferrum-alloy-${RELEASE_TAG}.cdx.json"
+          sbom_path="release-artifacts/${sbom_name}"
+
+          trivy fs \
+            --format cyclonedx \
+            --scanners '' \
+            --offline-scan \
+            --quiet \
+            --output "$sbom_path" \
+            Cargo.lock
+
+          python3 -I ci/release_check.py normalize-sbom \
+            --input "$sbom_path" \
+            --tag "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" \
+            --commit "$RELEASE_COMMIT" \
+            --repo "$RELEASE_REPO"
+
+          (cd release-artifacts && sha256sum -- "$sbom_name" > SHA256SUMS)
+          python3 -I ci/release_check.py verify-sums --dir release-artifacts --tag "$RELEASE_TAG"
+          cat release-artifacts/SHA256SUMS
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-sbom
+          path: |
+            release-artifacts/ferrum-alloy-${{ needs.validate.outputs.tag }}.cdx.json
+            release-artifacts/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+  attest:
+    # Runs no repository checkout or third-party build tooling: it only verifies
+    # SHA256SUMS and signs build provenance for the SBOM artifact produced above.
+    name: Attest SBOM provenance
+    needs: [validate, sbom]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download SBOM artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-sbom
+          path: artifacts
+
+      - name: Verify SHA256SUMS
+        working-directory: artifacts
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          expected="ferrum-alloy-${RELEASE_TAG}.cdx.json"
+          [ -f "$expected" ] && [ ! -L "$expected" ]
+          [ -f SHA256SUMS ] && [ ! -L SHA256SUMS ]
+          [ "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]
+          [ "$(wc -l < SHA256SUMS)" -eq 1 ]
+          actual_name="$(awk 'NF==2 {print $2}' SHA256SUMS)"
+          if [ "$actual_name" != "$expected" ]; then
+            echo "::error::SHA256SUMS references '${actual_name}', expected '${expected}'"
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
+
+      - name: Attest SBOM build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: artifacts/ferrum-alloy-${{ needs.validate.outputs.tag }}.cdx.json
+          # Storage records describe registry artifacts and need artifact-metadata:write.
+          create-storage-record: false
+
+  release:
+    # Idempotent: creates the GitHub Release when none exists for the tag, or
+    # accepts an already-published release only when its assets match this run's
+    # SBOM and SHA256SUMS byte for byte.
+    name: Publish GitHub Release
+    needs: [validate, attest]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download SBOM artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-sbom
+          path: artifacts
+
+      - name: Verify SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/release_check.py verify-sums --dir artifacts --tag "$RELEASE_TAG"
+
+      - name: Publish GitHub Release (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          sbom_file="artifacts/ferrum-alloy-${RELEASE_TAG}.cdx.json"
+          sums_file="artifacts/SHA256SUMS"
+
+          # Re-resolve the remote tag ref (peeling annotated tags) so artifacts
+          # generated from GITHUB_SHA are never attached to a tag that moved.
+          ref_info="$(
+            gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" \
+              | jq -er --arg tag "$RELEASE_TAG" '
+                  if type == "object" and .ref == ("refs/tags/" + $tag) then
+                    "\(.object.type) \(.object.sha)"
+                  else
+                    error("exact tag ref not found")
+                  end
+                '
+          )"
+          read -r obj_type obj_sha <<< "$ref_info"
+          for _ in 1 2 3 4 5; do
+            [ "$obj_type" = "tag" ] || break
+            tag_info="$(
+              gh api "repos/${GH_REPO}/git/tags/${obj_sha}" \
+                | jq -er '"\(.object.type) \(.object.sha)"'
+            )"
+            read -r obj_type obj_sha <<< "$tag_info"
+          done
+          if [ "$obj_type" != "commit" ] || [ "$obj_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::tag ${RELEASE_TAG} now resolves to ${obj_type} ${obj_sha}, not ${GITHUB_SHA}; refusing to publish release"
+            exit 1
+          fi
+
+          lookup_out="$RUNNER_TEMP/release-lookup.json"
+          lookup_err="$RUNNER_TEMP/release-lookup.err"
+          lookup_status=0
+          gh api "repos/${GH_REPO}/releases/tags/${RELEASE_TAG}" \
+            > "$lookup_out" 2> "$lookup_err" || lookup_status=$?
+
+          if [ "$lookup_status" -eq 0 ]; then
+            echo "Published release for ${RELEASE_TAG} already exists; verifying its assets match this run."
+            existing="$RUNNER_TEMP/existing-release-assets"
+            rm -rf "$existing"
+            mkdir -p "$existing"
+            asset_count="$(jq -r '(.assets // []) | length' "$lookup_out")"
+            if [ "$asset_count" -gt 0 ]; then
+              gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir "$existing"
+            fi
+            python3 -I ci/release_check.py release-assets \
+              --sbom "$sbom_file" \
+              --sums "$sums_file" \
+              --downloaded "$existing"
+          elif grep -q 'HTTP 404' "$lookup_err"; then
+            # Refuse to create a duplicate if a draft release already targets this tag.
+            draft_count="$(
+              gh api --paginate --slurp "repos/${GH_REPO}/releases" \
+                | jq -r --arg tag "$RELEASE_TAG" '[.[][] | select(.draft == true and .tag_name == $tag)] | length'
+            )"
+            if [ "$draft_count" -ne 0 ]; then
+              echo "::error::a draft release already exists for ${RELEASE_TAG}; inspect or delete it before re-running"
+              exit 1
+            fi
+
+            notes_path="docs/releases/${RELEASE_TAG}.md"
+            if [ -L "$notes_path" ]; then
+              echo "::error::${notes_path} must be a regular file, not a symlink"
+              exit 1
+            elif [ -e "$notes_path" ]; then
+              if [ ! -f "$notes_path" ] || [ ! -s "$notes_path" ]; then
+                echo "::error::${notes_path} exists but is not a non-empty regular file"
+                exit 1
+              fi
+              notes_args=(--notes-file "$notes_path")
+            else
+              notes_args=(--generate-notes)
+            fi
+
+            gh release create "$RELEASE_TAG" \
+              --repo "$GH_REPO" \
+              --verify-tag \
+              --title "$RELEASE_TAG" \
+              "${notes_args[@]}" \
+              "$sbom_file" \
+              "$sums_file"
+          else
+            cat "$lookup_err" >&2
+            echo "::error::could not determine whether a release for ${RELEASE_TAG} already exists"
+            exit 1
+          fi
