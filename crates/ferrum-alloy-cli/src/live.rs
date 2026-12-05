@@ -243,21 +243,37 @@ fn with_causes(error: &(dyn std::error::Error + 'static)) -> String {
 /// for through every `io::Error` layer.
 fn describe(error: &(dyn std::error::Error + 'static)) -> (String, bool) {
     match tls_error(error) {
-        Some(tls) => (describe_tls(tls), true),
-        None => (single_line(&error.to_string()), false),
+        Wrapped::Tls(tls) => (describe_tls(tls), true),
+        Wrapped::Other => (single_line(&error.to_string()), false),
+        // An `io::Error` displays what it wraps, which may be a TLS error
+        // past the inspected depth: show nothing of it.
+        Wrapped::TooDeep => ("connection error (details withheld)".into(), true),
     }
 }
 
+/// What an error is, looking through `io::Error` layers.
+enum Wrapped<'a> {
+    Tls(&'a rustls::Error),
+    Other,
+    TooDeep,
+}
+
 /// The rustls error that `error` is, or wraps in `io::Error` layers.
-fn tls_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+fn tls_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Wrapped<'a> {
     let mut current = error;
     for _ in 0..MAX_CAUSES {
         if let Some(tls) = current.downcast_ref::<rustls::Error>() {
-            return Some(tls);
+            return Wrapped::Tls(tls);
         }
-        current = current.downcast_ref::<std::io::Error>()?.get_ref()?;
+        match current
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => current = inner,
+            None => return Wrapped::Other,
+        }
     }
-    None
+    Wrapped::TooDeep
 }
 
 /// A TLS error without peer-supplied text. Certificate errors keep
@@ -273,6 +289,10 @@ fn describe_tls(error: &rustls::Error) -> String {
                 "invalid peer certificate: {}",
                 certificate_reason(certificate)
             )
+        }
+        // Carries the server's ECH configurations.
+        E::PeerIncompatible(rustls::PeerIncompatible::ServerRejectedEncryptedClientHello(_)) => {
+            "peer is incompatible: ServerRejectedEncryptedClientHello".into()
         }
         E::AlertReceived(_)
         | E::InappropriateMessage { .. }
@@ -295,9 +315,9 @@ fn describe_tls(error: &rustls::Error) -> String {
 
 // `UnsupportedSignatureAlgorithm` is deprecated but still constructible.
 #[allow(deprecated)]
-fn certificate_reason(error: &rustls::CertificateError) -> &'static str {
+fn certificate_reason(error: &rustls::CertificateError) -> String {
     use rustls::CertificateError as C;
-    match error {
+    let reason = match error {
         C::UnknownIssuer => {
             "UnknownIssuer (its issuer is not trusted by this machine's trust store)"
         }
@@ -322,9 +342,36 @@ fn certificate_reason(error: &rustls::CertificateError) -> &'static str {
         C::InvalidPurpose | C::InvalidPurposeContext { .. } => "InvalidPurpose",
         C::InvalidOcspResponse => "InvalidOcspResponse",
         C::ApplicationVerificationFailure => "ApplicationVerificationFailure",
-        _ => {
-            "rejected by the platform verifier (its message is withheld: it can quote the certificate)"
+        C::Other(other) => return platform_reason(&other.to_string()),
+        _ => WITHHELD,
+    };
+    reason.into()
+}
+
+const WITHHELD: &str =
+    "rejected by the platform verifier (its message is withheld: it can quote the certificate)";
+
+/// `errSecNotTrusted`: macOS found a chain to a root that its trust
+/// settings do not trust, such as a private CA root the server sends.
+const ERR_SEC_NOT_TRUSTED: i64 = -67_843;
+
+/// A platform verifier rejection, from its message, without the message.
+/// The Apple verifier reports errors it does not map as
+/// `"{description}: {code}"`: the description can quote the certificate,
+/// but the trailing `OSStatus` code is a number it adds itself.
+fn platform_reason(message: &str) -> String {
+    let code = message
+        .rsplit_once(": ")
+        .and_then(|(_, code)| code.parse::<i64>().ok());
+    match code {
+        Some(ERR_SEC_NOT_TRUSTED) => {
+            "NotTrusted (it or its issuer is not trusted by this machine's trust settings)".into()
         }
+        Some(code) => format!(
+            "rejected by the platform verifier with code {code} (its message is withheld: it \
+             can quote the certificate)"
+        ),
+        None => WITHHELD.into(),
     }
 }
 
@@ -516,9 +563,50 @@ mod tests {
             assert!(text.contains("withheld"), "{text}");
         }
 
+        // A platform verifier's message is withheld, keeping only a code it
+        // appends, and macOS's untrusted-root rejection gets a description.
+        let platform = |message: &str| {
+            let other: Box<dyn std::error::Error + Send + Sync> = message.into();
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(rustls::OtherError(
+                other.into(),
+            )))
+        };
+        let text = with_causes(&tls_failure(platform(
+            "“PEER-SECRET” certificate is not trusted: -67843",
+        )));
+        assert!(
+            text.ends_with(
+                "invalid peer certificate: NotTrusted \
+             (it or its issuer is not trusted by this machine's trust settings)"
+            ),
+            "{text}"
+        );
+        let text = with_causes(&tls_failure(platform("“PEER-SECRET” is odd: -67999")));
+        assert!(text.contains("code -67999"), "{text}");
+        assert!(!text.contains("PEER-SECRET"), "{text}");
+        let text = with_causes(&tls_failure(platform("PEER-SECRET: not a code")));
+        assert!(
+            !text.contains("PEER-SECRET") && text.contains("withheld"),
+            "{text}"
+        );
+
         // A rustls error at the top of the chain is described the same way.
         let top = rustls::Error::InvalidCertificate(rustls::CertificateError::Expired);
         assert_eq!(with_causes(&top), "invalid peer certificate: Expired");
+    }
+
+    #[test]
+    fn io_wrappers_past_the_bound_are_withheld() {
+        let tls = rustls::Error::General("PEER-SECRET".into());
+        let mut error = std::io::Error::other(tls);
+        for _ in 0..MAX_CAUSES {
+            error = std::io::Error::other(error);
+        }
+        let text = with_causes(&Wrapper("client error (Connect)", error));
+        assert_eq!(
+            text,
+            "client error (Connect): connection error (details withheld)"
+        );
     }
 
     #[test]

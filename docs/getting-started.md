@@ -279,11 +279,17 @@ Over `https`, the command trusts only the platform trust store, and it has no op
 
 - macOS: the keychain trust settings, for example the CA added to the login keychain and marked trusted.
 - Windows: the certificate store, with the CA imported into **Trusted Root Certification Authorities** for the current user, or for the local machine to cover every user.
-- Linux and other Unix systems except Android: the system CA bundle. When `SSL_CERT_FILE` is set, or `SSL_CERT_DIR` lists at least one non-empty path, only the certificates those name are used instead (`SSL_CERT_FILE=ca.pem ferrum-alloy diagnose --url https://...`). An empty `SSL_CERT_DIR` alone is ignored.
+- Linux and other Unix systems except Apple platforms and Android: the system CA bundle and certificate directories. When `SSL_CERT_FILE` is set, or `SSL_CERT_DIR` lists at least one non-empty path, only the certificates those name are used instead (`SSL_CERT_FILE=ca.pem ferrum-alloy diagnose --url https://...`). An empty `SSL_CERT_DIR` alone is ignored.
 
 `SSL_CERT_FILE` and `SSL_CERT_DIR` are not read on macOS or Windows.
 
-When the certificate is not accepted, the error names the cause after the URL, as it does for a refused connection or a timeout. Examples are `invalid peer certificate: UnknownIssuer (...)` for a private CA that is not trusted, and `NotValidForName` for a certificate that does not cover the URL's host. Certificate errors use fixed descriptions. Names and other text from the server's certificate, or from a platform verifier's message, are never printed.
+When the certificate is not accepted, the error names the cause after the URL, as it does for a refused connection or a timeout. Certificate errors use fixed descriptions, for example:
+
+- `invalid peer certificate: UnknownIssuer (...)` for a private CA that is not trusted;
+- `NotTrusted (...)` on macOS when the server also sends that CA's root;
+- `NotValidForName` for a certificate that does not cover the URL's host.
+
+Names and other text from the server's certificate are never printed. A platform verifier's own message is never printed either, because it can quote the certificate. Any other rejection it reports reads `rejected by the platform verifier`, followed by its numeric code when it gives one (macOS `OSStatus` codes, which Apple documents).
 
 Use `RequestContext::diagnostic_id()` or the `alloy.diagnostic_id` server-span field for an independent local lookup. An accepted gateway id remains a convenience alias only while it names one retained local request; reuse makes that alias ambiguous, even for matching remote traces. Separate gateway retries have separate reports linked by their actual trace ids. Reports keep the actual correlation id in `subject.request_id` and the local lookup id in collection notes; Alloy adds no diagnostic-id response header.
 

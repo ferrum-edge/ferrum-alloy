@@ -929,6 +929,43 @@ fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
 }
 
 #[test]
+fn diagnose_url_says_a_private_root_the_server_sends_is_not_trusted() {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+
+    // The server sends its leaf and the private root that issued it, which
+    // no platform trust store holds. macOS reports this differently from a
+    // leaf alone (`errSecNotTrusted` instead of a chain failure); both must
+    // say the certificate is not trusted.
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::new(ca_params, ca_key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".into()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let (url, server) = serve_tls_once(vec![leaf.der().clone(), ca.der().clone()], &key);
+    let output = bin()
+        .env(TOKEN_ENV, "a-credential")
+        .args(["diagnose", "--url", &url, "--request-id", "req-7"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(code(&output), 1);
+    let error = stderr(&output);
+    assert!(error.contains("invalid peer certificate"), "{error}");
+    assert!(error.contains("not trusted"), "{error}");
+    if cfg!(target_os = "macos") {
+        assert!(error.contains("NotTrusted"), "{error}");
+    }
+    if cfg!(target_os = "linux") {
+        assert!(error.contains("UnknownIssuer"), "{error}");
+    }
+}
+
+#[test]
 fn diagnose_url_never_prints_text_from_the_peer_certificate() {
     use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, SanType};
 

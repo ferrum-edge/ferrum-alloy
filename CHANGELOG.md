@@ -24,8 +24,11 @@ under the [stability policy](docs/release.md#stability-policy).
   (`invalid peer certificate: UnknownIssuer`), a refused connection, or a
   timeout ([#365](https://github.com/ferrum-edge/ferrum-alloy/issues/365)).
   Certificate errors use fixed descriptions, so names and other text from
-  the server's certificate are never printed, and control characters in a
-  cause are escaped.
+  the server's certificate are never printed. A private root that the server
+  sends is reported on macOS as `NotTrusted`. Other platform verifier
+  rejections show only a numeric code when the verifier gives one, because
+  their messages can quote the certificate. Control characters in a cause
+  are escaped.
   The getting-started guide now says, next to the `https` example, that the
   command trusts only the platform trust store and how to trust a private
   management CA on each platform. `--edge-admin-url` keeps its generic
