@@ -68,13 +68,6 @@ jobs:
             echo "::error::Unexpected previous Edge release tag: $prev_tag"
             exit 1
           fi
-          desired_releases=$(jq -cn --arg tag "$tag" --arg prev "$prev_tag" \
-            '[$tag] + (if $prev != "" then [$prev] else [] end)')
-          current_releases=$(jq -ce '[.edge_support.tested[].release]' docs/compatibility.json)
-          if [ "$tag" = "$current" ] && [ "$desired_releases" = "$current_releases" ]; then
-            echo "Edge support window $current_releases is already up to date."
-            exit 0
-          fi
 
           # Resolves a published Edge tag to its source commit and Cosign-verified
           # multi-arch Docker Hub index digest. Exits 0 (deferring to a later run)
@@ -136,35 +129,22 @@ jobs:
             RESOLVED_IMAGE="$EDGE_IMAGE_REPO@$rdigest"
           }
 
-          if [ "$tag" = "$current" ]; then
-            commit=$(jq -er .edge.source_commit docs/compatibility.json)
-            image=$(jq -er .edge.image docs/compatibility.json)
-          else
-            resolve_and_verify "$tag"
-            commit="$RESOLVED_COMMIT"
-            image="$RESOLVED_IMAGE"
-          fi
+          # Always resolve and Cosign-verify the target 1.x support window
+          # (baseline and optional second-newest release) before deciding
+          # whether docs/compatibility.json is already up to date, so a
+          # republished tag with a new commit or digest is never missed.
+          resolve_and_verify "$tag"
+          commit="$RESOLVED_COMMIT"
+          image="$RESOLVED_IMAGE"
 
-          # Resolve the true second-newest published 1.x release so a multi-release
-          # gap (e.g. v1.0.2 and v1.0.3 both shipping before Alloy bumps) or a
-          # delayed older 1.x release never skips the second support slot.
           prev_commit=""
           prev_image=""
           if [ -n "$prev_tag" ]; then
-            if [ "$prev_tag" = "$current" ]; then
-              prev_commit=$(jq -er .edge.source_commit docs/compatibility.json)
-              prev_image=$(jq -er .edge.image docs/compatibility.json)
-            else
-              resolve_and_verify "$prev_tag"
-              prev_commit="$RESOLVED_COMMIT"
-              prev_image="$RESOLVED_IMAGE"
-            fi
+            resolve_and_verify "$prev_tag"
+            prev_commit="$RESOLVED_COMMIT"
+            prev_image="$RESOLVED_IMAGE"
           fi
 
-          # Derive the branch name from the exact verified support window
-          # (releases, commits, and Cosign-verified image digests) so any
-          # republished tag, changed digest, or updated second slot gets a
-          # distinct branch and is never suppressed by an earlier PR.
           expected_json=$(jq -cn \
             --arg tag "$tag" --arg commit "$commit" --arg image "$image" \
             --arg prev "$prev_tag" --arg pcommit "$prev_commit" --arg pimage "$prev_image" \
@@ -173,6 +153,17 @@ jobs:
               tested: ([{release: $tag, source_commit: $commit, image: $image}]
                 + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end))
             }')
+          if jq -se --argjson expected "$expected_json" \
+            'length == 1 and (.[0] | type == "object") and (.[0] | {edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}) == $expected' \
+            docs/compatibility.json > /dev/null; then
+            echo "Edge support window in docs/compatibility.json is already up to date."
+            exit 0
+          fi
+
+          # Derive the branch name from the exact verified support window
+          # (releases, commits, and Cosign-verified image digests) so any
+          # republished tag, changed digest, or updated second slot gets a
+          # distinct branch and is never suppressed by an earlier PR.
           window_id=$(printf '%s' "$expected_json" | sha256sum | cut -c1-8)
           branch="edge-bump/$tag-$window_id"
 
@@ -188,8 +179,13 @@ jobs:
             existing=false
             pr_exists=false
             open_pr_sha=""
-            if ! git ls-remote --exit-code --heads origin "$candidate" > /dev/null; then
+            local ls_rc=0
+            git ls-remote --exit-code --heads origin "$candidate" > /dev/null || ls_rc=$?
+            if [ "$ls_rc" -eq 2 ]; then
               return 0
+            elif [ "$ls_rc" -ne 0 ]; then
+              echo "::error::git ls-remote failed for $candidate with exit code $ls_rc."
+              exit "$ls_rc"
             fi
             local prs_json pr_count open_pr_num closed_count ci_runs
             prs_json=$(gh pr list --head "$candidate" --state all --json number,state,headRefOid)
@@ -410,10 +406,8 @@ jobs:
             {
               echo "## Summary"
               echo
-              if [ "$TAG" = "$CURRENT" ] && [ -n "$PREVIOUS" ]; then
-                echo "Ferrum Edge $PREVIOUS is now published as the second newest 1.x release alongside baseline $TAG. This draft updates \`edge_support.tested\` to [$TAG, $PREVIOUS] and drops any older entry."
-              elif [ "$TAG" = "$CURRENT" ]; then
-                echo "Only Ferrum Edge $TAG is currently published as a 1.x release. This draft updates \`edge_support.tested\` to [$TAG] and drops any stale entry."
+              if [ "$TAG" = "$CURRENT" ]; then
+                echo "The verified Ferrum Edge 1.x support window differs from \`docs/compatibility.json\`. This draft updates the baseline and \`edge_support.tested\` to match the current published releases."
               elif [ -n "$PREVIOUS" ]; then
                 echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, sets $PREVIOUS as the second supported 1.x release, and drops any older entry."
               else
@@ -421,23 +415,15 @@ jobs:
               fi
               echo
               echo "- Baseline release: $TAG ($COMMIT, $IMAGE)"
-              if [ "$TAG" != "$CURRENT" ]; then
-                echo "- Baseline signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
-              else
-                echo "- Baseline signature: reused from the already-pinned baseline in docs/compatibility.json"
-              fi
+              echo "- Baseline signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
               if [ -n "$PREVIOUS" ]; then
                 echo "- Previous supported 1.x release: $PREVIOUS ($PREV_COMMIT, $PREV_IMAGE)"
-                if [ "$PREVIOUS" != "$CURRENT" ]; then
-                  echo "- Previous signature: verified with Cosign against Edge's release workflow for $PREVIOUS at $PREV_COMMIT"
-                else
-                  echo "- Previous signature: reused from the already-pinned baseline in docs/compatibility.json"
-                fi
+                echo "- Previous signature: verified with Cosign against Edge's release workflow for $PREVIOUS at $PREV_COMMIT"
               fi
               echo
               echo "## Before this merges"
               echo
-              echo "- [ ] Newly resolved image digest(s) were verified with Cosign (see the Edge release bump run log)."
+              echo "- [ ] Image digest(s) were verified with Cosign (see the Edge release bump run log)."
               echo "- [ ] Work through the re-audit checklist in docs/compatibility.md and record the result in the revision table of docs/edge-contract-inventory.md."
               echo "- [ ] Mirror any new X-Gateway-Error token in contract::GATEWAY_ERROR_TOKENS, catalog::EDGE_GATEWAY_ERROR_TOKENS, and rule alloy.r007."
               echo "- [ ] Bump PIN and re-verify vocabularies: move contracts/ferrum-contracts/PIN to the matching contracts-edge-* tag and re-verify the vendored vocabularies (see contracts/README.md)."
@@ -453,43 +439,30 @@ jobs:
 
           # A pull request opened with GITHUB_TOKEN starts no pull_request runs,
           # so start CI on the branch explicitly. GitHub's workflow_dispatch API
-          # accepts branch/tag refs (not raw commit SHAs), so record the highest
-          # existing workflow_dispatch run ID before dispatch, verify the remote
-          # tip immediately before dispatch, and then poll until the new run(s)
-          # appear and verify every dispatched run's head_sha == expected_sha
-          # (cancelling any non-completed mismatched run regardless of whether
-          # the branch subsequently moved back).
-          prev_max_run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$BRANCH&event=workflow_dispatch&per_page=20" \
-            | jq -r '[.workflow_runs[].id] | max // 0')
-          live_sha=$(git ls-remote origin "refs/heads/$BRANCH" | awk '{print $1}')
+          # accepts branch/tag refs (not raw commit SHAs), so verify the remote
+          # tip immediately before dispatch, request return_run_details=true to
+          # receive the exact workflow_run_id created by this dispatch, and verify
+          # that exact run's head_sha == expected_sha (cancelling it if mismatched).
+          ls_out=$(git ls-remote origin "refs/heads/$BRANCH")
+          live_sha=$(awk '{print $1}' <<<"$ls_out")
           if [ "$live_sha" != "$expected_sha" ]; then
             echo "::error::$BRANCH moved to $live_sha before CI dispatch (expected $expected_sha)."
             exit 1
           fi
-          gh workflow run ci.yml --ref "$BRANCH"
-          verified_dispatch=false
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            sleep 2
-            new_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$BRANCH&event=workflow_dispatch&per_page=20" \
-              | jq -c --argjson prev "$prev_max_run_id" '[.workflow_runs[] | select(.id > $prev)]')
-            run_count=$(jq length <<<"$new_runs")
-            if [ "$run_count" -eq 0 ]; then
-              continue
-            fi
-            mismatched=$(jq -c --arg sha "$expected_sha" '[.[] | select(.head_sha != $sha)]' <<<"$new_runs")
-            if [ "$(jq length <<<"$mismatched")" -gt 0 ]; then
-              echo "::error::Dispatched ci.yml run(s) on $BRANCH do not match verified $expected_sha: $mismatched"
-              jq -r '.[] | select(.status != "completed") | .id' <<<"$mismatched" \
-                | while read -r run_id; do
-                    [ -n "$run_id" ] && gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" || true
-                  done
-              exit 1
-            fi
-            echo "Verified dispatched ci.yml run(s) on $BRANCH at $expected_sha: $(jq -c '[.[].id]' <<<"$new_runs")"
-            verified_dispatch=true
-            break
-          done
-          if [ "$verified_dispatch" != true ]; then
-            echo "::error::Dispatched ci.yml run on $BRANCH did not appear in GitHub Actions API within 20s."
+          dispatched_run_id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches" \
+            -f ref="$BRANCH" -F return_run_details=true --jq '.workflow_run_id')
+          if ! [[ "$dispatched_run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unexpected workflow_run_id from ci.yml dispatch: $dispatched_run_id"
             exit 1
           fi
+          run_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$dispatched_run_id")
+          run_sha=$(jq -er '.head_sha' <<<"$run_info")
+          run_status=$(jq -er '.status' <<<"$run_info")
+          if [ "$run_sha" != "$expected_sha" ]; then
+            echo "::error::Dispatched ci.yml run $dispatched_run_id ran on $run_sha, not verified $expected_sha."
+            if [ "$run_status" != "completed" ]; then
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$dispatched_run_id/cancel" || true
+            fi
+            exit 1
+          fi
+          echo "Verified dispatched ci.yml run $dispatched_run_id on $BRANCH at $expected_sha."
