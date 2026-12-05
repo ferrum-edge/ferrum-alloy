@@ -51,6 +51,6 @@ Local cargo runs are permitted in this repository; hosted CI remains the source 
 
 ## PRs
 
-Use concise imperative commit messages. PRs need a summary, the changes, and a test plan. Never merge or publish without the owner's approval.
+Use concise imperative commit messages. PRs need a summary, the changes, and a test plan. Never merge or publish without the owner's approval. Pushing an approved `vX.Y.Z` tag on `main` triggers `.github/workflows/release.yml` to validate the workspace version and `origin/main` reachability, generate `ferrum-alloy-<tag>.cdx.json` and `SHA256SUMS`, attest build provenance for the SBOM, and publish the GitHub Release (see `docs/release.md`).
 
 `AGENTS.md` and `CLAUDE.md` are the same guide under two names; edit both. CI's Format job fails when they differ.

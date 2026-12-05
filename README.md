@@ -19,7 +19,7 @@ Ferrum Alloy is a batteries-included toolkit for Rust API services built on [Axu
 
 Alloy works on its own. Behind [Ferrum Edge](https://github.com/ferrum-edge/ferrum-edge), it also shows a verified request story shared with the gateway. You can see which gateway span each service span belongs to and whether the gateway's identity was cryptographically verified. You can also see what the evidence does and does not prove about where the time went.
 
-> **v1.0.0, Git-only.** Alloy is distributed from Git tags and is not published to crates.io or any other registry (see the [distribution decision](docs/release.md#distribution-decision)). Tagged 1.x releases follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) under the [stability policy](docs/release.md#stability-policy) and, when paired with Ferrum Edge, support the configured Ferrum Edge `1.x` window in [docs/compatibility.json](docs/compatibility.json) (currently `v1.0.1`). The shared diagnostic-report and service-manifest v1 wire contracts are frozen and pinned to `contracts-edge-1.0.1` (see [Contracts](#contracts)). [Implementation status](docs/implementation-status.md) lists what is implemented and tested.
+> **v1.0.0, Git-only.** Alloy is distributed from Git tags and is not published to crates.io or any other registry (see the [distribution decision](docs/release.md#distribution-decision)). Tagged 1.x releases follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) under the [stability policy](docs/release.md#stability-policy) and, when paired with Ferrum Edge, support the configured Ferrum Edge `1.x` window in [docs/compatibility.json](docs/compatibility.json) (currently `v1.0.1`). Pushing a `vX.Y.Z` tag on `main` automatically publishes the GitHub Release with an attested CycloneDX SBOM (`ferrum-alloy-<tag>.cdx.json`) and `SHA256SUMS` ([release workflow](docs/release.md#automated-github-release-workflow)). The shared diagnostic-report and service-manifest v1 wire contracts are frozen and pinned to `contracts-edge-1.0.1` (see [Contracts](#contracts)). [Implementation status](docs/implementation-status.md) lists what is implemented and tested.
 
 ## Quick start
 
@@ -100,7 +100,7 @@ Detailed health, metrics, and management OpenAPI/UI always require a configured 
 | [Implementation status](docs/implementation-status.md) | What is built and tested |
 | [Testing](docs/testing.md) | Property tests and fuzz targets for untrusted input |
 | [Benchmarks](docs/benchmarks.md) | Overhead measurements, the hosted regression gate and its budgets, and their limits |
-| [Release readiness](docs/release.md) | The Git-only distribution decision, the 1.0 stability policy, packaging checks, the release checklist, and deferred registry decisions |
+| [Release readiness](docs/release.md) | The Git-only distribution decision, the 1.0 stability policy, packaging checks, automated tag-to-release SBOM/provenance publication, the release checklist, and deferred registry decisions |
 
 ## Contracts
 
