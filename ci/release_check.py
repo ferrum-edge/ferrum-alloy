@@ -7,16 +7,20 @@ Standard-library only (Python 3.11+ via `tomllib`). Subcommands:
 * `tag --tag vX.Y.Z [--root PATH]` verifies that `--tag` is a strict `vX.Y.Z`
   tag matching `[workspace.package].version` in `Cargo.toml`, that internal
   workspace dependencies (resolved by path, including `./crates/...`) and all
-  resolved `crates/*` workspace members inherit the workspace version with a
-  strict boolean `version.workspace = true`, and that `Cargo.lock` records the
-  same version for every workspace crate. Prints the validated `X.Y.Z` version.
+  resolved `crates/*` workspace members (explicit members, globs, `exclude`
+  with descendant matching and literal-member precedence, and implicit in-tree
+  path dependencies) inherit the workspace version with a strict boolean
+  `version.workspace = true`, and that `Cargo.lock` records the same version
+  for every workspace crate. Prints the validated `X.Y.Z` version.
 * `normalize-sbom --input FILE --tag vX.Y.Z --version X.Y.Z --commit SHA
   --repo OWNER/REPO --timestamp ISO8601 [--root PATH]` validates Trivy's
-  CycloneDX output, makes it byte-for-byte reproducible (deterministic
-  serialNumber, commit timestamp, deterministic `bom-ref`s, sorted components
-  and dependency graph), sets the root `ferrum-alloy` component metadata, and
-  rewrites source-less local workspace crates from `pkg:cargo/...` to
-  `pkg:github/<repo>@<tag>#<member>` while preserving dependency references.
+  CycloneDX output, rejects ambiguous `(name, version)` lockfile collisions and
+  invalid/dangling dependency graphs, makes the output byte-for-byte
+  reproducible (deterministic serialNumber, commit timestamp, unique
+  deterministic `bom-ref`s, sorted components and dependency graph preserving
+  `provides` edges), sets root `ferrum-alloy` metadata (single SPDX ID or
+  compound expression), and rewrites unpublished workspace crates from
+  `pkg:cargo/...` to percent-encoded `pkg:github/<repo>@<tag>#<member>`.
 * `verify-sums --dir DIR --tag vX.Y.Z` verifies that `DIR` contains only
   `ferrum-alloy-<tag>.cdx.json` and `SHA256SUMS` as regular non-symlink files,
   and that `SHA256SUMS` matches the SBOM's SHA-256 digest.
@@ -27,8 +31,9 @@ Standard-library only (Python 3.11+ via `tomllib`). Subcommands:
   --notes FILE` idempotently publishes the GitHub Release via `gh api`:
   verifies exact tag resolution (arbitrary annotated-tag depth, cycle-safe)
   before and after publishing, accepts an already-published release only when
-  its assets match byte-for-byte, resumes an interrupted workflow-owned draft
-  (identified by `WORKFLOW_DRAFT_MARKER`), and refuses maintainer-owned drafts.
+  its assets match byte-for-byte, refreshes draft state/ownership before every
+  mutation when resuming an interrupted workflow-marked draft, refuses
+  maintainer-owned drafts, and verifies the final published release asset set.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +62,7 @@ TAG_RE = re.compile(rf"^v{_NUM}\.{_NUM}\.{_NUM}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA256_LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^\s/]+)$")
+SPDX_SINGLE_ID_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
@@ -103,36 +110,48 @@ def _has_glob_magic(pattern: str) -> bool:
     return any(ch in pattern for ch in ("*", "?", "["))
 
 
-def _expand_member_patterns(root: Path, patterns: list[str], label: str) -> list[Path]:
-    root_resolved = root.resolve()
-    matched: list[Path] = []
-    for raw in patterns:
-        if not isinstance(raw, str) or not raw.strip():
-            raise ReleaseError(f"Cargo.toml: invalid {label} entry {raw!r}")
-        if Path(raw).is_absolute():
-            raise ReleaseError(f"Cargo.toml: {label} entry {raw!r} must be relative")
-        norm = os.path.normpath(raw)
-        if _has_glob_magic(norm):
-            candidates = sorted(
-                p for p in root.glob(norm) if p.is_dir() and (p / "Cargo.toml").exists()
-            )
-            if not candidates:
-                raise ReleaseError(f"Cargo.toml: {label} pattern {raw!r} matched no crate directories")
-        else:
-            candidate = root / norm
-            if not candidate.is_dir():
-                raise ReleaseError(f"Cargo.toml: {label} path {raw!r} does not exist")
-            candidates = [candidate]
-        for candidate in candidates:
-            resolved = candidate.resolve()
-            if not resolved.is_relative_to(root_resolved):
-                raise ReleaseError(f"Cargo.toml: {label} path {raw!r} escapes workspace root")
-            matched.append(resolved)
-    return matched
+def _is_excluded(path: Path, excluded_dirs: list[Path]) -> bool:
+    resolved = path.resolve()
+    return any(resolved.is_relative_to(excl) for excl in excluded_dirs)
+
+
+def _iter_manifest_path_deps(manifest: dict[str, Any], base_dir: Path) -> list[Path]:
+    """Return resolved directories for path dependencies declared in a manifest."""
+    paths: list[Path] = []
+
+    def _collect(table: Any) -> None:
+        if not isinstance(table, dict):
+            return
+        for spec in table.values():
+            if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                paths.append((base_dir / spec["path"]).resolve())
+
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        _collect(manifest.get(section))
+
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for cfg_table in targets.values():
+            if isinstance(cfg_table, dict):
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    _collect(cfg_table.get(section))
+
+    workspace = manifest.get("workspace")
+    if isinstance(workspace, dict):
+        _collect(workspace.get("dependencies"))
+
+    return paths
 
 
 def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tuple[str, Path]]:
-    """Expand `[workspace].members` (honoring globs, `./`, and `exclude`)."""
+    """Expand Cargo workspace members matching Cargo's discovery & exclusion rules.
+
+    * Literal entries in `[workspace].members` take precedence over `exclude`.
+    * Glob entries in `[workspace].members` honor `exclude` (including descendants).
+    * In-tree path dependencies reachable from `[workspace.dependencies]` or
+      discovered members are included as implicit members unless excluded or
+      declaring their own `[workspace]`.
+    """
     workspace = manifest.get("workspace")
     if not isinstance(workspace, dict):
         raise ReleaseError("Cargo.toml: missing [workspace] table")
@@ -141,35 +160,101 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         raise ReleaseError("Cargo.toml: [workspace].members must be a list of strings")
 
     root_resolved = root.resolve()
-    excluded: set[Path] = set()
+    excluded_dirs: list[Path] = []
     raw_exclude = workspace.get("exclude")
     if raw_exclude is not None:
         if not isinstance(raw_exclude, list) or not all(isinstance(e, str) for e in raw_exclude):
             raise ReleaseError("Cargo.toml: [workspace].exclude must be a list of strings")
         for raw in raw_exclude:
+            if not raw.strip() or Path(raw).is_absolute():
+                raise ReleaseError(f"Cargo.toml: invalid [workspace].exclude entry {raw!r}")
             norm = os.path.normpath(raw)
             if _has_glob_magic(norm):
                 for p in root.glob(norm):
-                    excluded.add(p.resolve())
+                    excluded_dirs.append(p.resolve())
             else:
-                excluded.add((root / norm).resolve())
+                excluded_dirs.append((root / norm).resolve())
 
-    member_dirs = _expand_member_patterns(root, raw_members, "[workspace].members")
-    seen: set[Path] = set()
-    result: list[tuple[str, Path]] = []
-    for member_dir in member_dirs:
-        if member_dir in excluded or member_dir in seen:
+    discovered: dict[Path, str] = {}
+    queue: deque[Path] = deque()
+
+    def _add_member(candidate: Path, *, allow_excluded: bool) -> None:
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            raise ReleaseError(f"Cargo.toml: workspace member {candidate} escapes workspace root")
+        if not allow_excluded and _is_excluded(resolved, excluded_dirs):
+            return
+        if resolved not in discovered:
+            discovered[resolved] = resolved.relative_to(root_resolved).as_posix()
+            queue.append(resolved)
+
+    for raw in raw_members:
+        if not raw.strip():
+            raise ReleaseError(f"Cargo.toml: invalid [workspace].members entry {raw!r}")
+        if Path(raw).is_absolute():
+            raise ReleaseError(f"Cargo.toml: [workspace].members entry {raw!r} must be relative")
+        norm = os.path.normpath(raw)
+        if _has_glob_magic(norm):
+            candidates = sorted(
+                p for p in root.glob(norm) if p.is_dir() and (p / "Cargo.toml").exists()
+            )
+            if not candidates:
+                raise ReleaseError(
+                    f"Cargo.toml: [workspace].members pattern {raw!r} matched no crate directories"
+                )
+            for candidate in candidates:
+                _add_member(candidate, allow_excluded=False)
+        else:
+            candidate = root / norm
+            if not candidate.is_dir():
+                raise ReleaseError(f"Cargo.toml: [workspace].members path {raw!r} does not exist")
+            # Literal member entries take precedence over `[workspace].exclude` in Cargo.
+            _add_member(candidate, allow_excluded=True)
+
+    # Seed implicit path-dependency discovery from root `[workspace.dependencies]`
+    # and all discovered members.
+    def _maybe_add_implicit(dep_dir: Path) -> None:
+        if dep_dir == root_resolved or not dep_dir.is_relative_to(root_resolved):
+            return
+        if dep_dir in discovered or _is_excluded(dep_dir, excluded_dirs):
+            return
+        dep_manifest_path = dep_dir / "Cargo.toml"
+        if not dep_manifest_path.is_file() or dep_manifest_path.is_symlink():
+            return
+        dep_manifest = _load_toml(
+            dep_manifest_path,
+            f"{dep_dir.relative_to(root_resolved).as_posix()}/Cargo.toml",
+        )
+        # A subdirectory with its own [workspace] is an independent workspace, not a member.
+        if isinstance(dep_manifest.get("workspace"), dict):
+            return
+        if isinstance(dep_manifest.get("package"), dict):
+            _add_member(dep_dir, allow_excluded=False)
+
+    for dep_dir in _iter_manifest_path_deps(manifest, root_resolved):
+        _maybe_add_implicit(dep_dir)
+
+    while queue:
+        member_dir = queue.popleft()
+        member_toml = member_dir / "Cargo.toml"
+        if not member_toml.is_file() or member_toml.is_symlink():
             continue
-        seen.add(member_dir)
-        rel = member_dir.relative_to(root_resolved).as_posix()
-        result.append((rel, member_dir))
+        member_manifest = _load_toml(
+            member_toml,
+            f"{member_dir.relative_to(root_resolved).as_posix()}/Cargo.toml",
+        )
+        for dep_dir in _iter_manifest_path_deps(member_manifest, member_dir):
+            _maybe_add_implicit(dep_dir)
+
+    result = [(rel, path) for path, rel in discovered.items()]
     result.sort(key=lambda item: item[0])
     return result
 
 
 def _is_under_crates(path: Path, root: Path) -> bool:
     crates_dir = (root / "crates").resolve()
-    return path.resolve().is_relative_to(crates_dir) and path.resolve() != crates_dir
+    resolved = path.resolve()
+    return resolved.is_relative_to(crates_dir) and resolved != crates_dir
 
 
 def _is_strict_workspace_true(value: Any) -> bool:
@@ -285,12 +370,24 @@ def _parse_utc_timestamp(raw: str) -> str:
     return parsed.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+def _encode_path_segments(rel_posix: str) -> str:
+    return "/".join(urllib.parse.quote(seg, safe="") for seg in rel_posix.split("/"))
+
+
+def _cyclonedx_licenses(spdx: str) -> list[dict[str, Any]]:
+    """Use CycloneDX `license.id` for single SPDX IDs and `expression` for compound SPDX."""
+    stripped = spdx.strip()
+    if SPDX_SINGLE_ID_RE.fullmatch(stripped):
+        return [{"license": {"id": stripped}}]
+    return [{"expression": stripped}]
+
+
 def _workspace_member_map(root: Path, manifest: dict[str, Any]) -> dict[str, str]:
     """Map every workspace member's `[package].name` to its normalized POSIX path."""
     mapping: dict[str, str] = {}
     for rel, member_dir in resolve_workspace_members(root, manifest):
         member_toml = member_dir / "Cargo.toml"
-        if not member_toml.is_file():
+        if not member_toml.is_file() or member_toml.is_symlink():
             continue
         data = _load_toml(member_toml, f"{rel}/Cargo.toml")
         pkg = data.get("package")
@@ -299,21 +396,39 @@ def _workspace_member_map(root: Path, manifest: dict[str, Any]) -> dict[str, str
     return mapping
 
 
-def _local_lockfile_packages(root: Path) -> set[tuple[str, str]]:
-    """Return `(name, version)` pairs for every source-less package in Cargo.lock."""
+def _inspect_lockfile_identities(root: Path) -> set[tuple[str, str]]:
+    """Return source-less `(name, version)` pairs and refuse ambiguous Cargo.lock collisions.
+
+    Trivy's Cargo parser forms package IDs from `(name, version)` without source,
+    so two lockfile packages sharing `(name, version)` (e.g. a local crate and a
+    crates.io or git dependency) cannot be distinguished safely in its output.
+    """
     cargo_lock = root / "Cargo.lock"
     _require_regular_file(cargo_lock, "Cargo.lock")
     lock = _load_toml(cargo_lock, "Cargo.lock")
     packages = lock.get("package")
     if not isinstance(packages, list):
         raise ReleaseError("Cargo.lock: missing [[package]] entries")
+
+    seen: dict[tuple[str, str], str | None] = {}
     local: set[tuple[str, str]] = set()
     for entry in packages:
-        if isinstance(entry, dict) and "source" not in entry:
-            name = entry.get("name")
-            ver = entry.get("version")
-            if isinstance(name, str) and isinstance(ver, str):
-                local.add((name, ver))
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        ver = entry.get("version")
+        if not isinstance(name, str) or not isinstance(ver, str):
+            continue
+        key = (name, ver)
+        source = entry.get("source")
+        if key in seen:
+            raise ReleaseError(
+                f"Cargo.lock has ambiguous duplicate (name, version) identity {name}@{ver} "
+                f"(sources {seen[key]!r} and {source!r}); refusing to normalize SBOM"
+            )
+        seen[key] = source if isinstance(source, str) else None
+        if "source" not in entry:
+            local.add(key)
     return local
 
 
@@ -348,7 +463,7 @@ def normalize_sbom(
         raise ReleaseError(f"{cargo_toml}: missing [workspace.package].license")
 
     member_paths = _workspace_member_map(root, manifest)
-    local_packages = _local_lockfile_packages(root)
+    local_packages = _inspect_lockfile_identities(root)
 
     _require_regular_file(sbom_path, str(sbom_path))
     try:
@@ -374,6 +489,23 @@ def normalize_sbom(
         raise ReleaseError("SBOM is missing metadata.component object")
 
     ref_map: dict[str, str] = {}
+    assigned_refs: set[str] = set()
+
+    def _assign_ref(old_ref: Any, new_ref: str, label: str) -> str:
+        if not isinstance(new_ref, str) or not new_ref:
+            raise ReleaseError(f"SBOM component {label} has empty bom-ref")
+        if new_ref in assigned_refs:
+            raise ReleaseError(
+                f"SBOM normalization produced duplicate bom-ref {new_ref!r} for {label}"
+            )
+        assigned_refs.add(new_ref)
+        if isinstance(old_ref, str) and old_ref:
+            if old_ref in ref_map:
+                raise ReleaseError(
+                    f"SBOM input contains duplicate bom-ref {old_ref!r} on {label}"
+                )
+            ref_map[old_ref] = new_ref
+        return new_ref
 
     # Deterministic document-level serialNumber and commit timestamp.
     doc["serialNumber"] = (
@@ -383,15 +515,14 @@ def normalize_sbom(
 
     # Deterministic root component bom-ref and metadata.
     new_root_ref = str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://github.com/{repo}/tree/{commit}"))
-    old_root_ref = root_component.get("bom-ref")
-    if isinstance(old_root_ref, str) and old_root_ref:
-        ref_map[old_root_ref] = new_root_ref
-    root_component["bom-ref"] = new_root_ref
+    root_component["bom-ref"] = _assign_ref(
+        root_component.get("bom-ref"), new_root_ref, "metadata.component"
+    )
     root_component["type"] = root_component.get("type") or "application"
     root_component["name"] = "ferrum-alloy"
     root_component["version"] = version
     root_component["purl"] = f"pkg:github/{repo}@{tag}"
-    root_component["licenses"] = [{"license": {"id": workspace_license}}]
+    root_component["licenses"] = _cyclonedx_licenses(workspace_license)
     root_component["externalReferences"] = [
         {
             "type": "vcs",
@@ -406,28 +537,35 @@ def normalize_sbom(
 
     # Deterministically rewrite lockfile application bom-ref, unpublished local
     # workspace crate PURLs (replacing crates.io pkg:cargo/... identities), and
-    # any random UUID bom-refs.
+    # any random UUID bom-refs while enforcing unique identities.
     encoded_repo = urllib.parse.quote(repo, safe="/")
     for comp in components:
+        props = comp.get("properties")
+        if isinstance(props, list) and all(isinstance(p, dict) for p in props):
+            comp["properties"] = sorted(
+                props,
+                key=lambda p: (str(p.get("name", "")), str(p.get("value", ""))),
+            )
+
         old_ref = comp.get("bom-ref")
         comp_type = comp.get("type")
         comp_name = comp.get("name")
         comp_ver = comp.get("version")
+        label = f"{comp_name!r}@{comp_ver!r}"
 
         if comp_type == "application" and comp_name == "Cargo.lock":
             new_ref = str(
                 uuid.uuid5(uuid.NAMESPACE_URL, f"https://github.com/{repo}/blob/{commit}/Cargo.lock")
             )
-            if isinstance(old_ref, str) and old_ref:
-                ref_map[old_ref] = new_ref
-            comp["bom-ref"] = new_ref
+            comp["bom-ref"] = _assign_ref(old_ref, new_ref, label)
             continue
 
         if isinstance(comp_name, str) and isinstance(comp_ver, str) and (comp_name, comp_ver) in local_packages:
             member_rel = member_paths.get(comp_name)
             if member_rel is not None:
-                new_purl = f"pkg:github/{repo}@{tag}#{member_rel}"
-                vcs_url = f"https://github.com/{repo}/tree/{commit}/{member_rel}"
+                encoded_subpath = _encode_path_segments(member_rel)
+                new_purl = f"pkg:github/{repo}@{tag}#{encoded_subpath}"
+                vcs_url = f"https://github.com/{repo}/tree/{commit}/{encoded_subpath}"
             else:
                 vcs_url = f"https://github.com/{repo}/tree/{commit}"
                 new_purl = (
@@ -436,25 +574,26 @@ def normalize_sbom(
                 )
             comp["purl"] = new_purl
             comp["externalReferences"] = [{"type": "vcs", "url": vcs_url}]
-            if isinstance(old_ref, str) and old_ref:
-                ref_map[old_ref] = new_purl
-            comp["bom-ref"] = new_purl
+            comp["bom-ref"] = _assign_ref(old_ref, new_purl, label)
             continue
 
         if isinstance(old_ref, str) and UUID_RE.fullmatch(old_ref):
-            seed = f"https://github.com/{repo}/blob/{commit}/Cargo.lock#{comp_type}:{comp_name}:{comp_ver}:{comp.get('purl', '')}"
+            # Include all distinguishing fields except the random bom-ref itself.
+            fingerprint = json.dumps(
+                {k: v for k, v in comp.items() if k != "bom-ref"},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            seed = f"https://github.com/{repo}/blob/{commit}/Cargo.lock#{fingerprint}"
             new_ref = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
-            ref_map[old_ref] = new_ref
-            comp["bom-ref"] = new_ref
+            comp["bom-ref"] = _assign_ref(old_ref, new_ref, label)
+            continue
+
+        if not isinstance(old_ref, str) or not old_ref:
+            raise ReleaseError(f"SBOM component {label} is missing bom-ref")
+        comp["bom-ref"] = _assign_ref(old_ref, old_ref, label)
 
     # Sort components deterministically (application entry first, then by name/version/bom-ref).
-    for comp in components:
-        props = comp.get("properties")
-        if isinstance(props, list) and all(isinstance(p, dict) for p in props):
-            comp["properties"] = sorted(
-                props,
-                key=lambda p: (str(p.get("name", "")), str(p.get("value", ""))),
-            )
     components.sort(
         key=lambda c: (
             0 if c.get("type") == "application" else 1,
@@ -464,23 +603,50 @@ def normalize_sbom(
         )
     )
 
-    # Rewrite and deterministically sort the dependency graph.
-    dependencies = doc.get("dependencies")
-    if isinstance(dependencies, list):
+    # Validate, remap, and deterministically sort the dependency graph without
+    # dropping valid CycloneDX fields (such as `provides`) or accepting dangling refs.
+    if "dependencies" in doc:
+        dependencies = doc["dependencies"]
+        if not isinstance(dependencies, list):
+            raise ReleaseError("SBOM dependencies must be a list")
         normalized_deps: list[dict[str, Any]] = []
-        for dep in dependencies:
+        seen_dep_refs: set[str] = set()
+        for idx, dep in enumerate(dependencies):
             if not isinstance(dep, dict):
-                continue
-            ref = dep.get("ref")
-            if isinstance(ref, str):
-                ref = ref_map.get(ref, ref)
-            entry: dict[str, Any] = {"ref": ref}
-            depends_on = dep.get("dependsOn")
-            if isinstance(depends_on, list):
-                mapped = sorted({ref_map.get(item, item) for item in depends_on if isinstance(item, str)})
-                entry["dependsOn"] = mapped
+                raise ReleaseError(f"SBOM dependencies[{idx}] must be an object")
+            raw_ref = dep.get("ref")
+            if not isinstance(raw_ref, str) or not raw_ref:
+                raise ReleaseError(f"SBOM dependencies[{idx}] is missing ref")
+            mapped_ref = ref_map.get(raw_ref, raw_ref)
+            if mapped_ref not in assigned_refs:
+                raise ReleaseError(
+                    f"SBOM dependencies[{idx}].ref {raw_ref!r} does not match any component bom-ref"
+                )
+            if mapped_ref in seen_dep_refs:
+                raise ReleaseError(f"SBOM dependencies contains duplicate ref {mapped_ref!r}")
+            seen_dep_refs.add(mapped_ref)
+
+            entry = dict(dep)
+            entry["ref"] = mapped_ref
+            for edge_field in ("dependsOn", "provides"):
+                if edge_field not in entry:
+                    continue
+                edge_list = entry[edge_field]
+                if not isinstance(edge_list, list) or not all(isinstance(item, str) for item in edge_list):
+                    raise ReleaseError(
+                        f"SBOM dependencies[{idx}].{edge_field} must be a list of strings"
+                    )
+                mapped_edges: list[str] = []
+                for item in edge_list:
+                    mapped_target = ref_map.get(item, item)
+                    if mapped_target not in assigned_refs:
+                        raise ReleaseError(
+                            f"SBOM dependencies[{idx}].{edge_field} references unknown bom-ref {item!r}"
+                        )
+                    mapped_edges.append(mapped_target)
+                entry[edge_field] = sorted(set(mapped_edges))
             normalized_deps.append(entry)
-        normalized_deps.sort(key=lambda d: str(d.get("ref", "")))
+        normalized_deps.sort(key=lambda d: str(d["ref"]))
         doc["dependencies"] = normalized_deps
 
     rendered = json.dumps(doc, indent=2) + "\n"
@@ -712,20 +878,39 @@ def _resolve_release_notes(
     return generated["body"]
 
 
+def _require_workflow_draft(api: Any, repo: str, draft_id: Any, tag: str) -> dict[str, Any]:
+    """Re-fetch a draft by ID and confirm it is still a workflow-owned draft for `tag`."""
+    fresh = api.request("GET", f"repos/{repo}/releases/{draft_id}")
+    if not isinstance(fresh, dict):
+        raise ReleaseError(f"draft release {draft_id} could not be reloaded")
+    if fresh.get("draft") is not True:
+        raise ReleaseError(
+            f"release {draft_id} for {tag} is no longer a draft; refusing to mutate a published release"
+        )
+    if fresh.get("tag_name") != tag:
+        raise ReleaseError(
+            f"draft release {draft_id} targets {fresh.get('tag_name')!r}, not {tag!r}"
+        )
+    body = fresh.get("body") or ""
+    if not isinstance(body, str) or not body.startswith(WORKFLOW_DRAFT_MARKER):
+        raise ReleaseError(
+            f"draft release {draft_id} for {tag} is not owned by this workflow; refusing to mutate it"
+        )
+    return fresh
+
+
 def _reconcile_draft_assets(
     api: Any,
     repo: str,
-    draft: dict[str, Any],
+    draft_id: Any,
+    tag: str,
     artifacts: list[Path],
 ) -> None:
-    upload_url = draft.get("upload_url")
-    if not isinstance(upload_url, str) or not upload_url:
-        raise ReleaseError("draft release is missing upload_url")
-
     expected_digests = {path.name: f"sha256:{sha256_file(path)}" for path in artifacts}
     verified_names: set[str] = set()
 
-    for asset in draft.get("assets") or []:
+    fresh_draft = _require_workflow_draft(api, repo, draft_id, tag)
+    for asset in fresh_draft.get("assets") or []:
         if not isinstance(asset, dict):
             continue
         name = asset.get("name")
@@ -743,11 +928,17 @@ def _reconcile_draft_assets(
             continue
         if asset_id is None:
             raise ReleaseError(f"draft asset {name!r} is missing an id for cleanup")
+        # Re-confirm the release is still a workflow-owned draft right before deletion.
+        _require_workflow_draft(api, repo, draft_id, tag)
         api.request("DELETE", f"repos/{repo}/releases/assets/{asset_id}")
 
     for path in artifacts:
         if path.name in verified_names:
             continue
+        fresh_draft = _require_workflow_draft(api, repo, draft_id, tag)
+        upload_url = fresh_draft.get("upload_url")
+        if not isinstance(upload_url, str) or not upload_url:
+            raise ReleaseError("draft release is missing upload_url")
         uploaded = api.upload_asset(upload_url, path)
         if uploaded.get("state") != "uploaded":
             raise ReleaseError(
@@ -758,6 +949,23 @@ def _reconcile_draft_assets(
             raise ReleaseError(
                 f"uploaded draft asset {path.name} digest {digest!r} != {expected_digests[path.name]!r}"
             )
+
+
+def _verify_published_release_assets(
+    api: Any,
+    repo: str,
+    tag: str,
+    sbom_path: Path,
+    sums_path: Path,
+) -> None:
+    published = api.request("GET", f"repos/{repo}/releases/tags/{tag}")
+    if not isinstance(published, dict) or published.get("draft") is True:
+        raise ReleaseError(f"published release for {tag} could not be verified after publication")
+    with tempfile.TemporaryDirectory(prefix="verify-release-") as tmp_dir:
+        dest = Path(tmp_dir)
+        if published.get("assets"):
+            api.download_release_assets(repo, tag, dest)
+        check_release_assets(sbom_path, sums_path, dest)
 
 
 def publish_release(
@@ -814,17 +1022,13 @@ def publish_release(
     artifacts = [sbom_path, sums_path]
     if len(drafts) == 1:
         draft = drafts[0]
-        draft_body = draft.get("body") or ""
-        if not isinstance(draft_body, str) or not draft_body.startswith(WORKFLOW_DRAFT_MARKER):
-            raise ReleaseError(
-                f"a draft release not owned by this workflow already exists for {tag}; "
-                "inspect or delete it before re-running"
-            )
         draft_id = draft.get("id")
         if draft_id is None:
-            raise ReleaseError(f"workflow-owned draft for {tag} is missing an id")
+            raise ReleaseError(f"draft release for {tag} is missing an id")
+        _require_workflow_draft(client, repo, draft_id, tag)
         _verify_tag_commit(client, repo, tag, expected_sha)
-        _reconcile_draft_assets(client, repo, draft, artifacts)
+        _reconcile_draft_assets(client, repo, draft_id, tag, artifacts)
+        _require_workflow_draft(client, repo, draft_id, tag)
         _verify_tag_commit(client, repo, tag, expected_sha)
         client.request(
             "PATCH",
@@ -832,10 +1036,11 @@ def publish_release(
             body={"draft": False, "tag_name": tag, "name": tag, "body": final_body},
         )
         _verify_tag_commit(client, repo, tag, expected_sha)
+        _verify_published_release_assets(client, repo, tag, sbom_path, sums_path)
         return "resumed-draft"
 
-    # 4. Create a workflow-owned draft, upload assets, re-verify tag immediately
-    # before and after publishing.
+    # 4. Create a workflow-owned draft, upload assets, re-verify draft state and
+    # tag immediately before publishing, and verify tag + final assets afterward.
     _verify_tag_commit(client, repo, tag, expected_sha)
     draft = client.request(
         "POST",
@@ -849,14 +1054,17 @@ def publish_release(
     )
     if not isinstance(draft, dict) or draft.get("id") is None:
         raise ReleaseError(f"failed to create workflow draft release for {tag}")
-    _reconcile_draft_assets(client, repo, draft, artifacts)
+    draft_id = draft["id"]
+    _reconcile_draft_assets(client, repo, draft_id, tag, artifacts)
+    _require_workflow_draft(client, repo, draft_id, tag)
     _verify_tag_commit(client, repo, tag, expected_sha)
     client.request(
         "PATCH",
-        f"repos/{repo}/releases/{draft['id']}",
+        f"repos/{repo}/releases/{draft_id}",
         body={"draft": False, "tag_name": tag, "name": tag, "body": final_body},
     )
     _verify_tag_commit(client, repo, tag, expected_sha)
+    _verify_published_release_assets(client, repo, tag, sbom_path, sums_path)
     return "created"
 
 

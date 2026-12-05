@@ -165,8 +165,14 @@ jobs:
         run: |
           set -euo pipefail
           expected="ferrum-alloy-${RELEASE_TAG}.cdx.json"
-          [ -f "$expected" ] && [ ! -L "$expected" ]
-          [ -f SHA256SUMS ] && [ ! -L SHA256SUMS ]
+          if [ ! -f "$expected" ] || [ -L "$expected" ]; then
+            echo "::error::expected regular file '${expected}'"
+            exit 1
+          fi
+          if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then
+            echo "::error::expected regular file 'SHA256SUMS'"
+            exit 1
+          fi
           [ "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]
           [ "$(wc -l < SHA256SUMS)" -eq 1 ]
           actual_name="$(awk 'NF==2 {print $2}' SHA256SUMS)"
