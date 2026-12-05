@@ -90,22 +90,23 @@ def collect_step_fields(workflow_doc: dict[str, Any], field: str) -> list[str]:
 
 
 def active_shell_lines(script: str) -> list[str]:
-    """Return stripped non-empty, non-comment logical commands (joining `\\` continuations)."""
+    """Return non-empty, non-comment logical commands using POSIX `\\<newline>` removal."""
     commands: list[str] = []
     current = ""
     for raw in script.splitlines():
-        stripped = raw.strip()
-        if not current and (not stripped or stripped.startswith("#")):
-            continue
-        if stripped.endswith("\\"):
-            part = stripped[:-1].rstrip()
-            current = f"{current} {part}".strip() if current else part
+        if not current:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+        trailing_backslashes = len(raw) - len(raw.rstrip("\\"))
+        if trailing_backslashes % 2 == 1:
+            current += raw[:-1]
         else:
-            current = f"{current} {stripped}".strip() if current else stripped
-            commands.append(current)
+            current += raw
+            commands.append(" ".join(current.split()))
             current = ""
     if current:
-        commands.append(current)
+        commands.append(" ".join(current.split()))
     return commands
 
 
@@ -671,17 +672,52 @@ real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-
             self.assertNotIn("crates/ferrum-alloy", rels_dotdot)
             self.assertNotIn("crates/legacy", rels_dotdot)
 
-            # Excluded symlink under crates/ pointing to an included crate stays excluded lexically.
+            # Excluded symlink under crates/ pointing to a separate crate OUTSIDE members
+            # stays excluded lexically (dereferencing would bypass `exclude = ["crates/excluded-link"]`).
+            separate_crate = root / "separate-crate"
+            separate_crate.mkdir(parents=True)
+            (separate_crate / "Cargo.toml").write_text(
+                '[package]\nname = "separate"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
             sym_dir = root / "crates" / "excluded-link"
-            os.symlink(root / "crates" / "ferrum-alloy", sym_dir)
+            os.symlink(separate_crate, sym_dir)
             sym_manifest = {
                 "workspace": {
-                    "members": ["crates/ferrum-alloy", "crates/ferrum-alloy-cli", "crates/*"],
+                    "members": ["crates/*"],
                     "exclude": ["crates/excluded-link", "crates/pkg[1]", "crates/pkg1"],
                 }
             }
             rels_sym = [rel for rel, _ in release_check.resolve_workspace_members(root, sym_manifest)]
             self.assertNotIn("crates/excluded-link", rels_sym)
+            self.assertNotIn("separate-crate", rels_sym)
+            # Recursive `**` glob traverses a non-excluded symlinked parent directory,
+            # preserves its lexical path, and respects lexical exclusion of the symlink.
+            separate_parent = root / "separate-parent"
+            nested_crate = separate_parent / "sub-crate"
+            nested_crate.mkdir(parents=True)
+            (nested_crate / "Cargo.toml").write_text(
+                '[package]\nname = "sub-crate"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            sym_parent = root / "crates" / "sym-parent"
+            os.symlink(separate_parent, sym_parent)
+            rec_manifest = {
+                "workspace": {
+                    "members": ["crates/**/sub-*"],
+                }
+            }
+            rels_rec = [rel for rel, _ in release_check.resolve_workspace_members(root, rec_manifest)]
+            self.assertEqual(rels_rec, ["crates/sym-parent/sub-crate"])
+            rec_excl_manifest = {
+                "workspace": {
+                    "members": ["crates/**/sub-*"],
+                    "exclude": ["crates/sym-parent"],
+                }
+            }
+            rels_rec_excl = [
+                rel for rel, _ in release_check.resolve_workspace_members(root, rec_excl_manifest)
+            ]
+            self.assertEqual(rels_rec_excl, [])
+            sym_parent.unlink()
             sym_dir.unlink()
 
         # 8. An excluded crate under crates/ declared in [workspace.dependencies] at a
@@ -1640,17 +1676,55 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         for job_name, job_cfg in jobs.items():
             self.assertNotIn("if", job_cfg, f"job {job_name} must not override default success condition")
             self.assertNotIn("continue-on-error", job_cfg, f"job {job_name} must not declare continue-on-error")
+            for idx, step in enumerate(job_cfg.get("steps") or []):
+                self.assertNotIn("if", step, f"{job_name}.steps[{idx}] must not declare conditional if")
+                self.assertNotIn(
+                    "continue-on-error",
+                    step,
+                    f"{job_name}.steps[{idx}] must not declare continue-on-error",
+                )
+
+        # Validate job must unconditionally verify tag version, commit match, and origin/main ancestry.
+        val_steps = jobs["validate"]["steps"]
+        self.assertEqual(
+            active_shell_lines(str(val_steps[1]["run"])),
+            [
+                "set -euo pipefail",
+                'if [ "$REF_TYPE" != "tag" ]; then',
+                'echo "::error::release workflow requires a tag ref (got ref_type=\'${REF_TYPE}\')"',
+                "exit 1",
+                "fi",
+                'version="$(python3 -I ci/release_check.py tag --tag "$RELEASE_TAG")"',
+                "{",
+                'echo "tag=$RELEASE_TAG"',
+                'echo "version=$version"',
+                '} >> "$GITHUB_OUTPUT"',
+            ],
+        )
+        self.assertEqual(
+            active_shell_lines(str(val_steps[2]["run"])),
+            [
+                "set -euo pipefail",
+                'tag_commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"',
+                'if [ "$tag_commit" != "$GITHUB_SHA" ]; then',
+                'echo "::error::tag ${RELEASE_TAG} resolves to ${tag_commit}, but this run is for ${GITHUB_SHA}"',
+                "exit 1",
+                "fi",
+                'git rev-parse --verify "refs/remotes/origin/main^{commit}" >/dev/null',
+                'if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then',
+                'echo "::error::release tag ${RELEASE_TAG} (${GITHUB_SHA}) must point to a commit reachable from origin/main"',
+                "exit 1",
+                "fi",
+            ],
+        )
 
         self.assertEqual(jobs["sbom"]["needs"], "validate")
         sbom_steps = jobs["sbom"]["steps"]
         trivy_step = next(s for s in sbom_steps if str(s.get("uses", "")).startswith("aquasecurity/setup-trivy@"))
         self.assertRegex(str((trivy_step.get("with") or {}).get("version", "")), r"^v\d+\.\d+\.\d+$")
         gen_step = next(s for s in sbom_steps if "Generate reproducible CycloneDX SBOM" in str(s.get("name", "")))
-        self.assertNotIn("if", gen_step)
-        self.assertNotIn("continue-on-error", gen_step)
-        gen_cmds = active_shell_lines(str(gen_step["run"]))
         self.assertEqual(
-            gen_cmds,
+            active_shell_lines(str(gen_step["run"])),
             [
                 "set -euo pipefail",
                 "mkdir -p release-artifacts",
@@ -1686,16 +1760,29 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         verify_step = attest_steps[verify_idx]
         attest_action = attest_steps[attest_idx]
         self.assertEqual((attest_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
-        self.assertNotIn("if", verify_step)
-        self.assertNotIn("continue-on-error", verify_step)
-        self.assertNotIn("if", attest_action)
-        self.assertNotIn("continue-on-error", attest_action)
-        verify_lines = active_shell_lines(str(verify_step["run"]))
-        self.assertIn("set -euo pipefail", verify_lines)
-        self.assertIn('if [ ! -f "$expected" ] || [ -L "$expected" ]; then', verify_lines)
-        self.assertIn('if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then', verify_lines)
-        self.assertEqual(verify_lines[-1], "sha256sum --strict -c SHA256SUMS")
-        self.assertGreaterEqual(verify_lines.count("exit 1"), 3)
+        self.assertEqual(
+            active_shell_lines(str(verify_step["run"])),
+            [
+                "set -euo pipefail",
+                'expected="ferrum-alloy-${RELEASE_TAG}.cdx.json"',
+                'if [ ! -f "$expected" ] || [ -L "$expected" ]; then',
+                'echo "::error::expected regular file \'${expected}\'"',
+                "exit 1",
+                "fi",
+                "if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then",
+                'echo "::error::expected regular file \'SHA256SUMS\'"',
+                "exit 1",
+                "fi",
+                '[ "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]',
+                '[ "$(wc -l < SHA256SUMS)" -eq 1 ]',
+                'actual_name="$(awk \'NF==2 {print $2}\' SHA256SUMS)"',
+                'if [ "$actual_name" != "$expected" ]; then',
+                'echo "::error::SHA256SUMS references \'${actual_name}\', expected \'${expected}\'"',
+                "exit 1",
+                "fi",
+                "sha256sum --strict -c SHA256SUMS",
+            ],
+        )
         self.assertIs((attest_action.get("with") or {}).get("create-storage-record"), False)
 
         self.assertEqual(jobs["release"]["needs"], ["validate", "sbom", "attest"])
@@ -1713,10 +1800,6 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         )
         self.assertLess(rel_dl_idx, rel_verify_idx)
         self.assertLess(rel_verify_idx, rel_pub_idx)
-        self.assertNotIn("if", release_steps[rel_verify_idx])
-        self.assertNotIn("continue-on-error", release_steps[rel_verify_idx])
-        self.assertNotIn("if", release_steps[rel_pub_idx])
-        self.assertNotIn("continue-on-error", release_steps[rel_pub_idx])
         self.assertEqual(
             active_shell_lines(str(release_steps[rel_verify_idx]["run"])),
             [

@@ -260,7 +260,10 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
 
     glob_candidates: list[Path] = []
     for norm in glob_patterns:
-        raw_matches = sorted(root_norm.glob(norm))
+        try:
+            raw_matches = sorted(root_norm.glob(norm, recurse_symlinks=True))
+        except TypeError:
+            raw_matches = sorted(root_norm.glob(norm))
         if raw_matches:
             for p in raw_matches:
                 if not p.is_dir():
