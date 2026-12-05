@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import os
@@ -198,6 +199,92 @@ def _iter_package_path_deps(
     return paths
 
 
+def _dir_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _glob_following_symlinks(root: Path, pattern: str) -> list[Path]:
+    """Expand a relative glob pattern identically across Python 3.11+, following
+    symlinks during `**` traversal with cycle protection while preserving lexical paths.
+    """
+    parts = [p for p in Path(pattern).parts if p != "."]
+    if not parts:
+        return [root]
+    root_id = _dir_identity(root)
+    init_ancestors: frozenset[tuple[int, int]] = (
+        frozenset({root_id}) if root_id is not None else frozenset()
+    )
+    matches: set[Path] = set()
+
+    def _walk(cur: Path, idx: int, ancestors: frozenset[tuple[int, int]]) -> None:
+        if idx == len(parts):
+            matches.add(cur)
+            return
+        seg = parts[idx]
+        if seg == "**":
+            _walk(cur, idx + 1, ancestors)
+            try:
+                entries = sorted(os.scandir(cur), key=lambda e: e.name)
+            except OSError:
+                return
+            for entry in entries:
+                try:
+                    if not entry.is_dir(follow_symlinks=True):
+                        continue
+                except OSError:
+                    continue
+                child = cur / entry.name
+                cid = _dir_identity(child)
+                if cid is None or cid in ancestors:
+                    continue
+                _walk(child, idx, ancestors | {cid})
+            return
+
+        is_last = idx == len(parts) - 1
+        if not _has_glob_magic(seg):
+            child = cur / seg
+            try:
+                exists = child.exists() if is_last else child.is_dir()
+            except OSError:
+                exists = False
+            if not exists:
+                return
+            if is_last:
+                matches.add(child)
+                return
+            cid = _dir_identity(child)
+            next_anc = ancestors | {cid} if cid is not None else ancestors
+            _walk(child, idx + 1, next_anc)
+            return
+
+        try:
+            entries = sorted(os.scandir(cur), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if not fnmatch.fnmatchcase(entry.name, seg):
+                continue
+            child = cur / entry.name
+            if is_last:
+                matches.add(child)
+                continue
+            try:
+                if not entry.is_dir(follow_symlinks=True):
+                    continue
+            except OSError:
+                continue
+            cid = _dir_identity(child)
+            next_anc = ancestors | {cid} if cid is not None else ancestors
+            _walk(child, idx + 1, next_anc)
+
+    _walk(root, 0, init_ancestors)
+    return sorted(matches)
+
+
 def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tuple[str, Path]]:
     """Expand Cargo workspace members matching Cargo's discovery & exclusion rules.
 
@@ -260,10 +347,7 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
 
     glob_candidates: list[Path] = []
     for norm in glob_patterns:
-        try:
-            raw_matches = sorted(root_norm.glob(norm, recurse_symlinks=True))
-        except TypeError:
-            raw_matches = sorted(root_norm.glob(norm))
+        raw_matches = _glob_following_symlinks(root_norm, norm)
         if raw_matches:
             for p in raw_matches:
                 if not p.is_dir():
@@ -1362,23 +1446,25 @@ def _finalize_workflow_draft(
     sbom_path: Path,
     sums_path: Path,
 ) -> None:
-    """Reconcile assets, refresh `make_latest`, verify tag + draft + assets before PATCH.
+    """Reconcile assets, verify tag, refresh `make_latest`, verify draft + assets before PATCH.
 
-    GitHub's Releases REST API does not support compare-and-swap preconditions
-    on asset DELETE or release PATCH, so concurrent external edits between the
-    final GET and PATCH cannot be made atomic; this narrows the window to a
-    single request and verifies the published tag, prerelease flag, and assets
-    immediately afterward.
+    Workflow runs are serialized repository-wide via the `release-publish`
+    concurrency group. GitHub's Releases REST API does not support
+    compare-and-swap preconditions across GET, DELETE, and PATCH, so concurrent
+    out-of-band external/manual publishers between the final reads and PATCH
+    cannot be made atomic; this narrows the window as far as the REST API allows
+    and verifies the published tag, prerelease flag, and assets immediately
+    afterward.
     """
     artifacts = [sbom_path, sums_path]
     _reconcile_draft_assets(client, repo, draft_id, tag, expected_sha, artifacts)
-    # Re-fetch published releases right before finalizing so `make_latest`
-    # reflects any higher release published while assets were uploading.
+    # Resolve the tag first, then refresh the published release list so
+    # `make_latest` reflects any higher release published before/during tag
+    # resolution, then verify draft ownership and exact assets immediately
+    # prior to publishing.
+    _verify_tag_commit(client, repo, tag, expected_sha)
     fresh_releases = client.request("GET", f"repos/{repo}/releases", paginate_slurp=True) or []
     make_latest = _should_make_latest(tag, fresh_releases)
-    # Resolve the tag BEFORE the final draft refresh so the last pre-PATCH check
-    # verifies draft ownership AND exact assets immediately prior to publishing.
-    _verify_tag_commit(client, repo, tag, expected_sha)
     final_draft = _require_workflow_draft(client, repo, draft_id, tag, expected_sha)
     _verify_draft_assets_exact(final_draft, artifacts)
     client.request(

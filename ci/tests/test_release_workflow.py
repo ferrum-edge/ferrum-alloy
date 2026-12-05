@@ -691,7 +691,8 @@ real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-
             self.assertNotIn("crates/excluded-link", rels_sym)
             self.assertNotIn("separate-crate", rels_sym)
             # Recursive `**` glob traverses a non-excluded symlinked parent directory,
-            # preserves its lexical path, and respects lexical exclusion of the symlink.
+            # preserves its lexical path, terminates on symlink cycles, and respects
+            # lexical exclusion of the symlink (consistent across Python 3.11+).
             separate_parent = root / "separate-parent"
             nested_crate = separate_parent / "sub-crate"
             nested_crate.mkdir(parents=True)
@@ -700,6 +701,8 @@ real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-
             )
             sym_parent = root / "crates" / "sym-parent"
             os.symlink(separate_parent, sym_parent)
+            sym_cycle = separate_parent / "cycle"
+            os.symlink(root / "crates", sym_cycle)
             rec_manifest = {
                 "workspace": {
                     "members": ["crates/**/sub-*"],
@@ -717,6 +720,7 @@ real-key = { workspace = true, path = "crates/ignored-path", package = "ignored-
                 rel for rel, _ in release_check.resolve_workspace_members(root, rec_excl_manifest)
             ]
             self.assertEqual(rels_rec_excl, [])
+            sym_cycle.unlink()
             sym_parent.unlink()
             sym_dir.unlink()
 
@@ -1325,6 +1329,30 @@ class PublishLifecycleTests(unittest.TestCase):
             self.assertEqual(outcome, "created")
             self.assertEqual(api_old.patch_bodies[-1]["make_latest"], "false")
 
+            # A higher release published during the pre-PATCH tag lookup must also
+            # be seen before PATCH so a backfill never hijacks Latest.
+            api_lookup_race = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.0.2", commit)
+
+            def _publish_higher_during_tag_lookup(client: FakeGitHubApi, count: int) -> None:
+                # Lookup #1 is before draft creation; lookup #2 is inside _finalize_workflow_draft.
+                if count == 2:
+                    client.releases.append(
+                        {"id": 61, "tag_name": "v2.0.0", "draft": False, "prerelease": False, "assets": []}
+                    )
+
+            api_lookup_race.on_tag_lookup = _publish_higher_during_tag_lookup
+            outcome_race = release_check.publish_release(
+                repo="ferrum-edge/ferrum-alloy",
+                tag="v1.0.2",
+                expected_sha=commit,
+                sbom_path=sbom,
+                sums_path=sums,
+                notes_path=notes,
+                api=api_lookup_race,
+            )
+            self.assertEqual(outcome_race, "created")
+            self.assertEqual(api_lookup_race.patch_bodies[-1]["make_latest"], "false")
+
     def test_pre_patch_blocks_stray_or_missing_assets_and_concurrent_publication_during_tag_lookup(self):
         commit = "a" * 40
         with tempfile.TemporaryDirectory() as tmp:
@@ -1652,7 +1680,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
 
     def test_all_actions_pinned_by_full_40_hex_sha_and_no_run_interpolation(self):
         uses = collect_step_fields(self.wf, "uses")
-        self.assertGreaterEqual(len(uses), 7)
+        self.assertEqual(len(uses), 9)
         for ref in uses:
             self.assertRegex(ref, PINNED_ACTION, f"unpinned action reference: {ref}")
 
@@ -1667,11 +1695,14 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             self.assertIs((step.get("with") or {}).get("persist-credentials"), False)
 
         runs = collect_step_fields(self.wf, "run")
-        self.assertEqual(len(runs), 6)
+        self.assertEqual(len(runs), 7)
         for script in runs:
             self.assertNotIn("${{", script, f"expression interpolated directly inside run step:\n{script}")
 
     def test_workflow_steps_enforce_reproducibility_attest_guards_and_publish_helper(self):
+        rust_toolchain = tomllib.loads((REPO / "rust-toolchain.toml").read_text(encoding="utf-8"))
+        expected_toolchain = rust_toolchain["toolchain"]["channel"]
+
         jobs = self.wf["jobs"]
         for job_name, job_cfg in jobs.items():
             self.assertNotIn("if", job_cfg, f"job {job_name} must not override default success condition")
@@ -1684,8 +1715,18 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                     f"{job_name}.steps[{idx}] must not declare continue-on-error",
                 )
 
-        # Validate job must unconditionally verify tag version, commit match, and origin/main ancestry.
+        # Validate job must use full history + tags, verify tag/version/ancestry, and check Cargo.lock freshness.
         val_steps = jobs["validate"]["steps"]
+        self.assertEqual(len(val_steps), 5)
+        self.assertTrue(str(val_steps[0].get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual(
+            val_steps[0].get("with"),
+            {"fetch-depth": 0, "fetch-tags": True, "persist-credentials": False},
+        )
+        self.assertEqual(
+            val_steps[1].get("env"),
+            {"RELEASE_TAG": "${{ github.ref_name }}", "REF_TYPE": "${{ github.ref_type }}"},
+        )
         self.assertEqual(
             active_shell_lines(str(val_steps[1]["run"])),
             [
@@ -1701,6 +1742,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 '} >> "$GITHUB_OUTPUT"',
             ],
         )
+        self.assertEqual(val_steps[2].get("env"), {"RELEASE_TAG": "${{ steps.tag.outputs.tag }}"})
         self.assertEqual(
             active_shell_lines(str(val_steps[2]["run"])),
             [
@@ -1717,12 +1759,27 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 "fi",
             ],
         )
+        self.assertTrue(str(val_steps[3].get("uses", "")).startswith("dtolnay/rust-toolchain@"))
+        self.assertEqual(val_steps[3].get("with"), {"toolchain": expected_toolchain})
+        self.assertEqual(
+            active_shell_lines(str(val_steps[4]["run"])),
+            [
+                "set -euo pipefail",
+                "cargo metadata --locked --format-version 1 > /dev/null",
+            ],
+        )
 
         self.assertEqual(jobs["sbom"]["needs"], "validate")
         sbom_steps = jobs["sbom"]["steps"]
-        trivy_step = next(s for s in sbom_steps if str(s.get("uses", "")).startswith("aquasecurity/setup-trivy@"))
-        self.assertRegex(str((trivy_step.get("with") or {}).get("version", "")), r"^v\d+\.\d+\.\d+$")
-        gen_step = next(s for s in sbom_steps if "Generate reproducible CycloneDX SBOM" in str(s.get("name", "")))
+        self.assertEqual(len(sbom_steps), 4)
+        self.assertTrue(str(sbom_steps[0].get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual(sbom_steps[0].get("with"), {"persist-credentials": False})
+        trivy_step = sbom_steps[1]
+        self.assertTrue(str(trivy_step.get("uses", "")).startswith("aquasecurity/setup-trivy@"))
+        trivy_with = trivy_step.get("with") or {}
+        self.assertRegex(str(trivy_with.get("version", "")), r"^v\d+\.\d+\.\d+$")
+        self.assertIs(trivy_with.get("cache"), False)
+        gen_step = sbom_steps[2]
         self.assertEqual(
             active_shell_lines(str(gen_step["run"])),
             [
@@ -1738,28 +1795,36 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 "cat release-artifacts/SHA256SUMS",
             ],
         )
-        upload_step = next(s for s in sbom_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
-        self.assertIn("attempt-${{ github.run_attempt }}", str((upload_step.get("with") or {}).get("name", "")))
+        upload_step = sbom_steps[3]
+        self.assertTrue(str(upload_step.get("uses", "")).startswith("actions/upload-artifact@"))
+        upload_with = upload_step.get("with") or {}
+        self.assertEqual(
+            upload_with.get("name"),
+            "release-sbom-${{ needs.validate.outputs.tag }}-attempt-${{ github.run_attempt }}",
+        )
+        upload_paths = [line.strip() for line in str(upload_with.get("path", "")).splitlines() if line.strip()]
+        self.assertEqual(
+            upload_paths,
+            [
+                "release-artifacts/ferrum-alloy-${{ needs.validate.outputs.tag }}.cdx.json",
+                "release-artifacts/SHA256SUMS",
+            ],
+        )
+        self.assertEqual(upload_with.get("if-no-files-found"), "error")
+        self.assertEqual(upload_with.get("retention-days"), 30)
         self.assertEqual(jobs["sbom"]["outputs"]["artifact_id"], "${{ steps.upload.outputs.artifact-id }}")
 
         self.assertEqual(jobs["attest"]["needs"], ["validate", "sbom"])
         attest_steps = jobs["attest"]["steps"]
-        dl_idx = next(
-            i for i, s in enumerate(attest_steps) if str(s.get("uses", "")).startswith("actions/download-artifact@")
+        self.assertEqual(len(attest_steps), 3)
+        attest_dl, verify_step, attest_action = attest_steps
+        self.assertTrue(str(attest_dl.get("uses", "")).startswith("actions/download-artifact@"))
+        self.assertEqual(
+            attest_dl.get("with"),
+            {"artifact-ids": "${{ needs.sbom.outputs.artifact_id }}", "path": "artifacts"},
         )
-        verify_idx = next(i for i, s in enumerate(attest_steps) if s.get("name") == "Verify SHA256SUMS")
-        attest_idx = next(
-            i
-            for i, s in enumerate(attest_steps)
-            if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
-        )
-        self.assertLess(dl_idx, verify_idx)
-        self.assertLess(verify_idx, attest_idx)
-
-        attest_dl = attest_steps[dl_idx]
-        verify_step = attest_steps[verify_idx]
-        attest_action = attest_steps[attest_idx]
-        self.assertEqual((attest_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
+        self.assertEqual(verify_step.get("working-directory"), "artifacts")
+        self.assertEqual(verify_step.get("env"), {"RELEASE_TAG": "${{ needs.validate.outputs.tag }}"})
         self.assertEqual(
             active_shell_lines(str(verify_step["run"])),
             [
@@ -1783,7 +1848,14 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
                 "sha256sum --strict -c SHA256SUMS",
             ],
         )
-        self.assertIs((attest_action.get("with") or {}).get("create-storage-record"), False)
+        self.assertTrue(str(attest_action.get("uses", "")).startswith("actions/attest-build-provenance@"))
+        self.assertEqual(
+            attest_action.get("with"),
+            {
+                "subject-path": "artifacts/ferrum-alloy-${{ needs.validate.outputs.tag }}.cdx.json",
+                "create-storage-record": False,
+            },
+        )
 
         self.assertEqual(jobs["release"]["needs"], ["validate", "sbom", "attest"])
         self.assertEqual(
@@ -1791,33 +1863,69 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             {"group": "release-publish", "cancel-in-progress": False, "queue": "max"},
         )
         release_steps = jobs["release"]["steps"]
-        rel_dl_idx = next(
-            i for i, s in enumerate(release_steps) if str(s.get("uses", "")).startswith("actions/download-artifact@")
-        )
-        rel_verify_idx = next(i for i, s in enumerate(release_steps) if s.get("name") == "Verify SHA256SUMS")
-        rel_pub_idx = next(
-            i for i, s in enumerate(release_steps) if "ci/release_check.py publish" in str(s.get("run", ""))
-        )
-        self.assertLess(rel_dl_idx, rel_verify_idx)
-        self.assertLess(rel_verify_idx, rel_pub_idx)
+        self.assertEqual(len(release_steps), 4)
+        rel_co, rel_dl, rel_verify, rel_pub = release_steps
+        self.assertTrue(str(rel_co.get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual(rel_co.get("with"), {"persist-credentials": False})
+        self.assertTrue(str(rel_dl.get("uses", "")).startswith("actions/download-artifact@"))
         self.assertEqual(
-            active_shell_lines(str(release_steps[rel_verify_idx]["run"])),
+            rel_dl.get("with"),
+            {"artifact-ids": "${{ needs.sbom.outputs.artifact_id }}", "path": "artifacts"},
+        )
+        self.assertEqual(rel_verify.get("env"), {"RELEASE_TAG": "${{ needs.validate.outputs.tag }}"})
+        self.assertEqual(
+            active_shell_lines(str(rel_verify["run"])),
             [
                 "set -euo pipefail",
                 'python3 -I ci/release_check.py verify-sums --dir artifacts --tag "$RELEASE_TAG"',
             ],
         )
         self.assertEqual(
-            active_shell_lines(str(release_steps[rel_pub_idx]["run"])),
+            rel_pub.get("env"),
+            {
+                "GH_TOKEN": "${{ github.token }}",
+                "GH_REPO": "${{ github.repository }}",
+                "RELEASE_TAG": "${{ needs.validate.outputs.tag }}",
+                "RELEASE_SHA": "${{ github.sha }}",
+            },
+        )
+        self.assertEqual(
+            active_shell_lines(str(rel_pub["run"])),
             [
                 "set -euo pipefail",
                 'python3 -I ci/release_check.py publish --repo "$GH_REPO" --tag "$RELEASE_TAG" --sha "$RELEASE_SHA" --sbom "artifacts/ferrum-alloy-${RELEASE_TAG}.cdx.json" --sums "artifacts/SHA256SUMS" --notes "docs/releases/${RELEASE_TAG}.md"',
             ],
         )
-        self.assertEqual(
-            (release_steps[rel_dl_idx].get("with") or {}).get("artifact-ids"),
-            "${{ needs.sbom.outputs.artifact_id }}",
+
+    def test_ci_workflow_runs_pinned_release_sbom_and_lockfile_smoke_test(self):
+        ci_wf = parse_workflow_yaml((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        dep_steps = ci_wf["jobs"]["dependencies"]["steps"]
+        rel_toolchain_step = self.wf["jobs"]["validate"]["steps"][3]
+        rel_trivy_step = self.wf["jobs"]["sbom"]["steps"][1]
+
+        ci_toolchain = next(
+            s for s in dep_steps if str(s.get("uses", "")).startswith("dtolnay/rust-toolchain@")
         )
+        ci_trivy = next(
+            s for s in dep_steps if str(s.get("uses", "")).startswith("aquasecurity/setup-trivy@")
+        )
+        self.assertEqual(ci_toolchain.get("uses"), rel_toolchain_step.get("uses"))
+        self.assertEqual(ci_toolchain.get("with"), rel_toolchain_step.get("with"))
+        self.assertEqual(ci_trivy.get("uses"), rel_trivy_step.get("uses"))
+        self.assertEqual(ci_trivy.get("with"), rel_trivy_step.get("with"))
+
+        smoke = next(s for s in dep_steps if s.get("name") == "Release SBOM and lockfile smoke test")
+        self.assertNotIn("if", smoke)
+        self.assertNotIn("continue-on-error", smoke)
+        smoke_cmds = active_shell_lines(str(smoke["run"]))
+        self.assertIn("cargo metadata --locked --format-version 1 > /dev/null", smoke_cmds)
+        self.assertTrue(any("cargo generate-lockfile" in c for c in smoke_cmds))
+        self.assertTrue(any("--locked --offline --format-version 1" in c for c in smoke_cmds))
+        self.assertTrue(any("trivy fs --format cyclonedx --scanners '' --offline-scan --quiet" in c for c in smoke_cmds))
+        self.assertTrue(any("python3 -I ci/release_check.py normalize-sbom" in c for c in smoke_cmds))
+        self.assertTrue(any("python3 -I ci/release_check.py verify-sums" in c for c in smoke_cmds))
+        self.assertIn('cmp "$sbom_dir/run-1/$sbom_name" "$sbom_dir/run-2/$sbom_name"', smoke_cmds)
+        self.assertIn('cmp "$sbom_dir/run-1/SHA256SUMS" "$sbom_dir/run-2/SHA256SUMS"', smoke_cmds)
 
 
 if __name__ == "__main__":
