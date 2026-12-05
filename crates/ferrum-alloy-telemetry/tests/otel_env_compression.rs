@@ -13,15 +13,15 @@
     clippy::print_stdout
 )]
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferrum_alloy_telemetry::metrics::Metrics;
 use ferrum_alloy_telemetry::otel::{OtelError, OtelPipeline, OtlpConfig, ServiceResource};
-use opentelemetry_otlp::{Compression, WithExportConfig as _, WithHttpConfig as _};
+use opentelemetry_otlp::{Compression, Protocol, WithExportConfig as _, WithHttpConfig as _};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 const VARS: [&str; 2] = [
@@ -47,16 +47,27 @@ fn compiled_in(codec: Compression) -> bool {
     opentelemetry_otlp::SpanExporter::builder()
         .with_http()
         .with_http_client(client)
+        .with_protocol(Protocol::HttpBinary)
         .with_endpoint("http://127.0.0.1:9/v1/traces")
         .with_compression(codec)
         .build()
         .is_ok()
 }
 
+/// Marks the child's result, wherever libtest puts it in the output.
+const RESULT: &str = "@@compression-result:";
+
 fn run_child(test: &str, vars: &[(&str, &str)]) -> String {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    for name in VARS {
-        command.env_remove(name);
+    // Only `vars` configure the exporter: no inherited OTLP settings (such as
+    // headers that could carry a content-encoding) and no proxy.
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("OTEL_")
+            || ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"].contains(&upper.as_str())
+        {
+            command.env_remove(name);
+        }
     }
     for (name, value) in vars {
         command.env(name, value);
@@ -80,16 +91,16 @@ fn run_child(test: &str, vars: &[(&str, &str)]) -> String {
 /// startup error.
 fn export_encoding(vars: &[(&str, &str)]) -> Result<String, String> {
     let stdout = run_child("compression_child_exports", vars);
-    let line = |prefix: &str| {
-        stdout
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix))
-            .map(str::to_owned)
-    };
-    match (line("encoding="), line("startup error=")) {
-        (Some(encoding), None) => Ok(encoding),
-        (None, Some(error)) => Err(error),
-        _ => panic!("unexpected child output:\n{stdout}"),
+    let start = stdout.find(RESULT).map(|i| i + RESULT.len());
+    let result = start
+        .and_then(|start| Some(&stdout[start..start + stdout[start..].find("@@")?]))
+        .unwrap_or_else(|| panic!("no result in child output:\n{stdout}"));
+    if let Some(encoding) = result.strip_prefix("encoding=") {
+        Ok(encoding.to_owned())
+    } else if let Some(error) = result.strip_prefix("startup error=") {
+        Err(error.to_owned())
+    } else {
+        panic!("unexpected child result: {result}")
     }
 }
 
@@ -136,7 +147,18 @@ fn none_unset_or_empty_export_uncompressed() {
 /// Accepts one OTLP request on `listener` and returns its
 /// `content-encoding` header (`none` when absent).
 fn receive_one(listener: &TcpListener) -> String {
-    let (stream, _) = listener.accept().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("no OTLP export arrived: {e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -185,7 +207,7 @@ fn compression_child_exports() {
         Ok(pipeline) => pipeline,
         Err(error) => {
             let error: OtelError = error;
-            println!("startup error={error}");
+            println!("{RESULT}startup error={error}@@");
             return;
         }
     };
@@ -195,6 +217,6 @@ fn compression_child_exports() {
         tracing::info_span!("compression-probe").in_scope(|| {});
     });
     pipeline.force_flush().unwrap();
-    println!("encoding={}", sink.join().unwrap());
+    println!("{RESULT}encoding={}@@", sink.join().unwrap());
     pipeline.shutdown(Duration::from_secs(1)).unwrap();
 }

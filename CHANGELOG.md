@@ -24,8 +24,9 @@ under the [stability policy](docs/release.md#stability-policy).
   error that names the variable, when the exporter's codec is not compiled in,
   as `docs/configuration.md` documents; another unsupported value fails
   startup too, without being echoed. Previously the exporter skipped such a
-  value without a visible warning and exported uncompressed. Alloy's own
-  features never compile a codec in; an application that enables
+  value without a visible warning, falling back to the general variable when
+  the skipped value was the traces one and otherwise to uncompressed export.
+  Alloy's own features never compile a codec in; an application that enables
   `opentelemetry-otlp`'s `gzip-http` or `zstd-http` feature keeps compressed
   exports as before. `none` and unset or empty variables are still accepted,
   and the traces variable still takes precedence over the general one. This
@@ -34,17 +35,18 @@ under the [stability policy](docs/release.md#stability-policy).
   that start Alloy's OTLP pipeline when the deciding variable (the traces
   variable if it is set and non-empty, otherwise the general one) requests a
   codec that is not compiled in, or holds any other value, including one that
-  is not valid UTF-8. Previously the exporter skipped such a value: it fell
-  back to the general variable when the skipped value was the traces one, and
-  otherwise exported uncompressed. Where nothing was compressed before,
-  unsetting the variable for the service or setting
-  `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none` (which also overrides a general
-  variable shared with other processes) keeps the current behavior. A build
-  with a codec compiled in that paired a rejected traces value with a working
-  general one (for example traces `zstd` or an unknown value with general
-  `gzip` in a `gzip-http` build) exported with the general codec; clearing the
-  traces variable keeps that, while setting it to `none` switches those
-  exports to uncompressed. To compress, enable the codec feature (#361).
+  is not valid UTF-8. To adapt:
+  - `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none` selects uncompressed export
+    whatever the general variable says, which keeps the behavior of
+    deployments that exported uncompressed before.
+  - Unsetting the traces variable defers to the general one. That keeps the
+    behavior of a build with a codec compiled in that paired a rejected traces
+    value with a working general one: for example traces `zstd`, or an
+    unknown value, with general `gzip` in a `gzip-http` build exported gzip.
+    If the general value is rejected too, startup still fails.
+  - Unsetting the general variable, when the traces variable is unset or
+    empty, selects uncompressed export.
+  - To compress, enable the codec feature (#361).
 
 ## [1.0.0] - 2026-12-04
 

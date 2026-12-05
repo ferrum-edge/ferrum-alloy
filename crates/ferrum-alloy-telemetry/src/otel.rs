@@ -425,10 +425,19 @@ impl RequestedCompression {
             .build()
             .map(drop)
             .map_err(|_| {
+                // The deciding variable is the general one only when the
+                // traces one is unset or empty, so unsetting it means
+                // uncompressed export; unsetting the traces one exposes
+                // the general one instead.
+                let remedy = if self.variable == COMPRESSION_ENV_VARS[0] {
+                    "set it to `none` to export uncompressed (unsetting it defers to \
+                     OTEL_EXPORTER_OTLP_COMPRESSION)"
+                } else {
+                    "unset it or set it to `none` to export uncompressed"
+                };
                 format!(
                     "{}={}: the OTLP exporter in this build has no {} codec (Alloy does not \
-                     enable opentelemetry-otlp's `{}-http` feature); unset the variable or set \
-                     it to `none` to export uncompressed",
+                     enable opentelemetry-otlp's `{}-http` feature); {remedy}",
                     self.variable, self.name, self.name, self.name,
                 )
             })
