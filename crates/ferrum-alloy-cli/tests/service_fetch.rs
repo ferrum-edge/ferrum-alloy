@@ -347,3 +347,119 @@ fn a_trickling_service_body_cannot_extend_the_whole_operation_deadline() {
     assert!(!error.contains(&proof.url), "{error}");
     assert_private(&output);
 }
+
+/// A fetched report that `diagnose --input` can save at exactly the byte
+/// limit can also be saved by `diagnose --url`, even when the credential
+/// occurs in the fetched note, where redacting it lengthens that note.
+#[test]
+fn a_report_saved_at_the_limit_from_a_file_also_saves_when_fetched() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    const CREDENTIAL: &str = "fetched";
+    let dir = tempfile::tempdir().unwrap();
+    // A live_export report padded with `full` 2,000-byte notes and one of
+    // `rest` bytes; compact JSON is used near the limit.
+    let body = |full: usize, rest: usize| {
+        let mut value: serde_json::Value = serde_json::from_str(&report()).unwrap();
+        value["collection"]["method"] = "live_export".into();
+        let mut notes = vec![serde_json::Value::from("x".repeat(2_000)); full];
+        notes.push("y".repeat(rest).into());
+        value["collection"]["notes"] = notes.into();
+        serde_json::to_string(&value).unwrap()
+    };
+    let save_from_file = |body: &str| {
+        let input = dir.path().join("input.json");
+        let saved = dir.path().join("from-file.json");
+        let _ = std::fs::remove_file(&saved);
+        std::fs::write(&input, body).unwrap();
+        let output = bin()
+            .env(TOKEN_ENV, CREDENTIAL)
+            .arg("diagnose")
+            .arg("--input")
+            .arg(&input)
+            .arg("--write-report")
+            .arg(&saved)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        std::fs::metadata(&saved).unwrap().len() as usize
+    };
+    // Measure, then fill the remaining room exactly.
+    let (full, rest) = (2_085, 0);
+    let room = LIMIT - save_from_file(&body(full, rest));
+    let (full, rest) = (full + room / 2_003, room % 2_003);
+    assert!(rest < 2_048, "{room}");
+    let body = body(full, rest);
+    assert_eq!(save_from_file(&body), LIMIT);
+
+    let (url, server) = serve(body);
+    let saved = dir.path().join("fetched.json");
+    let output = bin()
+        .env(TOKEN_ENV, CREDENTIAL)
+        .args(["diagnose", "--url", &url, "--request-id", "req-1"])
+        .arg("--write-report")
+        .arg(&saved)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = std::fs::read(&saved).unwrap();
+    assert!(written.len() <= LIMIT, "{}", written.len());
+    assert!(!String::from_utf8_lossy(&written).contains(CREDENTIAL));
+    // The saved copy rereads, and gets the offline note when it does.
+    let reread = bin()
+        .env_remove(TOKEN_ENV)
+        .arg("diagnose")
+        .arg("--input")
+        .arg(&saved)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(reread.status.success(), "{reread:?}");
+}
+
+/// Only the note this run's fetch appended can be left out of a saved
+/// copy: a fetched note already in a saved report survives a resave.
+#[test]
+fn resaving_a_fetched_report_keeps_its_fetched_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&report()).unwrap();
+    value["collection"]["method"] = "live_export".into();
+    let (url, server) = serve(value.to_string());
+    let first = dir.path().join("first.json");
+    let output = bin()
+        .args(["diagnose", "--url", &url, "--request-id", "req-1"])
+        .arg("--write-report")
+        .arg(&first)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    // Resave with a credential that occurs in the fetched note.
+    let second = dir.path().join("second.json");
+    let output = bin()
+        .env(TOKEN_ENV, "fetched")
+        .arg("diagnose")
+        .arg("--input")
+        .arg(&first)
+        .arg("--write-report")
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&second).unwrap()).unwrap();
+    assert_eq!(
+        saved["collection"]["notes"],
+        serde_json::json!([
+            "[REDACTED] from the service; the live-export claim was not verified",
+            "read from an offline file; the live-export claim was not verified",
+        ])
+    );
+}
