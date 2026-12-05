@@ -52,9 +52,13 @@ fn environment_endpoint_errors_never_disclose_the_endpoint() {
 
     for (endpoints, expected_message) in cases {
         let mut command = Command::new(std::env::current_exe().unwrap());
+        // The compression variables are checked before the endpoint, so
+        // clear them too.
         command
             .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
-            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT");
+            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .env_remove("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION")
+            .env_remove("OTEL_EXPORTER_OTLP_COMPRESSION");
         for (name, endpoint) in &endpoints {
             command.env(name, endpoint);
         }

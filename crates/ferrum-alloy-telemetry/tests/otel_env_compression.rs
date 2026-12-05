@@ -130,6 +130,12 @@ fn an_unknown_value_fails_startup_without_echoing_it() {
         "{error}"
     );
     assert!(!error.contains("brotli"), "{error}");
+    // A rejected traces value decides even when the general one is usable.
+    let error = export_encoding(&[(VARS[0], "brotli"), (VARS[1], "none")]).unwrap_err();
+    assert!(
+        error.contains("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION has an unsupported value"),
+        "{error}"
+    );
 }
 
 #[test]
