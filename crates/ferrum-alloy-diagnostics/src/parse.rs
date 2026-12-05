@@ -195,14 +195,15 @@ impl Issue {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ParsedReport {
-    /// The report, with provenance downgraded for offline reading. Its
+    /// The report, with provenance downgraded: a reader cannot
+    /// authenticate it, whether it was read from a file or fetched. Its
     /// `findings` are always empty: supplied findings are discarded, and
     /// findings come only from running [`analyze`](crate::rules::analyze) on
     /// the observations.
     pub report: DiagnosticReport,
     /// Non-fatal problems: unknown names, newer minor version, downgraded trust.
     pub warnings: Vec<Issue>,
-    /// The verification state the file claimed before downgrading.
+    /// The verification state the input report claimed before downgrading.
     pub claimed_verification: Verification,
 }
 
@@ -228,8 +229,8 @@ pub fn parse_offline(input: &[u8], limits: &Limits) -> Result<ParsedReport, Repo
 /// The bytes are checked and downgraded exactly as [`parse_offline`] does:
 /// a reader cannot authenticate the service that produced them. Only the
 /// provenance wording differs. A `live_export` report gets a note saying it
-/// was fetched from the service and that the claim is not authenticated,
-/// instead of the note for a report read from a file.
+/// was fetched from the service, instead of the note for a report read
+/// from a file, and the verification warning says the input was fetched.
 pub fn parse_fetched(input: &[u8], limits: &Limits) -> Result<ParsedReport, ReportError> {
     parse_untrusted(input, limits, Source::LiveFetch)
 }
@@ -246,7 +247,7 @@ impl Source {
     fn unauthenticated(self) -> &'static str {
         match self {
             Self::OfflineFile => "offline input cannot be authenticated",
-            Self::LiveFetch => "a fetched report cannot be authenticated",
+            Self::LiveFetch => "fetched input cannot be authenticated",
         }
     }
 
@@ -255,9 +256,10 @@ impl Source {
             Self::OfflineFile => {
                 "read from an offline file; the live-export claim was not verified"
             }
-            Self::LiveFetch => {
-                "fetched live from the service; the service's live-export claim is not authenticated"
-            }
+            // No longer than the offline note: `diagnose --url
+            // --write-report` checks the saved report against the same
+            // byte limit that `parse_offline` applies when rereading it.
+            Self::LiveFetch => "fetched from the service; the live-export claim was not verified",
         }
     }
 }
@@ -812,7 +814,19 @@ fn validate(report: &DiagnosticReport, limits: &Limits, warnings: &mut Vec<Issue
 mod tests {
     use serde_json::{Map, Value, json};
 
-    use super::{POINTER_SEGMENTS_VISITED, ReportError, Segment, check_string_lengths, pointer};
+    use super::{
+        POINTER_SEGMENTS_VISITED, ReportError, Segment, Source, check_string_lengths, pointer,
+    };
+
+    #[test]
+    fn fetched_wording_is_no_longer_than_the_offline_wording() {
+        // A fetched report saved with `--write-report` is rechecked with
+        // `parse_offline` against the same byte limit, after the offline
+        // note was replaced by the fetched one.
+        let (offline, fetched) = (Source::OfflineFile, Source::LiveFetch);
+        assert!(fetched.live_export_note().len() <= offline.live_export_note().len());
+        assert!(fetched.unauthenticated().len() <= offline.unauthenticated().len());
+    }
 
     #[test]
     fn the_length_walk_only_keeps_a_stack_of_borrowed_segments() {

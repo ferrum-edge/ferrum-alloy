@@ -253,8 +253,7 @@ fn verified_rejection_report(with_service_span: bool) -> DiagnosticReport {
 }
 
 const OFFLINE_NOTE: &str = "read from an offline file; the live-export claim was not verified";
-const FETCHED_NOTE: &str =
-    "fetched live from the service; the service's live-export claim is not authenticated";
+const FETCHED_NOTE: &str = "fetched from the service; the live-export claim was not verified";
 
 #[test]
 fn live_export_provenance_note_names_where_the_report_came_from() {
@@ -293,9 +292,10 @@ fn live_export_provenance_note_names_where_the_report_came_from() {
         offline.warnings
     );
     assert!(
-        fetched.warnings.iter().any(|w| w
-            .message
-            .contains("a fetched report cannot be authenticated")),
+        fetched
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("fetched input cannot be authenticated")),
         "{:?}",
         fetched.warnings
     );

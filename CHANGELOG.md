@@ -25,8 +25,8 @@ under the [stability policy](docs/release.md#stability-policy).
 
 - `ferrum-alloy diagnose --url` no longer labels the live report it just
   fetched as "read from an offline file". The report is still treated as
-  unverified; its collection note now reads "fetched live from the service;
-  the service's live-export claim is not authenticated". A saved report read
+  unverified; its collection note now reads "fetched from the service; the
+  live-export claim was not verified". A saved report read
   with `--input` keeps the offline-file note (#363).
 
 ## [1.0.0] - 2026-12-04

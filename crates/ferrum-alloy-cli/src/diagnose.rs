@@ -4,7 +4,7 @@
 //! access is `--url` (a service report) and `--edge-admin-url` (one G01
 //! record). Reports are always read untrusted: a file with `parse_offline`,
 //! a `--url` response with `parse_fetched`, which differ only in the
-//! provenance note. Only an admin
+//! provenance note and the verification warning. Only an admin
 //! record bound to a separate explicit client observation can authenticate
 //! a gateway record finding (ADR 0009).
 //!
