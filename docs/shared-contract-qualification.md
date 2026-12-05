@@ -32,26 +32,29 @@ new pin. No producer wire fields, bounds, enums, reader rules or fixture
 payloads change. The only generated snapshot changes are the known Edge
 release/source headers.
 
-The Edge v0.9.21 bump ([#334](https://github.com/ferrum-edge/ferrum-alloy/pull/334))
-adopts
+The historical Edge v0.9.21 bump ([#334](https://github.com/ferrum-edge/ferrum-alloy/pull/334))
+adopted
 [`contracts-edge-0.9.21`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-0.9.21)
 at `92d8da5be93ea1ece9f47729b1f7aa10ae8a7c3f` (SSH-signed tag object
-`3e7e10ef6d4aefa9874319326943ec2186b29981`, verified against the tag's
-`docs/allowed_signers`) with Edge v0.9.21 (baseline) and v0.9.20 (previous),
-as recorded in [compatibility.json](compatibility.json) and
-`contracts/ferrum-contracts/PIN`, for the same 28 files. The two gateway vocabularies change their
-`edge_release` and Edge provenance, header `availability` values move to the
-first published release that has the header, and `circuit_breaker_open` drops
-the removed `circuit_breaker` rejection-phase alias (Edge #7158). No
-`X-Gateway-Error` token, token meaning, `ErrorClass` value or header name,
-role or direction changes. The canonical `valid/orders-api.json` and
-`invalid/client-cert-without-key.json` service-manifest fixtures move to an
-`https://` OTLP endpoint (ferrum-contracts#82), so Alloy now accepts every
-pinned valid fixture without an exception. The report and diagnostic-ref
-schemas and all 12 diagnostic fixtures are byte-identical to
-`contracts-edge-0.9.20`, and the local report `x-contract`
-`contracts_tag`/`contracts_commit` name the new pin. The tag's new
-service-manifest and diagnostic-ref fixtures are not in the PIN selection.
+`3e7e10ef6d4aefa9874319326943ec2186b29981`) with Edge v0.9.21 (baseline) and
+v0.9.20 (previous), passing on `main` at `d54999f` via
+[push CI 45810462627](https://github.com/ferrum-edge/ferrum-alloy/actions/runs/45810462627).
+That pre-1.0 window is now historical.
+
+For Alloy `v1.0.0`, the repository adopts signed
+[`contracts-edge-1.0.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.0.1)
+at `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` (SSH-signed tag object
+`a834ad82cc4c5e987eba122f542e9d3aee90d1b8`) paired with Ferrum Edge `v1.0.1`
+(`a2974b9f1594de32fec3722612f899946486a8ab`), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(35 pinned files). Relative to `contracts-edge-0.9.21`, no `X-Gateway-Error`
+token, token meaning, `ErrorClass` value, or gateway header name, role, or
+direction changed; `diagnostic-report` and `service-manifest` v1 updated owner
+provenance to released Alloy `v0.1.0` (`c949978d7e90be33bac6a16e23744bcdd4ee3924`)
+while retaining the original qualified owner commit in `coordinated_release`;
+and `vocabularies/mcp-openapi-bridge.json`, its v1 schema, and its four
+fixtures were added to `PIN` and verified against `crates/ferrum-alloy-edge/src/agents.rs`
+by `crates/ferrum-alloy-edge/tests/pairing.rs`.
 
 ## v0.9.12 adoption (2026-10-05, historical)
 

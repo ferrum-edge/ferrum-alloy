@@ -67,11 +67,13 @@ From `1.0.0` onward:
   example `https://otel.example.com/?contact=ops@example.com`).
 - **OpenAPI 3.2 Path Item rejection in `ferrum-alloy openapi export`:**
   `openapi export` now refuses any OpenAPI document (with or without
-  `x-ferrum-mcp`) whose Path Item declares the OpenAPI 3.2 `query` or
-  `additionalOperations` fields, matching Ferrum Edge's whole-document
-  rejection (`422 UnsupportedOperationField`). *Migration:* rewrite affected
-  operations using supported OpenAPI Path Item methods (`get`, `put`, `post`,
-  `delete`, `options`, `head`, `patch`, or `trace`).
+  `x-ferrum-mcp`) whose Path Items declared directly under `paths` or
+  `components.pathItems` include the OpenAPI 3.2 `query` or
+  `additionalOperations` fields (Ferrum Edge also checks resolved `$ref`
+  targets and rejects the whole document with `422 UnsupportedOperationField`).
+  *Migration:* rewrite affected operations using supported OpenAPI Path Item
+  methods (`get`, `put`, `post`, `delete`, `options`, `head`, `patch`, or
+  `trace`).
 - **Ferrum Edge 1.0+ support floor:** Ferrum Edge `0.x` releases are removed
   from `docs/compatibility.json` and pre-1.0 Edge `0.9` parity branches are
   retired. *Migration:* upgrade Ferrum Edge to `v1.0.1` or newer when

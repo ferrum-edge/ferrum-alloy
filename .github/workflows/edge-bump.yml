@@ -269,6 +269,8 @@ jobs:
         env:
           TAG: ${{ steps.find.outputs.tag }}
           PREVIOUS: ${{ steps.find.outputs.previous }}
+          PREV_COMMIT: ${{ steps.find.outputs.previous_commit }}
+          PREV_IMAGE: ${{ steps.find.outputs.previous_image }}
           COMMIT: ${{ steps.find.outputs.commit }}
           IMAGE: ${{ steps.find.outputs.image }}
           BRANCH: ${{ steps.find.outputs.branch }}
@@ -283,11 +285,21 @@ jobs:
             git push origin "HEAD:refs/heads/$BRANCH"
           else
             # An earlier run pushed this branch; open its pull request only if
-            # it pins the image this run just verified.
+            # its full edge_support.tested matrix and baseline match the
+            # releases this run just verified.
             git fetch --no-tags --depth 1 origin "refs/heads/$BRANCH"
-            pinned=$(git show FETCH_HEAD:docs/compatibility.json | jq -er .edge.image)
-            if [ "$pinned" != "$IMAGE" ]; then
-              echo "::error::$BRANCH pins $pinned, not the verified $IMAGE"
+            expected_tested=$(jq -cn \
+              --arg tag "$TAG" --arg commit "$COMMIT" --arg image "$IMAGE" \
+              --arg prev "$PREVIOUS" --arg pcommit "$PREV_COMMIT" --arg pimage "$PREV_IMAGE" \
+              '[{release: $tag, source_commit: $commit, image: $image}]
+               + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end)')
+            pushed_edge=$(git show FETCH_HEAD:docs/compatibility.json \
+              | jq -ce '{release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}')
+            expected_edge=$(jq -cn --arg tag "$TAG" --arg commit "$COMMIT" --arg image "$IMAGE" \
+              '{release: $tag, source_commit: $commit, image: $image}')
+            pushed_tested=$(git show FETCH_HEAD:docs/compatibility.json | jq -ce '.edge_support.tested')
+            if [ "$pushed_edge" != "$expected_edge" ] || [ "$pushed_tested" != "$expected_tested" ]; then
+              echo "::error::$BRANCH pins edge=$pushed_edge tested=$pushed_tested, not verified edge=$expected_edge tested=$expected_tested"
               exit 1
             fi
           fi
@@ -296,20 +308,27 @@ jobs:
           {
             echo "## Summary"
             echo
-            echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, keeps $PREVIOUS as the second supported release, and drops the oldest."
+            if [ -n "$PREVIOUS" ]; then
+              echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, sets $PREVIOUS as the second supported 1.x release, and drops any older entry."
+            else
+              echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline."
+            fi
             echo
             echo "- Source commit: $COMMIT"
             echo "- Image (multi-arch index): $IMAGE"
             echo "- Signature: verified with Cosign against Edge's release workflow for $TAG at $COMMIT"
+            if [ -n "$PREVIOUS" ]; then
+              echo "- Previous supported 1.x release: $PREVIOUS ($PREV_COMMIT, $PREV_IMAGE)"
+            fi
             echo
             echo "## Before this merges"
             echo
-            echo "- [ ] The image digest was verified with Cosign (see the Edge release bump run log)."
+            echo "- [ ] The image digest(s) were verified with Cosign (see the Edge release bump run log)."
             echo "- [ ] Work through the re-audit checklist in docs/compatibility.md and record the result in the revision table of docs/edge-contract-inventory.md."
             echo "- [ ] Mirror any new X-Gateway-Error token in contract::GATEWAY_ERROR_TOKENS, catalog::EDGE_GATEWAY_ERROR_TOKENS, and rule alloy.r007."
             echo "- [ ] Bump PIN and re-verify vocabularies: move contracts/ferrum-contracts/PIN to the matching contracts-edge-* tag and re-verify the vendored vocabularies (see contracts/README.md)."
             echo "- [ ] Update the prose in docs/compatibility.md and the docs that name Edge releases."
-            echo "- [ ] The Ferrum Edge end-to-end and Generated Edge configuration validates jobs pass for both releases."
+            echo "- [ ] The Ferrum Edge end-to-end and Generated Edge configuration validates jobs pass for every supported release."
             echo
             echo "## Test plan"
             echo
