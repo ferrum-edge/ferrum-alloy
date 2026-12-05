@@ -8,7 +8,12 @@ Ferrum Alloy is not published to crates.io. Depend on it by release tag or git r
 ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
 # ... or a commit.
 # ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", rev = "<commit>" }
+# Alloy does not re-export Axum or Tokio. Handlers and `main` use them directly.
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
+
+Alloy 1.x is built on Axum 0.8, so keep `axum` on the `0.8` line. Cargo resolves `axum = "0.8"` and Alloy's own Axum dependency to the same 0.8 release; another 0.x minor line, such as 0.7, is a separate crate whose `Router` `AlloyApp::router` does not accept. The `ferrum-alloy new` starter and `examples/minimal` declare the same three dependencies.
 
 ## Path 1: a new service
 
