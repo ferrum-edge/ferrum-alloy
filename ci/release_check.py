@@ -218,7 +218,7 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         raise ReleaseError("Cargo.toml: [workspace].members must be a list of strings")
 
     root_resolved = root.resolve()
-    excluded_dirs: list[Path] = []
+    excluded_prefixes: list[Path] = []
     raw_exclude = workspace.get("exclude")
     if raw_exclude is not None:
         if not isinstance(raw_exclude, list) or not all(isinstance(e, str) for e in raw_exclude):
@@ -226,8 +226,8 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         for raw in raw_exclude:
             if not raw.strip() or Path(raw).is_absolute():
                 raise ReleaseError(f"Cargo.toml: invalid [workspace].exclude entry {raw!r}")
-            # Cargo treats exclude entries as literal path prefixes, not globs.
-            excluded_dirs.append((root_resolved / os.path.normpath(raw)).resolve())
+            # Cargo compares normalized manifest paths against un-normalized configured prefixes.
+            excluded_prefixes.append(root_resolved / Path(raw))
 
     literal_member_dirs: list[Path] = []
     glob_patterns: list[str] = []
@@ -238,24 +238,26 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         if Path(raw).is_absolute():
             raise ReleaseError(f"Cargo.toml: [workspace].members entry {raw!r} must be relative")
         norm = os.path.normpath(raw)
-        raw_prefix = (root_resolved / norm).resolve()
-        if not raw_prefix.is_relative_to(root_resolved):
+        resolved_candidate = (root_resolved / norm).resolve()
+        if not resolved_candidate.is_relative_to(root_resolved):
             raise ReleaseError(f"Cargo.toml: workspace member {raw!r} escapes workspace root")
-        # Cargo checks exclusion precedence against every raw `members` entry prefix.
-        raw_member_prefixes.append(raw_prefix)
+        # Keep the raw configured prefix (without collapsing `..`) matching Cargo's
+        # `Workspace::is_excluded` check against normalized manifest paths.
+        raw_member_prefixes.append(root_resolved / Path(raw))
         if _has_glob_magic(norm):
             glob_patterns.append(norm)
         else:
-            if not raw_prefix.is_dir():
+            if not resolved_candidate.is_dir():
                 raise ReleaseError(f"Cargo.toml: [workspace].members path {raw!r} does not exist")
-            literal_member_dirs.append(raw_prefix)
+            literal_member_dirs.append(resolved_candidate)
 
     def _is_effectively_excluded(path: Path) -> bool:
-        resolved = path.resolve()
-        # Raw member prefixes take precedence over exclude in Cargo, independent of order.
-        if any(resolved.is_relative_to(pref) for pref in raw_member_prefixes):
+        manifest_path = path.resolve() / "Cargo.toml"
+        # Cargo tests whether the normalized manifest path starts with any raw
+        # `members` prefix (precedence) before checking raw `exclude` prefixes.
+        if any(manifest_path.is_relative_to(pref) for pref in raw_member_prefixes):
             return False
-        return any(resolved.is_relative_to(excl) for excl in excluded_dirs)
+        return any(manifest_path.is_relative_to(excl) for excl in excluded_prefixes)
 
     glob_candidates: list[Path] = []
     for norm in glob_patterns:
@@ -322,8 +324,10 @@ def resolve_workspace_members(root: Path, manifest: dict[str, Any]) -> list[tupl
         if isinstance(dep_manifest.get("package"), dict):
             _add_member(dep_dir)
 
-    # If the root Cargo.toml is itself a package (non-virtual workspace), follow its deps too.
+    # If the root Cargo.toml is itself a package (non-virtual workspace), it is
+    # implicitly a workspace member (rel ".") and its path deps are discovered.
     if isinstance(manifest.get("package"), dict):
+        discovered[root_resolved] = "."
         for dep_dir in _iter_package_path_deps(manifest, root_resolved, ws_deps_dict, root_resolved):
             _maybe_add_implicit(dep_dir)
 
@@ -436,9 +440,12 @@ def validate_tag(tag: str, root: Path = ROOT) -> str:
 
     for name in sorted(local_versions):
         versions = local_versions[name]
-        if versions != [version]:
+        # Require the workspace crate's exact version to appear once as a local
+        # package in Cargo.lock (while tolerating an excluded same-name path dep
+        # at a different version).
+        if versions.count(version) != 1:
             raise ReleaseError(
-                f"Cargo.lock: local package {name!r} has version(s) {versions!r}, expected [{version!r}]"
+                f"Cargo.lock: local package {name!r} has version(s) {versions!r}, expected {version!r}"
             )
 
     return version
@@ -647,11 +654,13 @@ def normalize_sbom(
     for key, value in metadata.items():
         if key == "component":
             continue
+        if key in nested_forbidden:
+            raise ReleaseError(f"SBOM metadata must not contain {key!r}")
         if key == "tools" and isinstance(value, dict) and set(value.keys()) <= {"components"}:
             # Allow CycloneDX 1.5+ metadata.tools.components list of flat tool objects,
-            # while recursively forbidding bom-ref/components/pedigree/services inside each tool.
-            tool_comps = value.get("components")
-            if tool_comps is not None:
+            # while forbidding null/non-list components and nested forbidden keys.
+            if "components" in value:
+                tool_comps = value["components"]
                 if not isinstance(tool_comps, list) or not all(isinstance(t, dict) for t in tool_comps):
                     raise ReleaseError("SBOM metadata.tools.components must be a list of objects")
                 for tidx, tool_comp in enumerate(tool_comps):
@@ -783,7 +792,10 @@ def normalize_sbom(
         if source is None:
             # Unpublished local workspace / path crate.
             member_rel = member_paths.get(key)
-            if member_rel is not None:
+            if member_rel == ".":
+                new_purl = f"pkg:github/{repo_purl}@{tag}"
+                vcs_url = f"https://github.com/{repo}/tree/{commit}"
+            elif member_rel is not None:
                 encoded_subpath = _encode_path_segments(member_rel)
                 new_purl = f"pkg:github/{repo_purl}@{tag}#{encoded_subpath}"
                 vcs_url = f"https://github.com/{repo}/tree/{commit}/{encoded_subpath}"
@@ -899,9 +911,11 @@ def normalize_sbom(
                 mapped_edges.append(ref_map[item])
             entry[edge_field] = sorted(set(mapped_edges))
         normalized_deps.append(entry)
-    if new_root_ref not in seen_dep_refs or lockfile_app_ref not in seen_dep_refs:
+    if seen_dep_refs != assigned_refs:
+        missing_rows = sorted(assigned_refs - seen_dep_refs)
         raise ReleaseError(
-            "SBOM dependencies graph must include entries for both metadata.component and Cargo.lock"
+            f"SBOM dependencies graph is missing explicit row(s) for {len(missing_rows)} component(s) "
+            f"(e.g. {missing_rows[0]!r})"
         )
     deps_by_ref = {entry["ref"]: set(entry.get("dependsOn") or []) for entry in normalized_deps}
     if deps_by_ref.get(new_root_ref, set()) != {lockfile_app_ref}:
@@ -1339,7 +1353,14 @@ def _finalize_workflow_draft(
     sbom_path: Path,
     sums_path: Path,
 ) -> None:
-    """Reconcile assets, refresh `make_latest`, verify tag + draft + assets before PATCH."""
+    """Reconcile assets, refresh `make_latest`, verify tag + draft + assets before PATCH.
+
+    GitHub's Releases REST API does not support compare-and-swap preconditions
+    on asset DELETE or release PATCH, so concurrent external edits between the
+    final GET and PATCH cannot be made atomic; this narrows the window to a
+    single request and verifies the published tag, prerelease flag, and assets
+    immediately afterward.
+    """
     artifacts = [sbom_path, sums_path]
     _reconcile_draft_assets(client, repo, draft_id, tag, expected_sha, artifacts)
     # Re-fetch published releases right before finalizing so `make_latest`
