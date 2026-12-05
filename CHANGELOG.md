@@ -44,6 +44,9 @@ From `1.0.0` onward:
     `AlloyClient::request` / `AlloyClient::execute`, or build a separate
     `reqwest::Client` when Alloy instrumentation and propagation are not
     wanted.
+  - Made `config::read_file` and `config::env_table` crate-private.
+    *Migration:* use `config::load_from` to load typed configuration from a
+    TOML file and environment variables.
   - Replaced `impl<E: std::error::Error> From<E> for CheckError` with
     `CheckError::from_error` and implemented `std::error::Error` for
     `CheckError`. *Migration:* replace `.map_err(CheckError::from)` or `?`
@@ -55,10 +58,13 @@ From `1.0.0` onward:
   string `sub` claims (or omit `sub`) and use RSA keys of at least 1,024 bits.
 - **Service manifest `gateway.otel_endpoint` validation (#345):**
   `ServiceManifest::validate` now refuses uppercase `http://`/`https://`
-  schemes and `@` before the first `/` in `gateway.otel_endpoint`, matching
+  schemes and any `@` before the first `/` in `gateway.otel_endpoint` (even in
+  a query or fragment when no `/` follows the authority, such as
+  `https://otel.example.com?contact=ops@example.com`), matching
   `ferrum.service_manifest` v1. *Migration:* use lowercase `http://` or
-  `https://` schemes and remove any `@`/userinfo from the authority in
-  `ferrum-service.toml`.
+  `https://` schemes, remove any userinfo `@` from the authority, and include
+  an explicit `/` path before any query or fragment containing `@` (for
+  example `https://otel.example.com/?contact=ops@example.com`).
 - **Ferrum Edge 1.0+ support floor:** Ferrum Edge `0.x` releases are removed
   from `docs/compatibility.json` and pre-1.0 Edge `0.9` parity branches are
   retired. *Migration:* upgrade Ferrum Edge to `v1.0.1` or newer when
