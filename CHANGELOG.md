@@ -27,9 +27,11 @@ under the [stability policy](docs/release.md#stability-policy).
   the server's certificate are never printed. A private root that the server
   sends is reported on macOS as `NotTrusted`, and Windows chain trust
   failures (`CERT_E_CHAINING`, for a private CA's leaf sent without its
-  issuer) as `NotTrusted` with the status name. Other platform verifier
-  rejections show only a numeric status when the verifier gives one, because
-  their messages can quote the certificate. Control characters in a cause
+  issuer) as `NotTrusted` with the status name. `UnknownIssuer` names both
+  of its causes: an untrusted issuer, or an intermediate the server did not
+  send. Platform verifier rejections that are not mapped to a named error
+  show only a numeric status when the verifier gives one, because their
+  messages can quote the certificate. Control characters in a cause
   are escaped.
   The getting-started guide now says, next to the `https` example, that the
   command trusts only the platform trust store and how to trust a private

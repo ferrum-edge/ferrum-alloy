@@ -318,9 +318,7 @@ fn describe_tls(error: &rustls::Error) -> String {
 fn certificate_reason(error: &rustls::CertificateError) -> String {
     use rustls::CertificateError as C;
     let reason = match error {
-        C::UnknownIssuer => {
-            "UnknownIssuer (its issuer is not trusted by this machine's trust store)"
-        }
+        C::UnknownIssuer => return format!("UnknownIssuer ({NO_CHAIN})"),
         C::NotValidForName | C::NotValidForNameContext { .. } => {
             "NotValidForName (it does not cover the host in the URL)"
         }
@@ -347,6 +345,13 @@ fn certificate_reason(error: &rustls::CertificateError) -> String {
     };
     reason.into()
 }
+
+/// Why a chain could not be built. Both causes give the same error: an
+/// issuer this machine does not trust, or a trusted root that the leaf
+/// reaches only through an intermediate the server did not send.
+const NO_CHAIN: &str = "no chain to a root this machine trusts could be built: its issuer is \
+                        not trusted here, or the server did not send a needed intermediate \
+                        certificate";
 
 const WITHHELD: &str =
     "rejected by the platform verifier (its message is withheld: it can quote the certificate)";
@@ -401,12 +406,12 @@ fn platform_status(message: &str) -> Option<PlatformStatus> {
 fn platform_reason(message: &str) -> String {
     const NOT_TRUSTED: &str =
         "NotTrusted (it or its issuer is not trusted by this machine's trust settings)";
-    const NO_CHAIN: &str = "NotTrusted (no chain to a root this machine trusts could be built: \
-                            its issuer is not trusted, or the server did not send it)";
     const NUMBERED: &str = "(its message is withheld: it can quote the certificate)";
     match platform_status(message) {
         Some(PlatformStatus::Apple(ERR_SEC_NOT_TRUSTED)) => NOT_TRUSTED.into(),
-        Some(PlatformStatus::Windows(CERT_E_CHAINING)) => format!("{NO_CHAIN} [CERT_E_CHAINING]"),
+        Some(PlatformStatus::Windows(CERT_E_CHAINING)) => {
+            format!("NotTrusted ({NO_CHAIN}) [CERT_E_CHAINING]")
+        }
         Some(PlatformStatus::Windows(CERT_E_UNTRUSTEDROOT)) => {
             format!("{NOT_TRUSTED} [CERT_E_UNTRUSTEDROOT]")
         }
@@ -599,10 +604,16 @@ mod tests {
         );
 
         let unknown = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
-        assert!(with_causes(&tls_failure(unknown)).ends_with(
-            "invalid peer certificate: UnknownIssuer \
-             (its issuer is not trusted by this machine's trust store)"
-        ));
+        assert!(
+            with_causes(&tls_failure(unknown)).ends_with(&format!(
+                "invalid peer certificate: UnknownIssuer ({NO_CHAIN})"
+            )),
+            "UnknownIssuer names both causes"
+        );
+        assert!(
+            NO_CHAIN.contains("not trusted") && NO_CHAIN.contains("intermediate"),
+            "the chain text names both causes"
+        );
 
         for withheld in [
             rustls::Error::General(peer.into()),
@@ -654,11 +665,9 @@ mod tests {
         };
         let text = windows(0x800B_010A);
         assert!(
-            text.ends_with(
-                "invalid peer certificate: NotTrusted (no chain to a root this machine trusts \
-                 could be built: its issuer is not trusted, or the server did not send it) \
-                 [CERT_E_CHAINING]"
-            ),
+            text.ends_with(&format!(
+                "invalid peer certificate: NotTrusted ({NO_CHAIN}) [CERT_E_CHAINING]"
+            )),
             "CERT_E_CHAINING"
         );
         assert!(

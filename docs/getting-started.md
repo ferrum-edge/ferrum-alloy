@@ -285,11 +285,11 @@ Over `https`, the command trusts only the platform trust store, and it has no op
 
 When the certificate is not accepted, the error names the cause after the URL, as it does for a refused connection or a timeout. Certificate errors use fixed descriptions, for example:
 
-- `invalid peer certificate: UnknownIssuer (...)` for a private CA that is not trusted;
+- `invalid peer certificate: UnknownIssuer (...)` when no chain to a trusted root can be built: either the issuing CA, such as a private CA, is not trusted on this machine, or the server did not send an intermediate certificate that links its certificate to a trusted root (serve the full chain on the management listener);
 - `NotTrusted (...)` on macOS when the server also sends that CA's root, and on Windows when no chain to a trusted root can be built (`[CERT_E_CHAINING]`, as for a private CA's leaf sent without its issuer);
 - `NotValidForName` for a certificate that does not cover the URL's host.
 
-Names and other text from the server's certificate are never printed. A platform verifier's own message is never printed either, because it can quote the certificate. Any other rejection it reports reads `rejected by the platform verifier`, followed by its numeric status when it gives one: a macOS `OSStatus` code (`with code -67999`) or a Windows `HRESULT` (`with status 0x800B0110`), both documented by their vendors.
+Names and other text from the server's certificate are never printed. A platform verifier's own message is never printed either, because it can quote the certificate. Errors the verifier maps to a named error, such as `Expired` or `InvalidPurpose`, show that name. A rejection it leaves unmapped reads `rejected by the platform verifier`, followed by its numeric status when it gives one: a macOS `OSStatus` code (`with code -67999`) or a Windows `HRESULT` (`with status 0x800B0110`), both documented by their vendors.
 
 Use `RequestContext::diagnostic_id()` or the `alloy.diagnostic_id` server-span field for an independent local lookup. An accepted gateway id remains a convenience alias only while it names one retained local request; reuse makes that alias ambiguous, even for matching remote traces. Separate gateway retries have separate reports linked by their actual trace ids. Reports keep the actual correlation id in `subject.request_id` and the local lookup id in collection notes; Alloy adds no diagnostic-id response header.
 
