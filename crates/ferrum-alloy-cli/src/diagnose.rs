@@ -22,7 +22,9 @@ use ferrum_alloy_diagnostics::model::{
     Collection, CollectionMethod, DiagnosticReport, Producer, ProducerKind, Verification,
 };
 use ferrum_alloy_diagnostics::otlp::{self, ImportLimits};
-use ferrum_alloy_diagnostics::parse::{Limits, parse_fetched, parse_offline};
+use ferrum_alloy_diagnostics::parse::{
+    FETCHED_LIVE_EXPORT_NOTE, Limits, OFFLINE_LIVE_EXPORT_NOTE, parse_fetched, parse_offline,
+};
 use ferrum_alloy_diagnostics::render::render_text;
 use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
 
@@ -88,6 +90,31 @@ pub(crate) struct DiagnoseArgs {
 fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
     let max = u64::try_from(max).unwrap_or(u64::MAX);
     read_regular_file_bounded(path, max).map_err(|e| invalid(path, e))
+}
+
+/// Keeps a saved fetched report within the room the offline note needed.
+/// The fetched note is no longer than the offline note, but redaction
+/// replaces each occurrence of a credential with a ten-byte marker, so a
+/// short credential that occurs in the fetched note more often than in the
+/// offline note would make the saved copy longer than it was when fetched
+/// reports carried the offline note, and a report near the byte limit could
+/// no longer be saved. In that case the saved copy leaves the fetched note
+/// out (printed output keeps it); rereading the file adds the offline note.
+fn fit_fetched_note(report: &mut serde_json::Value, redactor: &CredentialRedactor) {
+    if redactor.redact(FETCHED_LIVE_EXPORT_NOTE).len()
+        <= redactor.redact(OFFLINE_LIVE_EXPORT_NOTE).len()
+    {
+        return;
+    }
+    if let Some(notes) = report
+        .pointer_mut("/collection/notes")
+        .and_then(serde_json::Value::as_array_mut)
+        && let Some(last) = notes
+            .iter()
+            .rposition(|note| note == FETCHED_LIVE_EXPORT_NOTE)
+    {
+        notes.remove(last);
+    }
 }
 
 /// The bytes `--write-report` writes: pretty-printed JSON, or compact JSON
@@ -237,6 +264,7 @@ fn run_redacted(
         } else {
             let mut value =
                 serde_json::to_value(&report).map_err(|e| CliError::Io(e.to_string()))?;
+            fit_fetched_note(&mut value, redactor);
             redactor.redact_json(&mut value);
             report_bytes(&value, &limits)?
         };
@@ -275,6 +303,44 @@ mod tests {
     use ferrum_alloy_diagnostics::model::{Collection, CollectionMethod, Verification};
 
     use super::*;
+
+    #[test]
+    fn a_saved_fetched_report_never_needs_more_room_than_the_offline_note() {
+        let report = |note: &str| serde_json::json!({ "collection": { "notes": ["kept", note] } });
+        let saved_len = |value: &serde_json::Value, redactor: &CredentialRedactor| {
+            let mut value = value.clone();
+            fit_fetched_note(&mut value, redactor);
+            redactor.redact_json(&mut value);
+            serde_json::to_vec(&value).unwrap().len()
+        };
+        for credential in [
+            "fetched",
+            "service",
+            "the",
+            "e",
+            "offline",
+            "file",
+            "read from an offline file",
+            "the live-export claim was not verified",
+            "fetched from the service; the li",
+            "a-long-unrelated-service-credential",
+        ] {
+            let redactor = CredentialRedactor::with_credential(credential);
+            let fetched = saved_len(&report(FETCHED_LIVE_EXPORT_NOTE), &redactor);
+            let offline = saved_len(&report(OFFLINE_LIVE_EXPORT_NOTE), &redactor);
+            assert!(fetched <= offline, "{credential}: {fetched} > {offline}");
+        }
+        // The note stays when redaction does not lengthen it past the
+        // offline note, and is dropped (only it) when it would.
+        let mut value = report(FETCHED_LIVE_EXPORT_NOTE);
+        fit_fetched_note(
+            &mut value,
+            &CredentialRedactor::with_credential("unrelated"),
+        );
+        assert_eq!(value["collection"]["notes"][1], FETCHED_LIVE_EXPORT_NOTE);
+        fit_fetched_note(&mut value, &CredentialRedactor::with_credential("fetched"));
+        assert_eq!(value["collection"]["notes"], serde_json::json!(["kept"]));
+    }
 
     #[test]
     fn written_reports_fall_back_to_compact_json_to_fit_the_limit() {

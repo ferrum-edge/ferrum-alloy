@@ -73,6 +73,16 @@ impl CredentialRedactor {
     }
 
     /// Adds one credential (and the forms errors may reflect it in).
+    /// A redactor for exactly `raw`, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_credential(raw: &str) -> Self {
+        let mut redactor = Self {
+            credentials: Vec::new(),
+        };
+        redactor.add_credential(raw);
+        redactor
+    }
+
     pub(crate) fn add_credential(&mut self, raw: &str) {
         for token in [raw, raw.trim()] {
             if !token.is_empty() {

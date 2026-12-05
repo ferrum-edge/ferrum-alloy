@@ -235,6 +235,17 @@ pub fn parse_fetched(input: &[u8], limits: &Limits) -> Result<ParsedReport, Repo
     parse_untrusted(input, limits, Source::LiveFetch)
 }
 
+/// The collection note [`parse_offline`] adds to a `live_export` report.
+pub const OFFLINE_LIVE_EXPORT_NOTE: &str =
+    "read from an offline file; the live-export claim was not verified";
+
+/// The collection note [`parse_fetched`] adds to a `live_export` report.
+/// It is no longer than [`OFFLINE_LIVE_EXPORT_NOTE`]: `diagnose --url
+/// --write-report` checks the saved report against the same byte limit
+/// that `parse_offline` applies when rereading it.
+pub const FETCHED_LIVE_EXPORT_NOTE: &str =
+    "fetched from the service; the live-export claim was not verified";
+
 /// Where untrusted report bytes came from. It selects only the wording of
 /// the provenance note and of the verification warning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,13 +264,8 @@ impl Source {
 
     fn live_export_note(self) -> &'static str {
         match self {
-            Self::OfflineFile => {
-                "read from an offline file; the live-export claim was not verified"
-            }
-            // No longer than the offline note: `diagnose --url
-            // --write-report` checks the saved report against the same
-            // byte limit that `parse_offline` applies when rereading it.
-            Self::LiveFetch => "fetched from the service; the live-export claim was not verified",
+            Self::OfflineFile => OFFLINE_LIVE_EXPORT_NOTE,
+            Self::LiveFetch => FETCHED_LIVE_EXPORT_NOTE,
         }
     }
 }

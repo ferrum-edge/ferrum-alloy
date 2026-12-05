@@ -19,7 +19,8 @@ under the [stability policy](docs/release.md#stability-policy).
 - `ferrum_alloy_diagnostics::parse_fetched` (also `parse::parse_fetched`):
   parses a report just fetched from a running service. It checks and
   downgrades exactly as `parse_offline` does; only the provenance note and
-  the verification warning name the source.
+  the verification warning name the source. The two notes are public as
+  `parse::OFFLINE_LIVE_EXPORT_NOTE` and `parse::FETCHED_LIVE_EXPORT_NOTE`.
 
 ### Fixed
 
@@ -27,7 +28,10 @@ under the [stability policy](docs/release.md#stability-policy).
   fetched as "read from an offline file". The report is still treated as
   unverified; its collection note now reads "fetched from the service; the
   live-export claim was not verified". A saved report read
-  with `--input` keeps the offline-file note (#363).
+  with `--input` keeps the offline-file note. A report saved with
+  `--write-report` never needs more room than it did with the old note. If
+  redacting the credential would lengthen the fetched note past the
+  offline one, the saved copy leaves the note out (#363).
 
 ## [1.0.0] - 2026-12-04
 
