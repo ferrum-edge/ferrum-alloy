@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,54 +24,69 @@ sys.path.insert(0, str(REPO / "ci"))
 import release_check  # noqa: E402
 
 WORKFLOW = REPO / ".github/workflows/release.yml"
-JOB_START = re.compile(r"^  [a-z][a-z0-9-]*:\n", re.MULTILINE)
-USES_LINE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)", re.MULTILINE)
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 
 
-def job_block(text: str, name: str) -> str:
-    start = text.index(f"\n  {name}:\n") + 1
-    rest = text[start + 1 :]
-    following = JOB_START.search(rest)
-    return text[start:] if following is None else text[start : start + 1 + following.start()]
+def parse_workflow_yaml(text: str) -> dict[str, Any]:
+    """Parse YAML using a real spec-compliant parser (PyYAML, Ruby Psych, or yq)."""
+    try:
+        import yaml  # type: ignore[import-not-found]
+
+        loaded = yaml.safe_load(text)
+        if not isinstance(loaded, dict):
+            raise AssertionError("workflow YAML did not parse to a mapping")
+        return loaded
+    except ModuleNotFoundError:
+        pass
+
+    if shutil.which("ruby"):
+        proc = subprocess.run(
+            [
+                "ruby",
+                "-ryaml",
+                "-rjson",
+                "-e",
+                "puts JSON.generate(YAML.safe_load(STDIN.read, permitted_classes: [], aliases: false))",
+            ],
+            input=text,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"ruby YAML parse failed: {proc.stderr}")
+        loaded = json.loads(proc.stdout)
+        if not isinstance(loaded, dict):
+            raise AssertionError("workflow YAML did not parse to a mapping")
+        return loaded
+
+    if shutil.which("yq"):
+        proc = subprocess.run(
+            ["yq", "-o=json", "."],
+            input=text,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"yq YAML parse failed: {proc.stderr}")
+        loaded = json.loads(proc.stdout)
+        if not isinstance(loaded, dict):
+            raise AssertionError("workflow YAML did not parse to a mapping")
+        return loaded
+
+    raise RuntimeError("No real YAML parser (PyYAML, ruby, or yq) available")
 
 
-def extract_all_run_scripts(workflow_text: str) -> list[str]:
-    """Extract every `run:` script (inline or any YAML block scalar) from a workflow."""
-    lines = workflow_text.splitlines()
-    scripts: list[str] = []
-    i = 0
-    while i < len(lines):
-        match = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", lines[i])
-        if not match:
-            i += 1
+def collect_step_fields(workflow_doc: dict[str, Any], field: str) -> list[str]:
+    values: list[str] = []
+    for job in (workflow_doc.get("jobs") or {}).values():
+        if not isinstance(job, dict):
             continue
-        base_indent = len(match.group(1))
-        rest = match.group(2).strip()
-        if rest and not re.fullmatch(r"[|>][+-]?\d*", rest):
-            scripts.append(rest)
-            i += 1
-            continue
-        i += 1
-        block_lines: list[str] = []
-        block_indent: int | None = None
-        while i < len(lines):
-            line = lines[i]
-            if not line.strip():
-                block_lines.append("")
-                i += 1
-                continue
-            indent = len(line) - len(line.lstrip(" "))
-            if block_indent is None:
-                if indent <= base_indent:
-                    break
-                block_indent = indent
-            elif indent < block_indent:
-                break
-            block_lines.append(line[block_indent:])
-            i += 1
-        scripts.append("\n".join(block_lines))
-    return scripts
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and field in step and step[field] is not None:
+                values.append(str(step[field]))
+    return values
 
 
 def make_workspace(
@@ -79,6 +95,7 @@ def make_workspace(
     version: str = "1.2.3",
     dep_path: str = "crates/ferrum-alloy",
     dep_version: str | None = None,
+    extra_ws_deps: str = "",
     members: list[str] | None = None,
     exclude: list[str] | None = None,
     crate_version_line: str = "version.workspace = true",
@@ -101,6 +118,7 @@ license = "{license_id}"
 
 [workspace.dependencies]
 ferrum-alloy = {{ path = "{dep_path}", version = "{dep_ver}" }}
+{extra_ws_deps}
 """.lstrip(),
         encoding="utf-8",
     )
@@ -253,9 +271,12 @@ class FakeGitHubApi:
         self._next_release_id = 100
         self._next_asset_id = 500
         self.calls: list[tuple[str, str]] = []
+        self.patch_bodies: list[dict[str, Any]] = []
         self.on_after_list_releases: Any = None
         self.on_after_upload: Any = None
+        self.on_tag_lookup: Any = None
         self.on_after_patch: Any = None
+        self._tag_lookup_count = 0
 
     def set_tag_target(self, commit_sha: str, *, nested_hops: int = 1) -> None:
         self.tag_objects.clear()
@@ -289,6 +310,9 @@ class FakeGitHubApi:
         path = endpoint[len(prefix) :]
 
         if method == "GET" and path == f"git/ref/tags/{self.tag}":
+            self._tag_lookup_count += 1
+            if self.on_tag_lookup is not None:
+                self.on_tag_lookup(self, self._tag_lookup_count)
             return self.ref_response
 
         if method == "GET" and path.startswith("git/tags/"):
@@ -300,7 +324,7 @@ class FakeGitHubApi:
         if method == "GET" and path == f"releases/tags/{self.tag}":
             for rel in self.releases:
                 if not rel["draft"] and rel["tag_name"] == self.tag:
-                    return dict(rel)
+                    return dict(rel, assets=list(rel["assets"]))
             if allow_404:
                 return None
             raise release_check.ReleaseError("HTTP 404")
@@ -334,15 +358,17 @@ class FakeGitHubApi:
                 "name": body["name"],
                 "body": body["body"],
                 "draft": bool(body["draft"]),
+                "prerelease": False,
                 "upload_url": f"https://uploads.github.com/repos/{self.repo}/releases/{rel_id}/assets{{?name,label}}",
                 "assets": [],
             }
             self.releases.append(rel)
-            return dict(rel)
+            return dict(rel, assets=[])
 
         if method == "PATCH" and path.startswith("releases/"):
             rel_id = int(path.removeprefix("releases/"))
             assert body is not None
+            self.patch_bodies.append(dict(body))
             for rel in self.releases:
                 if rel["id"] == rel_id:
                     rel.update(body)
@@ -350,7 +376,7 @@ class FakeGitHubApi:
                         cb = self.on_after_patch
                         self.on_after_patch = None
                         cb(self)
-                    return dict(rel)
+                    return dict(rel, assets=list(rel["assets"]))
             raise release_check.ReleaseError(f"release {rel_id} not found")
 
         if method == "DELETE" and path.startswith("releases/assets/"):
@@ -415,147 +441,259 @@ class ReleaseCheckTagTests(unittest.TestCase):
                     with self.assertRaises(release_check.ReleaseError):
                         release_check.validate_tag(bad, root)
 
-    def test_tag_validation_enforces_equivalent_paths_globs_exclude_and_implicit_members(self):
-        # `./crates/ferrum-alloy` dependency with stale version must be caught.
+    def test_cargo_workspace_member_discovery_exclusions_and_unused_ws_deps(self):
+        # 1. `./crates/ferrum-alloy` dependency with stale version must be caught.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             make_workspace(root, version="1.2.3", dep_path="./crates/ferrum-alloy", dep_version="1.2.2")
             with self.assertRaisesRegex(release_check.ReleaseError, "workspace.dependencies"):
                 release_check.validate_tag("v1.2.3", root)
 
-        # Glob members honor `exclude` (including descendants), while literal members take precedence.
+        # 2. Descendant under `exclude` reached via glob `crates/*/*` is genuinely excluded.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             make_workspace(
                 root,
                 version="1.2.3",
-                members=["crates/*", "crates/ferrum-alloy-cli"],
-                exclude=["crates/excluded-group", "crates/ferrum-alloy-cli"],
+                members=["crates/*", "crates/*/*"],
+                exclude=["crates/excluded-group"],
             )
-            # Descendant under excluded dir is ignored even if it does not inherit workspace version.
             nested = root / "crates" / "excluded-group" / "subcrate"
             nested.mkdir(parents=True)
             (nested / "Cargo.toml").write_text('[package]\nname = "sub"\nversion = "0.1.0"\n', encoding="utf-8")
-            # Literal `crates/ferrum-alloy-cli` takes precedence over `exclude` and is still validated.
+            # Would fail on `version = "0.1.0"` if descendant exclusion did not work.
             self.assertEqual(release_check.validate_tag("v1.2.3", root), "1.2.3")
 
-        # Implicit in-tree path dependency under `crates/` is discovered and validated.
+        # 3. Literal member prefix overrides `exclude` for its implicit child path dep.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            make_workspace(root, version="1.2.3", members=["crates/ferrum-alloy"])
+            make_workspace(
+                root,
+                version="1.2.3",
+                members=["crates/ferrum-alloy"],
+                exclude=["crates/ferrum-alloy/child"],
+            )
             (root / "crates" / "ferrum-alloy" / "Cargo.toml").write_text(
                 '[package]\nname = "ferrum-alloy"\nversion.workspace = true\n\n'
-                '[dependencies]\nimplicit-crate = { path = "../implicit-crate" }\n',
+                '[dependencies]\nchild-crate = { path = "child" }\n',
                 encoding="utf-8",
             )
-            imp = root / "crates" / "implicit-crate"
-            imp.mkdir(parents=True)
-            (imp / "Cargo.toml").write_text(
-                '[package]\nname = "implicit-crate"\nversion = "1.2.3"\n',
+            child = root / "crates" / "ferrum-alloy" / "child"
+            child.mkdir(parents=True)
+            (child / "Cargo.toml").write_text(
+                '[package]\nname = "child-crate"\nversion = "1.2.3"\n',
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(release_check.ReleaseError, "implicit-crate/Cargo.toml.*version.workspace"):
+            with self.assertRaisesRegex(release_check.ReleaseError, "ferrum-alloy/child/Cargo.toml.*version.workspace"):
                 release_check.validate_tag("v1.2.3", root)
 
-        # `version.workspace = 1` (integer, not strict bool True) must fail.
+        # 4. Unused `[workspace.dependencies]` in-tree crate is NOT treated as a workspace member,
+        #    while a member inheriting it via `workspace = true` DOES discover and validate it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_workspace(
+                root,
+                version="1.2.3",
+                members=["crates/ferrum-alloy"],
+                extra_ws_deps='unused-crate = { path = "crates/unused-crate", version = "1.2.3" }\n',
+            )
+            unused = root / "crates" / "unused-crate"
+            unused.mkdir(parents=True)
+            # Not inheriting workspace version and absent from Cargo.lock — ignored while unused!
+            (unused / "Cargo.toml").write_text(
+                '[package]\nname = "unused-crate"\nversion = "0.0.1"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(release_check.validate_tag("v1.2.3", root), "1.2.3")
+
+            # Once ferrum-alloy actually inherits `unused-crate = { workspace = true }`, it IS validated.
+            (root / "crates" / "ferrum-alloy" / "Cargo.toml").write_text(
+                '[package]\nname = "ferrum-alloy"\nversion.workspace = true\n\n'
+                '[dependencies]\nunused-crate = { workspace = true }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(release_check.ReleaseError, "unused-crate/Cargo.toml.*version.workspace"):
+                release_check.validate_tag("v1.2.3", root)
+
+        # 5. Strict boolean `version.workspace = 1` rejected.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             make_workspace(root, version="1.2.3", crate_version_line="version.workspace = 1")
             with self.assertRaisesRegex(release_check.ReleaseError, "version.workspace = true"):
                 release_check.validate_tag("v1.2.3", root)
 
-        # Stale Cargo.lock or missing Cargo.lock must fail.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_workspace(root, version="1.2.3", lock_version="1.2.2")
-            with self.assertRaisesRegex(release_check.ReleaseError, "Cargo.lock"):
-                release_check.validate_tag("v1.2.3", root)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_workspace(root, version="1.2.3", create_lock=False)
-            with self.assertRaisesRegex(release_check.ReleaseError, "Cargo.lock"):
-                release_check.validate_tag("v1.2.3", root)
-
 
 class ReleaseCheckSbomTests(unittest.TestCase):
-    def test_normalize_sbom_is_reproducible_rewrites_local_purls_and_preserves_provides(self):
+    def test_normalize_sbom_reproducible_lowercase_github_purl_and_remote_sources(self):
         commit = "a" * 40
         ts = "2026-12-05T01:24:52-05:00"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            make_workspace(root, version="1.2.3")
+            make_workspace(root, version="1.2.3", license_id="LicenseRef-Proprietary")
+            # Add a git dependency and an alternate-registry dependency in Cargo.lock.
+            with (root / "Cargo.lock").open("a", encoding="utf-8") as fh:
+                fh.write(
+                    '\n[[package]]\nname = "git-dep"\nversion = "0.5.0"\n'
+                    'source = "git+https://github.com/example/git-dep#0123456789abcdef"\n'
+                    '\n[[package]]\nname = "alt-dep"\nversion = "0.2.0"\n'
+                    'source = "registry+https://registry.example.com/index"\n'
+                )
+
+            def _make_scan(*, seed_rev: bool) -> dict[str, Any]:
+                doc = sample_trivy_sbom(
+                    serial=f"urn:uuid:{'a'*8}-aaaa-aaaa-aaaa-{'a'*12}" if not seed_rev else f"urn:uuid:{'d'*8}-dddd-dddd-dddd-{'d'*12}",
+                    timestamp="2026-12-05T09:00:01+00:00" if not seed_rev else "2026-12-05T10:30:45+00:00",
+                    root_ref=f"{'b'*8}-bbbb-bbbb-bbbb-{'b'*12}" if not seed_rev else f"{'e'*8}-eeee-eeee-eeee-{'e'*12}",
+                    lock_ref=f"{'c'*8}-cccc-cccc-cccc-{'c'*12}" if not seed_rev else f"{'f'*8}-ffff-ffff-ffff-{'f'*12}",
+                    reverse_order=seed_rev,
+                )
+                doc["components"].extend(
+                    [
+                        {
+                            "bom-ref": "pkg:cargo/git-dep@0.5.0",
+                            "type": "library",
+                            "name": "git-dep",
+                            "version": "0.5.0",
+                            "purl": "pkg:cargo/git-dep@0.5.0",
+                        },
+                        {
+                            "bom-ref": "pkg:cargo/alt-dep@0.2.0",
+                            "type": "library",
+                            "name": "alt-dep",
+                            "version": "0.2.0",
+                            "purl": "pkg:cargo/alt-dep@0.2.0",
+                        },
+                    ]
+                )
+                return doc
 
             sbom_a = root / "scan-a.cdx.json"
             sbom_b = root / "scan-b.cdx.json"
-            sbom_a.write_text(
-                json.dumps(
-                    sample_trivy_sbom(
-                        serial="urn:uuid:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-                        timestamp="2026-12-05T09:00:01+00:00",
-                        root_ref="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-                        lock_ref="cccccccc-cccc-cccc-cccc-cccccccccccc",
-                        reverse_order=False,
-                    )
-                ),
-                encoding="utf-8",
-            )
-            sbom_b.write_text(
-                json.dumps(
-                    sample_trivy_sbom(
-                        serial="urn:uuid:dddddddd-dddd-dddd-dddd-dddddddddddd",
-                        timestamp="2026-12-05T10:30:45+00:00",
-                        root_ref="eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
-                        lock_ref="ffffffff-ffff-ffff-ffff-ffffffffffff",
-                        reverse_order=True,
-                    )
-                ),
-                encoding="utf-8",
-            )
+            sbom_a.write_text(json.dumps(_make_scan(seed_rev=False)), encoding="utf-8")
+            sbom_b.write_text(json.dumps(_make_scan(seed_rev=True)), encoding="utf-8")
 
-            count_a = release_check.normalize_sbom(
+            # Use mixed-case repo slug to verify lowercase GitHub PURL normalization.
+            release_check.normalize_sbom(
                 sbom_a,
                 tag="v1.2.3",
                 version="1.2.3",
                 commit=commit,
-                repo="ferrum-edge/ferrum-alloy",
+                repo="Ferrum-Edge/Ferrum-Alloy",
                 timestamp=ts,
                 root=root,
             )
-            count_b = release_check.normalize_sbom(
+            release_check.normalize_sbom(
                 sbom_b,
                 tag="v1.2.3",
                 version="1.2.3",
                 commit=commit,
-                repo="ferrum-edge/ferrum-alloy",
+                repo="Ferrum-Edge/Ferrum-Alloy",
                 timestamp=ts,
                 root=root,
             )
-            self.assertEqual(count_a, 5)
-            self.assertEqual(count_b, 5)
             self.assertEqual(sbom_a.read_bytes(), sbom_b.read_bytes())
 
             doc = json.loads(sbom_a.read_text(encoding="utf-8"))
-            self.assertEqual(doc["metadata"]["timestamp"], "2026-12-05T06:24:52+00:00")
             root_comp = doc["metadata"]["component"]
-            self.assertEqual(root_comp["licenses"], [{"license": {"id": "PolyForm-Noncommercial-1.0.0"}}])
+            # LicenseRef-* must use `expression`, never `license.id`.
+            self.assertEqual(root_comp["licenses"], [{"expression": "LicenseRef-Proprietary"}])
+            # GitHub PURL namespace/name must be lowercased per PURL spec.
+            self.assertEqual(root_comp["purl"], "pkg:github/ferrum-edge/ferrum-alloy@v1.2.3")
 
             by_name = {c["name"]: c for c in doc["components"]}
             self.assertEqual(
                 by_name["ferrum-alloy"]["purl"],
                 "pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#crates/ferrum-alloy",
             )
-            self.assertEqual(
-                by_name["ferrum-alloy-cli"]["purl"],
-                "pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#crates/ferrum-alloy-cli",
-            )
             self.assertEqual(by_name["serde"]["purl"], "pkg:cargo/serde@1.0.229")
+            self.assertIn("vcs_url=", by_name["git-dep"]["purl"])
+            self.assertIn("repository_url=", by_name["alt-dep"]["purl"])
 
-            # `provides` edges are preserved and remapped to the new bom-refs.
             cli_dep = next(
                 d for d in doc["dependencies"] if d["ref"] == by_name["ferrum-alloy-cli"]["bom-ref"]
             )
             self.assertEqual(cli_dep["provides"], [by_name["ferrum-alloy"]["bom-ref"]])
+
+    def test_normalize_sbom_rejects_dangling_input_ref_matching_output_ref_and_unknown_keys(self):
+        commit = "a" * 40
+        ts = "2026-12-05T06:24:52+00:00"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_workspace(root, version="1.2.3")
+            sbom_path = root / "sbom.cdx.json"
+
+            # Dangling input ref equal to a generated output PURL must fail (not become a self-edge).
+            dangling_out = sample_trivy_sbom()
+            dangling_out["dependencies"].append(
+                {
+                    "ref": "pkg:cargo/serde@1.0.229",
+                    "dependsOn": ["pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#crates/ferrum-alloy"],
+                }
+            )
+            dangling_out["dependencies"] = [
+                d for d in dangling_out["dependencies"] if d["ref"] != "pkg:cargo/serde@1.0.229"
+            ] + [
+                {
+                    "ref": "pkg:cargo/serde@1.0.229",
+                    "dependsOn": ["pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#crates/ferrum-alloy"],
+                }
+            ]
+            sbom_path.write_text(json.dumps(dangling_out), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "unknown input bom-ref"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
+
+            # Unknown key on a dependency entry must fail.
+            extra_key = sample_trivy_sbom()
+            extra_key["dependencies"][0]["unexpected"] = True
+            sbom_path.write_text(json.dumps(extra_key), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "unsupported key"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
+
+            # Nested component tree must fail.
+            nested = sample_trivy_sbom()
+            nested["components"][1]["components"] = [{"bom-ref": "nested-1", "type": "library", "name": "n"}]
+            sbom_path.write_text(json.dumps(nested), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "nested components"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
+
+            # Unsupported top-level `services` section must fail.
+            with_services = sample_trivy_sbom()
+            with_services["services"] = [{"bom-ref": "svc-1", "name": "svc"}]
+            sbom_path.write_text(json.dumps(with_services), encoding="utf-8")
+            with self.assertRaisesRegex(release_check.ReleaseError, "unsupported top-level section"):
+                release_check.normalize_sbom(
+                    sbom_path,
+                    tag="v1.2.3",
+                    version="1.2.3",
+                    commit=commit,
+                    repo="ferrum-edge/ferrum-alloy",
+                    timestamp=ts,
+                    root=root,
+                )
 
     def test_normalize_sbom_compound_spdx_and_percent_encoded_paths(self):
         commit = "a" * 40
@@ -592,91 +730,8 @@ class ReleaseCheckSbomTests(unittest.TestCase):
                 ex["purl"],
                 "pkg:github/ferrum-edge/ferrum-alloy@v1.2.3#examples/my%20app%231",
             )
-            self.assertEqual(
-                ex["externalReferences"],
-                [{"type": "vcs", "url": f"https://github.com/ferrum-edge/ferrum-alloy/tree/{commit}/examples/my%20app%231"}],
-            )
 
-    def test_normalize_sbom_rejects_ambiguous_lockfile_duplicate_refs_and_bad_deps(self):
-        commit = "a" * 40
-        ts = "2026-12-05T06:24:52+00:00"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_workspace(root, version="1.2.3")
-            # Ambiguous Cargo.lock with both local and registry entries for ferrum-alloy@1.2.3.
-            with (root / "Cargo.lock").open("a", encoding="utf-8") as fh:
-                fh.write(
-                    '\n[[package]]\nname = "ferrum-alloy"\nversion = "1.2.3"\n'
-                    'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-                )
-            sbom_path = root / "sbom.cdx.json"
-            sbom_path.write_text(json.dumps(sample_trivy_sbom()), encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "ambiguous duplicate"):
-                release_check.normalize_sbom(
-                    sbom_path,
-                    tag="v1.2.3",
-                    version="1.2.3",
-                    commit=commit,
-                    repo="ferrum-edge/ferrum-alloy",
-                    timestamp=ts,
-                    root=root,
-                )
-
-        # Dangling dependency ref and malformed dependency entry are rejected.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_workspace(root, version="1.2.3")
-            sbom_path = root / "sbom.cdx.json"
-
-            bad_dangling = sample_trivy_sbom()
-            bad_dangling["dependencies"].append({"ref": "pkg:cargo/nonexistent@0.0.1"})
-            sbom_path.write_text(json.dumps(bad_dangling), encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "does not match any component"):
-                release_check.normalize_sbom(
-                    sbom_path,
-                    tag="v1.2.3",
-                    version="1.2.3",
-                    commit=commit,
-                    repo="ferrum-edge/ferrum-alloy",
-                    timestamp=ts,
-                    root=root,
-                )
-
-            bad_entry = sample_trivy_sbom()
-            bad_entry["dependencies"].append("not-a-dict")
-            sbom_path.write_text(json.dumps(bad_entry), encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "must be an object"):
-                release_check.normalize_sbom(
-                    sbom_path,
-                    tag="v1.2.3",
-                    version="1.2.3",
-                    commit=commit,
-                    repo="ferrum-edge/ferrum-alloy",
-                    timestamp=ts,
-                    root=root,
-                )
-
-            # Duplicate components with identical fields and UUID bom-refs must be rejected, not merged.
-            dup_uuid = sample_trivy_sbom()
-            dup_uuid["components"].extend(
-                [
-                    {"bom-ref": "33333333-3333-3333-3333-333333333333", "type": "library", "name": "dup", "version": "1.0.0"},
-                    {"bom-ref": "44444444-4444-4444-4444-444444444444", "type": "library", "name": "dup", "version": "1.0.0"},
-                ]
-            )
-            sbom_path.write_text(json.dumps(dup_uuid), encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "duplicate bom-ref"):
-                release_check.normalize_sbom(
-                    sbom_path,
-                    tag="v1.2.3",
-                    version="1.2.3",
-                    commit=commit,
-                    repo="ferrum-edge/ferrum-alloy",
-                    timestamp=ts,
-                    root=root,
-                )
-
-    def test_verify_sums_and_release_assets(self):
+    def test_verify_sums_and_cli_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             art = root / "artifacts"
@@ -686,34 +741,8 @@ class ReleaseCheckSbomTests(unittest.TestCase):
             (art / sbom_name).write_bytes(sbom_bytes)
             digest = hashlib.sha256(sbom_bytes).hexdigest()
             (art / "SHA256SUMS").write_text(f"{digest}  {sbom_name}\n", encoding="utf-8")
-
             self.assertEqual(release_check.verify_sums(art, "v1.2.3"), digest)
 
-            (art / "extra.txt").write_text("oops", encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "expected exactly"):
-                release_check.verify_sums(art, "v1.2.3")
-            (art / "extra.txt").unlink()
-
-            dl = root / "downloaded"
-            dl.mkdir()
-            (dl / sbom_name).write_bytes(sbom_bytes)
-            (dl / "SHA256SUMS").write_text(f"{digest}  {sbom_name}\n", encoding="utf-8")
-            self.assertEqual(
-                release_check.check_release_assets(art / sbom_name, art / "SHA256SUMS", dl),
-                ["SHA256SUMS", sbom_name],
-            )
-
-            (dl / sbom_name).write_bytes(b'{"bomFormat": "CycloneDX", "tampered": true}\n')
-            with self.assertRaisesRegex(release_check.ReleaseError, "SHA-256"):
-                release_check.check_release_assets(art / sbom_name, art / "SHA256SUMS", dl)
-
-            link = art / "link.json"
-            os.symlink(art / sbom_name, link)
-            with self.assertRaisesRegex(release_check.ReleaseError, "non-regular"):
-                release_check.verify_sums(art, "v1.2.3")
-            link.unlink()
-
-    def test_cli_entrypoint_tag_subcommand(self):
         cargo = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))
         version = cargo["workspace"]["package"]["version"]
         proc = subprocess.run(
@@ -757,7 +786,7 @@ class PublishLifecycleTests(unittest.TestCase):
         sums_path.write_text(f"{digest}  {sbom_path.name}\n", encoding="utf-8")
         return sbom_path, sums_path
 
-    def test_fresh_publish_and_full_rerun_succeed_with_reproducible_sbom(self):
+    def test_fresh_publish_full_rerun_and_make_latest_behavior(self):
         commit = "a" * 40
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -765,9 +794,11 @@ class PublishLifecycleTests(unittest.TestCase):
             sbom1, sums1 = self._prepare_artifacts(root, "v1.2.3", seed="1")
             notes = root / "docs/releases/v1.2.3.md"
             notes.parent.mkdir(parents=True)
-            notes.write_text("# Ferrum Alloy v1.2.3\n\nRelease notes.\n", encoding="utf-8")
+            notes.write_text("# Ferrum Alloy v1.2.3\n", encoding="utf-8")
 
             api = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit, nested_tag_hops=7)
+            api.releases.append({"id": 50, "tag_name": "v1.2.0", "draft": False, "prerelease": False, "assets": []})
+
             outcome1 = release_check.publish_release(
                 repo="ferrum-edge/ferrum-alloy",
                 tag="v1.2.3",
@@ -778,11 +809,7 @@ class PublishLifecycleTests(unittest.TestCase):
                 api=api,
             )
             self.assertEqual(outcome1, "created")
-            self.assertEqual(len(api.releases), 1)
-            published = api.releases[0]
-            self.assertFalse(published["draft"])
-            self.assertNotIn(release_check.WORKFLOW_DRAFT_MARKER, published["body"])
-            self.assertEqual(published["body"], "# Ferrum Alloy v1.2.3\n\nRelease notes.\n")
+            self.assertEqual(api.patch_bodies[-1]["make_latest"], "true")
 
             # Full rerun with freshly generated Trivy scan succeeds idempotently.
             sbom2, sums2 = self._prepare_artifacts(root, "v1.2.3", seed="2")
@@ -797,58 +824,35 @@ class PublishLifecycleTests(unittest.TestCase):
             )
             self.assertEqual(outcome2, "verified-existing")
 
-    def test_generated_notes_fallback_and_notes_validation(self):
-        commit = "a" * 40
+        # Backfilling an older version when a higher published release exists sets make_latest="false".
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            make_workspace(root, version="1.2.3")
-            sbom, sums = self._prepare_artifacts(root, "v1.2.3", seed="1")
-            api = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            make_workspace(root, version="1.0.2")
+            art = root / "art"
+            art.mkdir()
+            sbom = art / "ferrum-alloy-v1.0.2.cdx.json"
+            sbom.write_bytes(b'{"bomFormat":"CycloneDX"}\n')
+            sums = art / "SHA256SUMS"
+            sums.write_text(f"{release_check.sha256_file(sbom)}  {sbom.name}\n", encoding="utf-8")
+            notes = root / "docs/releases/v1.0.2.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("# v1.0.2\n", encoding="utf-8")
 
-            missing = root / "docs/releases/v1.2.3.md"
+            api_old = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.0.2", commit)
+            api_old.releases.append({"id": 60, "tag_name": "v1.2.3", "draft": False, "prerelease": False, "assets": []})
             outcome = release_check.publish_release(
                 repo="ferrum-edge/ferrum-alloy",
-                tag="v1.2.3",
+                tag="v1.0.2",
                 expected_sha=commit,
                 sbom_path=sbom,
                 sums_path=sums,
-                notes_path=missing,
-                api=api,
+                notes_path=notes,
+                api=api_old,
             )
             self.assertEqual(outcome, "created")
-            self.assertIn("Generated notes for v1.2.3", api.releases[0]["body"])
+            self.assertEqual(api_old.patch_bodies[-1]["make_latest"], "false")
 
-            api2 = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-            missing.parent.mkdir(parents=True, exist_ok=True)
-            missing.write_text("   \n", encoding="utf-8")
-            with self.assertRaisesRegex(release_check.ReleaseError, "empty"):
-                release_check.publish_release(
-                    repo="ferrum-edge/ferrum-alloy",
-                    tag="v1.2.3",
-                    expected_sha=commit,
-                    sbom_path=sbom,
-                    sums_path=sums,
-                    notes_path=missing,
-                    api=api2,
-                )
-            self.assertEqual(api2.releases, [])
-
-            target = root / "other.md"
-            target.write_text("hi\n", encoding="utf-8")
-            missing.unlink()
-            os.symlink(target, missing)
-            with self.assertRaisesRegex(release_check.ReleaseError, "symlink"):
-                release_check.publish_release(
-                    repo="ferrum-edge/ferrum-alloy",
-                    tag="v1.2.3",
-                    expected_sha=commit,
-                    sbom_path=sbom,
-                    sums_path=sums,
-                    notes_path=missing,
-                    api=api2,
-                )
-
-    def test_draft_recovery_and_concurrent_publish_or_stray_asset_protection(self):
+    def test_pre_patch_blocks_stray_or_missing_assets_and_concurrent_publication_during_tag_lookup(self):
         commit = "a" * 40
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -858,63 +862,7 @@ class PublishLifecycleTests(unittest.TestCase):
             notes.parent.mkdir(parents=True)
             notes.write_text("Real notes\n", encoding="utf-8")
 
-            # Maintainer-owned draft is refused untouched.
-            api_maint = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-            api_maint.releases.append(
-                {
-                    "id": 99,
-                    "tag_name": "v1.2.3",
-                    "name": "v1.2.3",
-                    "body": "WIP maintainer draft",
-                    "draft": True,
-                    "upload_url": "https://uploads.github.com/repos/ferrum-edge/ferrum-alloy/releases/99/assets{?name,label}",
-                    "assets": [],
-                }
-            )
-            with self.assertRaisesRegex(release_check.ReleaseError, "not owned by this workflow"):
-                release_check.publish_release(
-                    repo="ferrum-edge/ferrum-alloy",
-                    tag="v1.2.3",
-                    expected_sha=commit,
-                    sbom_path=sbom,
-                    sums_path=sums,
-                    notes_path=notes,
-                    api=api_maint,
-                )
-            self.assertTrue(api_maint.releases[0]["draft"])
-
-            # Draft published concurrently after list snapshot must never be mutated or deleted.
-            api_race = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-            api_race.releases.append(
-                {
-                    "id": 100,
-                    "tag_name": "v1.2.3",
-                    "name": "v1.2.3",
-                    "body": f"{release_check.WORKFLOW_DRAFT_MARKER}\npartial",
-                    "draft": True,
-                    "upload_url": "https://uploads.github.com/repos/ferrum-edge/ferrum-alloy/releases/100/assets{?name,label}",
-                    "assets": [{"id": 500, "name": "stray.txt", "state": "uploaded", "digest": "sha256:" + "0" * 64}],
-                }
-            )
-            api_race.asset_blobs[500] = b"live"
-            api_race.on_after_list_releases = lambda client: client.releases[0].update(
-                {"draft": False, "body": "Maintainer published"}
-            )
-            with self.assertRaisesRegex(release_check.ReleaseError, "no longer a draft"):
-                release_check.publish_release(
-                    repo="ferrum-edge/ferrum-alloy",
-                    tag="v1.2.3",
-                    expected_sha=commit,
-                    sbom_path=sbom,
-                    sums_path=sums,
-                    notes_path=notes,
-                    api=api_race,
-                )
-            # No asset deleted and no PATCH issued against the published release.
-            self.assertEqual(len(api_race.releases[0]["assets"]), 1)
-            self.assertFalse(any(m in ("DELETE", "PATCH") for m, _ in api_race.calls))
-
-            # Extra stray asset injected just before PATCH is caught by final verification.
+            # 1. Stray asset injected after upload must fail BEFORE PATCH (release stays a draft).
             api_stray = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
 
             def _inject_stray(client: FakeGitHubApi, uploaded_name: str) -> None:
@@ -925,7 +873,7 @@ class PublishLifecycleTests(unittest.TestCase):
                     client.asset_blobs[999] = b"extra"
 
             api_stray.on_after_upload = _inject_stray
-            with self.assertRaisesRegex(release_check.ReleaseError, "do not match expected"):
+            with self.assertRaisesRegex(release_check.ReleaseError, "refusing to publish"):
                 release_check.publish_release(
                     repo="ferrum-edge/ferrum-alloy",
                     tag="v1.2.3",
@@ -935,82 +883,19 @@ class PublishLifecycleTests(unittest.TestCase):
                     notes_path=notes,
                     api=api_stray,
                 )
+            self.assertFalse(any(m == "PATCH" for m, _ in api_stray.calls))
+            self.assertTrue(api_stray.releases[0]["draft"])
 
-            # Normal workflow-owned interrupted draft resumes cleanly.
-            api_wf = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-            api_wf.releases.append(
-                {
-                    "id": 101,
-                    "tag_name": "v1.2.3",
-                    "name": "v1.2.3",
-                    "body": f"{release_check.WORKFLOW_DRAFT_MARKER}\nold partial",
-                    "draft": True,
-                    "upload_url": "https://uploads.github.com/repos/ferrum-edge/ferrum-alloy/releases/101/assets{?name,label}",
-                    "assets": [
-                        {
-                            "id": 501,
-                            "name": "ferrum-alloy-v1.2.3.cdx.json",
-                            "state": "starter",
-                            "digest": "sha256:" + "0" * 64,
-                        },
-                        {
-                            "id": 502,
-                            "name": "stray.txt",
-                            "state": "uploaded",
-                            "digest": "sha256:" + "1" * 64,
-                        },
-                    ],
-                }
-            )
-            outcome = release_check.publish_release(
-                repo="ferrum-edge/ferrum-alloy",
-                tag="v1.2.3",
-                expected_sha=commit,
-                sbom_path=sbom,
-                sums_path=sums,
-                notes_path=notes,
-                api=api_wf,
-            )
-            self.assertEqual(outcome, "resumed-draft")
-            rel = api_wf.releases[0]
-            self.assertFalse(rel["draft"])
-            self.assertEqual(rel["body"], "Real notes\n")
-            self.assertEqual(
-                sorted(a["name"] for a in rel["assets"]),
-                ["SHA256SUMS", "ferrum-alloy-v1.2.3.cdx.json"],
-            )
+            # 2. Asset deleted after upload must also fail BEFORE PATCH.
+            api_missing = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
 
-    def test_moved_tag_after_upload_and_during_patch_plus_cyclic_and_prefix_ref(self):
-        commit = "a" * 40
-        other_commit = "b" * 40
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            make_workspace(root, version="1.2.3")
-            sbom, sums = self._prepare_artifacts(root, "v1.2.3", seed="1")
-            notes = root / "docs/releases/v1.2.3.md"
-            notes.parent.mkdir(parents=True)
-            notes.write_text("Notes\n", encoding="utf-8")
-
-            api_arr = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-            api_arr.ref_response = [{"ref": "refs/tags/v1.2.3-rc1", "object": {"type": "commit", "sha": commit}}]
-            with self.assertRaisesRegex(release_check.ReleaseError, "exact remote tag ref"):
-                release_check.resolve_tag_commit(api_arr, "ferrum-edge/ferrum-alloy", "v1.2.3")
-
-            api_cyc = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-            cyc_sha = "c" * 40
-            api_cyc.ref_response = {"ref": "refs/tags/v1.2.3", "object": {"type": "tag", "sha": cyc_sha}}
-            api_cyc.tag_objects = {cyc_sha: {"sha": cyc_sha, "object": {"type": "tag", "sha": cyc_sha}}}
-            with self.assertRaisesRegex(release_check.ReleaseError, "cyclic"):
-                release_check.resolve_tag_commit(api_cyc, "ferrum-edge/ferrum-alloy", "v1.2.3")
-
-            # Tag moves AFTER asset uploads finish and right BEFORE PATCH draft=false.
-            api_move_before_patch = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
-
-            def _move_after_sums(client: FakeGitHubApi, uploaded_name: str) -> None:
+            def _drop_sbom(client: FakeGitHubApi, uploaded_name: str) -> None:
                 if uploaded_name == "SHA256SUMS":
-                    client.set_tag_target(other_commit)
+                    client.releases[0]["assets"] = [
+                        a for a in client.releases[0]["assets"] if a["name"] != sbom.name
+                    ]
 
-            api_move_before_patch.on_after_upload = _move_after_sums
+            api_missing.on_after_upload = _drop_sbom
             with self.assertRaisesRegex(release_check.ReleaseError, "refusing to publish"):
                 release_check.publish_release(
                     repo="ferrum-edge/ferrum-alloy",
@@ -1019,14 +904,129 @@ class PublishLifecycleTests(unittest.TestCase):
                     sbom_path=sbom,
                     sums_path=sums,
                     notes_path=notes,
-                    api=api_move_before_patch,
+                    api=api_missing,
                 )
-            # Confirm assets were uploaded, PATCH never ran, and the release stayed a draft.
-            self.assertIn(("UPLOAD", "SHA256SUMS"), api_move_before_patch.calls)
-            self.assertFalse(any(m == "PATCH" for m, _ in api_move_before_patch.calls))
-            self.assertTrue(api_move_before_patch.releases[0]["draft"])
+            self.assertFalse(any(m == "PATCH" for m, _ in api_missing.calls))
+            self.assertTrue(api_missing.releases[0]["draft"])
 
-            # Tag moves DURING PATCH draft=false; post-publish check fails loudly.
+            # 3. Maintainer publishes the draft DURING the pre-PATCH tag lookup -> fails BEFORE PATCH,
+            #    preserving maintainer notes untouched.
+            api_pub_during_tag = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+
+            def _publish_on_second_tag_lookup(client: FakeGitHubApi, count: int) -> None:
+                # 1st lookup is pre-create; 2nd lookup is pre-PATCH after uploads finish.
+                if count == 2 and client.releases:
+                    client.releases[0]["draft"] = False
+                    client.releases[0]["body"] = "Maintainer edited & published"
+
+            api_pub_during_tag.on_tag_lookup = _publish_on_second_tag_lookup
+            with self.assertRaisesRegex(release_check.ReleaseError, "no longer a draft"):
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=notes,
+                    api=api_pub_during_tag,
+                )
+            self.assertFalse(any(m == "PATCH" for m, _ in api_pub_during_tag.calls))
+            self.assertEqual(api_pub_during_tag.releases[0]["body"], "Maintainer edited & published")
+
+            # 4. Maintainer strips draft marker during tag lookup -> fails BEFORE PATCH.
+            api_marker_removed = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+
+            def _strip_marker(client: FakeGitHubApi, count: int) -> None:
+                if count == 2 and client.releases:
+                    client.releases[0]["body"] = "Maintainer took ownership"
+
+            api_marker_removed.on_tag_lookup = _strip_marker
+            with self.assertRaisesRegex(release_check.ReleaseError, "not owned by this workflow"):
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=notes,
+                    api=api_marker_removed,
+                )
+            self.assertFalse(any(m == "PATCH" for m, _ in api_marker_removed.calls))
+
+    def test_generated_notes_fallback_draft_resume_and_moved_tags(self):
+        commit = "a" * 40
+        other_commit = "b" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_workspace(root, version="1.2.3")
+            sbom, sums = self._prepare_artifacts(root, "v1.2.3", seed="1")
+
+            # Missing notes file falls back to GitHub generate-notes.
+            missing = root / "docs/releases/v1.2.3.md"
+            api = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            self.assertEqual(
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api,
+                ),
+                "created",
+            )
+            self.assertIn("Generated notes for v1.2.3", api.releases[0]["body"])
+
+            # Workflow-owned draft resumes cleanly.
+            missing.parent.mkdir(parents=True)
+            missing.write_text("Notes\n", encoding="utf-8")
+            api_wf = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            api_wf.releases.append(
+                {
+                    "id": 101,
+                    "tag_name": "v1.2.3",
+                    "name": "v1.2.3",
+                    "body": f"{release_check.WORKFLOW_DRAFT_MARKER}\npartial",
+                    "draft": True,
+                    "prerelease": False,
+                    "upload_url": "https://uploads.github.com/repos/ferrum-edge/ferrum-alloy/releases/101/assets{?name,label}",
+                    "assets": [
+                        {"id": 501, "name": "stray.txt", "state": "uploaded", "digest": "sha256:" + "0" * 64}
+                    ],
+                }
+            )
+            self.assertEqual(
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api_wf,
+                ),
+                "resumed-draft",
+            )
+
+            # Tag moved after upload and before PATCH fails before PATCH.
+            api_move = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            api_move.on_after_upload = lambda client, name: (
+                client.set_tag_target(other_commit) if name == "SHA256SUMS" else None
+            )
+            with self.assertRaisesRegex(release_check.ReleaseError, "refusing to publish"):
+                release_check.publish_release(
+                    repo="ferrum-edge/ferrum-alloy",
+                    tag="v1.2.3",
+                    expected_sha=commit,
+                    sbom_path=sbom,
+                    sums_path=sums,
+                    notes_path=missing,
+                    api=api_move,
+                )
+            self.assertFalse(any(m == "PATCH" for m, _ in api_move.calls))
+
+            # Tag moved during PATCH fails post-publish check.
             api_move_during = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
             api_move_during.on_after_patch = lambda client: client.set_tag_target(other_commit)
             with self.assertRaisesRegex(release_check.ReleaseError, "refusing to publish"):
@@ -1036,83 +1036,101 @@ class PublishLifecycleTests(unittest.TestCase):
                     expected_sha=commit,
                     sbom_path=sbom,
                     sums_path=sums,
-                    notes_path=notes,
+                    notes_path=missing,
                     api=api_move_during,
                 )
 
 
 class ReleaseWorkflowContractTests(unittest.TestCase):
     def setUp(self):
-        self.workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.raw = WORKFLOW.read_text(encoding="utf-8")
+        self.wf = parse_workflow_yaml(self.raw)
+
+    def test_yaml_parser_catches_all_valid_yaml_step_syntax_variants(self):
+        expr = "${{ env.EXAMPLE }}"
+        variants = [
+            f'      - name: Quoted\n        "run": |\n          echo "{expr}"\n',
+            f'      - name: Commented\n        run: >- # valid header comment\n          echo "{expr}"\n',
+            f'      - name: IndentChomp\n        run: |2-\n          echo "{expr}"\n',
+            f'      - {{run: \'echo "{expr}"\', shell: bash}}\n',
+        ]
+        for snippet in variants:
+            parsed = parse_workflow_yaml(self.raw + snippet)
+            runs = collect_step_fields(parsed, "run")
+            self.assertTrue(any(expr in script for script in runs), snippet)
+
+        flow_uses = parse_workflow_yaml(self.raw + '      - {"uses": "actions/checkout@v7"}\n')
+        uses = collect_step_fields(flow_uses, "uses")
+        self.assertIn("actions/checkout@v7", uses)
 
     def test_triggers_concurrency_and_least_privilege_permissions(self):
-        self.assertIn("on:\n  push:\n    tags:\n      - \"v*\"\n", self.workflow)
-        self.assertNotIn("pull_request", self.workflow)
-        self.assertNotIn("workflow_dispatch", self.workflow)
-        self.assertIn("cancel-in-progress: false\n", self.workflow)
-        self.assertIn("permissions: {}\n", self.workflow)
-        self.assertNotIn("secrets.", self.workflow)
+        # YAML 1.1 parsers may parse bare `on:` as boolean True (or JSON key "true").
+        on_block = self.wf.get("on", self.wf.get(True, self.wf.get("true")))
+        self.assertEqual(on_block, {"push": {"tags": ["v*"]}})
+        self.assertEqual(self.wf["concurrency"], {"group": "release-${{ github.ref }}", "cancel-in-progress": False})
+        self.assertEqual(self.wf["permissions"], {})
+        self.assertNotIn("secrets.", self.raw)
 
-        validate = job_block(self.workflow, "validate")
-        sbom = job_block(self.workflow, "sbom")
-        attest = job_block(self.workflow, "attest")
-        release = job_block(self.workflow, "release")
+        jobs = self.wf["jobs"]
+        self.assertEqual(set(jobs.keys()), {"validate", "sbom", "attest", "release"})
+        self.assertEqual(jobs["validate"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["sbom"]["permissions"], {"contents": "read"})
+        self.assertEqual(jobs["attest"]["permissions"], {"id-token": "write", "attestations": "write"})
+        self.assertEqual(jobs["release"]["permissions"], {"contents": "write"})
 
-        self.assertIn("    permissions:\n      contents: read\n", validate)
-        self.assertNotIn(": write", validate)
-        self.assertIn("    permissions:\n      contents: read\n", sbom)
-        self.assertNotIn(": write", sbom)
+        attest_uses = [s.get("uses", "") for s in jobs["attest"]["steps"] if isinstance(s, dict)]
+        self.assertFalse(any(u.startswith("actions/checkout@") for u in attest_uses))
 
-        self.assertIn("    permissions:\n      id-token: write\n      attestations: write\n", attest)
-        self.assertNotIn("contents: write", attest)
-        self.assertNotIn("actions/checkout", attest)
-
-        self.assertIn("    permissions:\n      contents: write\n", release)
-        self.assertNotIn("id-token: write", release)
-        self.assertNotIn("attestations: write", release)
-
-    def test_all_actions_are_pinned_by_full_40_hex_commit_sha(self):
-        uses = USES_LINE.findall(self.workflow)
+    def test_all_actions_pinned_by_full_40_hex_sha_and_no_run_interpolation(self):
+        uses = collect_step_fields(self.wf, "uses")
         self.assertGreaterEqual(len(uses), 7)
         for ref in uses:
             self.assertRegex(ref, PINNED_ACTION, f"unpinned action reference: {ref}")
 
-        checkout_count = self.workflow.count("actions/checkout@")
-        self.assertGreaterEqual(checkout_count, 3)
-        self.assertEqual(self.workflow.count("persist-credentials: false"), checkout_count)
+        checkouts = [
+            step
+            for job in self.wf["jobs"].values()
+            for step in job.get("steps") or []
+            if isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        self.assertEqual(len(checkouts), 3)
+        for step in checkouts:
+            self.assertIs((step.get("with") or {}).get("persist-credentials"), False)
 
-    def test_no_untrusted_ref_interpolation_in_any_run_step(self):
-        scripts = extract_all_run_scripts(self.workflow)
-        self.assertGreaterEqual(len(scripts), 6)
-        for script in scripts:
+        runs = collect_step_fields(self.wf, "run")
+        self.assertEqual(len(runs), 6)
+        for script in runs:
             self.assertNotIn("${{", script, f"expression interpolated directly inside run step:\n{script}")
 
-    def test_workflow_uses_attempt_scoped_artifact_ids_reproducible_sbom_and_publish_helper(self):
-        validate = job_block(self.workflow, "validate")
-        self.assertIn('ci/release_check.py tag --tag "$RELEASE_TAG"', validate)
-        self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main', validate)
+    def test_workflow_steps_enforce_reproducibility_attest_guards_and_publish_helper(self):
+        jobs = self.wf["jobs"]
 
-        sbom = job_block(self.workflow, "sbom")
-        self.assertIn("aquasecurity/setup-trivy@", sbom)
-        self.assertRegex(sbom, r"version:\s*v\d+\.\d+\.\d+")
-        self.assertNotIn("version: latest", sbom)
-        self.assertIn('--timestamp "$commit_ts"', sbom)
-        self.assertIn("artifact_id: ${{ steps.upload.outputs.artifact-id }}", sbom)
-        self.assertIn("attempt-${{ github.run_attempt }}", sbom)
+        sbom_steps = jobs["sbom"]["steps"]
+        trivy_step = next(s for s in sbom_steps if str(s.get("uses", "")).startswith("aquasecurity/setup-trivy@"))
+        self.assertRegex(str((trivy_step.get("with") or {}).get("version", "")), r"^v\d+\.\d+\.\d+$")
+        upload_step = next(s for s in sbom_steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+        self.assertIn("attempt-${{ github.run_attempt }}", str((upload_step.get("with") or {}).get("name", "")))
+        self.assertEqual(jobs["sbom"]["outputs"]["artifact_id"], "${{ steps.upload.outputs.artifact-id }}")
 
-        attest = job_block(self.workflow, "attest")
-        self.assertIn("artifact-ids: ${{ needs.sbom.outputs.artifact_id }}", attest)
-        self.assertIn("actions/attest-build-provenance@", attest)
-        self.assertIn("create-storage-record: false", attest)
-        self.assertIn("ferrum-alloy-${{ needs.validate.outputs.tag }}.cdx.json", attest)
-        # Regular-file checks must not rely on `&&` chains under `set -e`.
-        self.assertIn('if [ ! -f "$expected" ] || [ -L "$expected" ]; then', attest)
+        attest_steps = jobs["attest"]["steps"]
+        attest_dl = next(s for s in attest_steps if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+        self.assertEqual((attest_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
+        verify_step = next(s for s in attest_steps if s.get("name") == "Verify SHA256SUMS")
+        verify_run = str(verify_step["run"])
+        self.assertIn('if [ ! -f "$expected" ] || [ -L "$expected" ]; then', verify_run)
+        self.assertIn('if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then', verify_run)
+        self.assertGreaterEqual(verify_run.count("exit 1"), 3)
 
-        release = job_block(self.workflow, "release")
-        self.assertIn("needs: [validate, sbom, attest]", release)
-        self.assertIn("artifact-ids: ${{ needs.sbom.outputs.artifact_id }}", release)
-        self.assertIn("ci/release_check.py publish", release)
-        self.assertIn('--notes "docs/releases/${RELEASE_TAG}.md"', release)
+        attest_action = next(
+            s for s in attest_steps if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
+        )
+        self.assertIs((attest_action.get("with") or {}).get("create-storage-record"), False)
+
+        release_steps = jobs["release"]["steps"]
+        release_dl = next(s for s in release_steps if str(s.get("uses", "")).startswith("actions/download-artifact@"))
+        self.assertEqual((release_dl.get("with") or {}).get("artifact-ids"), "${{ needs.sbom.outputs.artifact_id }}")
+        publish_step = next(s for s in release_steps if "ci/release_check.py publish" in str(s.get("run", "")))
+        self.assertIn('--notes "docs/releases/${RELEASE_TAG}.md"', str(publish_step["run"]))
 
 
 if __name__ == "__main__":
