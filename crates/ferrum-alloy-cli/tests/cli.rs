@@ -858,28 +858,25 @@ fn diagnose_url_reports_a_refusal_without_details() {
     assert!(error.contains("no report"), "{error}");
 }
 
-#[test]
-fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
+/// Serves one TLS handshake on a local port with `chain` and `key`, and
+/// returns the `https://` URL and the server thread. The client is expected
+/// to reject the certificate, so no request arrives.
+fn serve_tls_once(
+    chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: &rcgen::KeyPair,
+) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{ErrorKind, Read as _};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use rcgen::{CertificateParams, KeyPair};
     use rustls::pki_types::PrivatePkcs8KeyDer;
 
-    // A certificate no platform trust store holds, as from a private CA.
-    let key = KeyPair::generate().unwrap();
-    let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
-    let certificate = params.self_signed(&key).unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(
-            vec![certificate.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
+        .with_single_cert(chain, PrivatePkcs8KeyDer::from(key.serialize_der()).into())
         .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -902,9 +899,20 @@ fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
         let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
         let mut stream = rustls::StreamOwned::new(connection, socket);
         let mut byte = [0; 1];
-        // The client rejects the certificate, so no request arrives.
         assert!(!matches!(stream.read(&mut byte), Ok(1)));
     });
+    (url, server)
+}
+
+#[test]
+fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
+    use rcgen::{CertificateParams, KeyPair};
+
+    // A certificate no platform trust store holds, as from a private CA.
+    let key = KeyPair::generate().unwrap();
+    let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    let certificate = params.self_signed(&key).unwrap();
+    let (url, server) = serve_tls_once(vec![certificate.der().clone()], &key);
     let args = ["diagnose", "--url", &url, "--request-id", "req-7"];
     let output = bin()
         .env(TOKEN_ENV, "a-credential")
@@ -918,6 +926,50 @@ fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
     // reqwest's own message names only the URL; the cause says why.
     assert!(error.contains("invalid peer certificate"), "{error}");
     assert!(!error.contains("a-credential"), "{error}");
+}
+
+#[test]
+fn diagnose_url_never_prints_text_from_the_peer_certificate() {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, SanType};
+
+    // A CA the client is told to trust (honored where the platform verifier
+    // reads `SSL_CERT_FILE`, as on Linux), and a leaf for another name whose
+    // URI subject alternative name carries a credential and a line feed.
+    // Name verification fails, and webpki's message lists the leaf's names.
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = rcgen::Issuer::new(ca_params, ca_key);
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(vec!["other.test".into()]).unwrap();
+    params.subject_alt_names.push(SanType::URI(
+        "https://user:PEER-SECRET@example.test/\nerror: forged line"
+            .try_into()
+            .unwrap(),
+    ));
+    let leaf = params.signed_by(&key, &issuer).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ca_file = dir.path().join("ca.pem");
+    std::fs::write(&ca_file, ca.pem()).unwrap();
+
+    let (url, server) = serve_tls_once(vec![leaf.der().clone(), ca.der().clone()], &key);
+    let output = bin()
+        .env(TOKEN_ENV, "a-credential")
+        .env("SSL_CERT_FILE", &ca_file)
+        .args(["diagnose", "--url", &url, "--request-id", "req-7"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(code(&output), 1);
+    let error = stderr(&output);
+    assert!(error.contains("invalid peer certificate"), "{error}");
+    if cfg!(target_os = "linux") {
+        assert!(error.contains("NotValidForName"), "{error}");
+    }
+    assert!(!error.contains("PEER-SECRET"), "{error}");
+    assert!(!error.contains("forged"), "{error}");
+    assert_eq!(error.trim_end().lines().count(), 1, "{error}");
 }
 
 #[test]

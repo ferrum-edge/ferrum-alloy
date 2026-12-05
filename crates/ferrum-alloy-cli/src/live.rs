@@ -210,19 +210,135 @@ const MAX_CAUSES: usize = 8;
 /// store does not accept, a refused connection, or a timeout, is in the
 /// chain. A cause whose text the message already contains is skipped,
 /// since some layers repeat their source's text.
-fn with_causes(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
+///
+/// A TLS error is described with fixed text ([`describe_tls`]) and ends the
+/// chain: rustls and webpki put peer-supplied certificate data (subject
+/// alternative names, platform verifier messages) into their messages.
+/// Control characters in any other text are escaped, so a cause cannot add
+/// lines to the output.
+fn with_causes(error: &(dyn std::error::Error + 'static)) -> String {
+    let (mut text, tls) = describe(error);
+    if tls {
+        return text;
+    }
     let mut source = error.source();
     for _ in 0..MAX_CAUSES {
         let Some(cause) = source else { break };
-        let cause_text = cause.to_string();
+        let (cause_text, tls) = describe(cause);
         if !cause_text.is_empty() && !text.contains(&cause_text) {
             text.push_str(": ");
             text.push_str(&cause_text);
         }
+        if tls {
+            break;
+        }
         source = cause.source();
     }
     text
+}
+
+/// One error's own text, and whether it is a TLS error. `std::io::Error`
+/// displays the error it wraps but skips it in `source()`, and the TLS
+/// connector nests one `io::Error` in another, so a rustls error is looked
+/// for through every `io::Error` layer.
+fn describe(error: &(dyn std::error::Error + 'static)) -> (String, bool) {
+    match tls_error(error) {
+        Some(tls) => (describe_tls(tls), true),
+        None => (single_line(&error.to_string()), false),
+    }
+}
+
+/// The rustls error that `error` is, or wraps in `io::Error` layers.
+fn tls_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+    let mut current = error;
+    for _ in 0..MAX_CAUSES {
+        if let Some(tls) = current.downcast_ref::<rustls::Error>() {
+            return Some(tls);
+        }
+        current = current.downcast_ref::<std::io::Error>()?.get_ref()?;
+    }
+    None
+}
+
+/// A TLS error without peer-supplied text. Certificate errors keep
+/// rustls's variant name and add a hint for the common ones; other
+/// variants whose messages are fixed keep them; anything that can carry
+/// free text (a platform verifier's message, `General`, revocation-list
+/// errors) is withheld.
+fn describe_tls(error: &rustls::Error) -> String {
+    use rustls::Error as E;
+    match error {
+        E::InvalidCertificate(certificate) => {
+            format!(
+                "invalid peer certificate: {}",
+                certificate_reason(certificate)
+            )
+        }
+        E::AlertReceived(_)
+        | E::InappropriateMessage { .. }
+        | E::InappropriateHandshakeMessage { .. }
+        | E::InvalidMessage(_)
+        | E::NoCertificatesPresented
+        | E::UnsupportedNameType
+        | E::DecryptError
+        | E::EncryptError
+        | E::PeerIncompatible(_)
+        | E::PeerMisbehaved(_)
+        | E::HandshakeNotComplete
+        | E::PeerSentOversizedRecord
+        | E::NoApplicationProtocol
+        | E::FailedToGetCurrentTime
+        | E::FailedToGetRandomBytes => single_line(&error.to_string()),
+        _ => "TLS error (details withheld)".into(),
+    }
+}
+
+// `UnsupportedSignatureAlgorithm` is deprecated but still constructible.
+#[allow(deprecated)]
+fn certificate_reason(error: &rustls::CertificateError) -> &'static str {
+    use rustls::CertificateError as C;
+    match error {
+        C::UnknownIssuer => {
+            "UnknownIssuer (its issuer is not trusted by this machine's trust store)"
+        }
+        C::NotValidForName | C::NotValidForNameContext { .. } => {
+            "NotValidForName (it does not cover the host in the URL)"
+        }
+        C::Expired | C::ExpiredContext { .. } => "Expired",
+        C::NotValidYet | C::NotValidYetContext { .. } => "NotValidYet",
+        C::Revoked => "Revoked",
+        C::UnknownRevocationStatus => "UnknownRevocationStatus",
+        C::ExpiredRevocationList | C::ExpiredRevocationListContext { .. } => {
+            "ExpiredRevocationList"
+        }
+        C::BadEncoding => "BadEncoding",
+        C::BadSignature => "BadSignature",
+        C::UnhandledCriticalExtension => "UnhandledCriticalExtension",
+        C::UnsupportedSignatureAlgorithm
+        | C::UnsupportedSignatureAlgorithmContext { .. }
+        | C::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => {
+            "UnsupportedSignatureAlgorithm"
+        }
+        C::InvalidPurpose | C::InvalidPurposeContext { .. } => "InvalidPurpose",
+        C::InvalidOcspResponse => "InvalidOcspResponse",
+        C::ApplicationVerificationFailure => "ApplicationVerificationFailure",
+        _ => {
+            "rejected by the platform verifier (its message is withheld: it can quote the certificate)"
+        }
+    }
+}
+
+/// `text` with control characters escaped (`\n`, `\u{1b}`, ...).
+fn single_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line
 }
 
 #[cfg(test)]
@@ -337,5 +453,79 @@ mod tests {
             .collect();
         let text = with_causes(&chain(&deep));
         assert!(text.ends_with(&format!("<{MAX_CAUSES}>")), "{text}");
+    }
+
+    /// An error displayed as its text whose source is an `io::Error`.
+    #[derive(Debug)]
+    struct Wrapper(&'static str, std::io::Error);
+
+    impl std::fmt::Display for Wrapper {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Wrapper {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.1)
+        }
+    }
+
+    /// The shape the TLS connector produces: the rustls error in an
+    /// `InvalidData` `io::Error`, itself in an `Other` `io::Error`.
+    fn tls_failure(error: rustls::Error) -> Wrapper {
+        Wrapper(
+            "client error (Connect)",
+            std::io::Error::other(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+        )
+    }
+
+    #[test]
+    fn tls_causes_never_carry_peer_certificate_text() {
+        let peer = "x\nerror: forged line https://user:PEER-SECRET@example.test/";
+        let mismatch =
+            rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForNameContext {
+                expected: rustls::pki_types::ServerName::try_from("service.test")
+                    .unwrap()
+                    .to_owned(),
+                presented: vec![peer.into()],
+            });
+        // The raw message carries the peer's text, line feed included.
+        assert!(mismatch.to_string().contains("PEER-SECRET"));
+        let text = with_causes(&tls_failure(mismatch));
+        assert_eq!(
+            text,
+            "client error (Connect): invalid peer certificate: NotValidForName \
+             (it does not cover the host in the URL)"
+        );
+
+        let unknown = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        assert!(with_causes(&tls_failure(unknown)).ends_with(
+            "invalid peer certificate: UnknownIssuer \
+             (its issuer is not trusted by this machine's trust store)"
+        ));
+
+        for withheld in [
+            rustls::Error::General(peer.into()),
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(rustls::OtherError(
+                std::sync::Arc::new(std::io::Error::other(peer)),
+            ))),
+        ] {
+            let text = with_causes(&tls_failure(withheld));
+            assert!(!text.contains("PEER-SECRET"), "{text}");
+            assert!(text.contains("withheld"), "{text}");
+        }
+
+        // A rustls error at the top of the chain is described the same way.
+        let top = rustls::Error::InvalidCertificate(rustls::CertificateError::Expired);
+        assert_eq!(with_causes(&top), "invalid peer certificate: Expired");
+    }
+
+    #[test]
+    fn causes_cannot_add_lines() {
+        let error = chain(&["sending failed", "bad\nerror: forged\r\u{1b}[2J"]);
+        let text = with_causes(&error);
+        assert_eq!(text, "sending failed: bad\\nerror: forged\\r\\u{1b}[2J");
+        assert!(!text.chars().any(char::is_control), "{text}");
     }
 }

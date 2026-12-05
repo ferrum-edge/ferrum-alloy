@@ -23,6 +23,9 @@ under the [stability policy](docs/release.md#stability-policy).
   reqwest's message, which names only the URL: an untrusted certificate
   (`invalid peer certificate: UnknownIssuer`), a refused connection, or a
   timeout ([#365](https://github.com/ferrum-edge/ferrum-alloy/issues/365)).
+  Certificate errors use fixed descriptions, so names and other text from
+  the server's certificate are never printed, and control characters in a
+  cause are escaped.
   The getting-started guide now says, next to the `https` example, that the
   command trusts only the platform trust store and how to trust a private
   management CA on each platform. `--edge-admin-url` keeps its generic
