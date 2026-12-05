@@ -38,7 +38,7 @@ toml = { workspace = true, features = ["parse", "serde", "display"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-rcgen = { workspace = true, features = ["crypto", "ring"] }
+rcgen = { workspace = true, features = ["crypto", "ring", "pem"] }
 
 [lints]
 workspace = true

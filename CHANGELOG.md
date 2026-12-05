@@ -17,6 +17,27 @@ under the [stability policy](docs/release.md#stability-policy).
   `docs/releases/<tag>.md` (when present as a non-empty regular file, or
   GitHub's generated release notes).
 
+### Fixed
+
+- `ferrum-alloy diagnose --url` now prints the cause of a failed fetch after
+  reqwest's message, which names only the URL: an untrusted certificate
+  (`invalid peer certificate: UnknownIssuer`), a refused connection, or a
+  timeout ([#365](https://github.com/ferrum-edge/ferrum-alloy/issues/365)).
+  Certificate errors use fixed descriptions, so names and other text from
+  the server's certificate are never printed. A private root that the server
+  sends is reported on macOS as `NotTrusted`, and Windows chain trust
+  failures (`CERT_E_CHAINING`, for a private CA's leaf sent without its
+  issuer) as `NotTrusted` with the status name. `UnknownIssuer` names both
+  of its causes: an untrusted issuer, or an intermediate the server did not
+  send. Platform verifier rejections that are not mapped to a named error
+  show only a numeric status when the verifier gives one, because their
+  messages can quote the certificate. Control characters in a cause
+  are escaped.
+  The getting-started guide now says, next to the `https` example, that the
+  command trusts only the platform trust store and how to trust a private
+  management CA on each platform. `--edge-admin-url` keeps its generic
+  transport error.
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Alloy, distributed from Git only as the
