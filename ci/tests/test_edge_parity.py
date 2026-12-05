@@ -66,7 +66,7 @@ class EdgeParityReleaseTests(unittest.TestCase):
             self.assertNotIn("known_divergence", case)
             self.assertNotIn("alloy_client", case)
 
-    def test_all_tested_edge_releases_meet_the_1_0_support_floor(self):
+    def test_all_tested_edge_releases_meet_the_1_x_support_policy(self):
         compatibility = json.loads(COMPATIBILITY.read_text(encoding="utf-8"))
         tested = [entry["release"] for entry in compatibility["edge_support"]["tested"]]
         self.assertGreaterEqual(len(tested), 1)
@@ -74,6 +74,7 @@ class EdgeParityReleaseTests(unittest.TestCase):
             version = edge_parity.release_version(release)
             self.assertIsNotNone(version, release)
             self.assertGreaterEqual(version, (1, 0, 0), release)
+            self.assertLess(version, (2, 0, 0), release)
 
 
 if __name__ == "__main__":

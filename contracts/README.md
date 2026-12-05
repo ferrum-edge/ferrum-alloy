@@ -6,7 +6,7 @@
 | `ferrum-contracts/schemas/diagnostic-ref/v1.schema.json` | `ferrum.diagnostic_ref` v1, JSON Schema 2020-12 | Vendored and pinned from `contracts-edge-1.0.1` (byte-identical to earlier v1 freezes); Alloy validates and binds authenticated lookup records per ADR 0009 |
 | `ferrum-contracts/fixtures/diagnostic-ref/{valid,invalid}/*.json` | Ten selected released lookup record fixtures | Byte-exact from `contracts-edge-1.0.1`; parser, binding, and hosted HTTP fixture tests |
 | `ferrum-contracts/fixtures/service-manifest/{valid,invalid}/*.json` | The shared `ferrum.service_manifest` v1 fixtures | Byte-exact from `contracts-edge-1.0.1`; `pinned_service_manifest_fixtures_match_validate` in `crates/ferrum-alloy-edge/tests/pairing.rs` requires `ServiceManifest` to accept every valid fixture and refuse every invalid one. |
-| `ferrum-contracts/vocabularies/mcp-openapi-bridge.json` | Edge `x-ferrum-mcp` OpenAPI-to-MCP bridge admission vocabulary (`schemas/vocabulary-mcp-openapi-bridge/v1.schema.json` and fixtures) | Byte-exact from `contracts-edge-1.0.1`; `agents::tests::mcp_openapi_bridge_constants_match_the_pinned_vocabulary` checks Alloy's copied constants in `crates/ferrum-alloy-edge/src/agents.rs` against it. |
+| `ferrum-contracts/vocabularies/mcp-openapi-bridge.json` | Edge `x-ferrum-mcp` OpenAPI-to-MCP bridge admission vocabulary (`schemas/vocabulary-mcp-openapi-bridge/v1.schema.json` and fixtures) | Byte-exact from `contracts-edge-1.0.1`; `mcp_openapi_bridge_constants_match_the_pinned_vocabulary` in `crates/ferrum-alloy-edge/tests/pairing.rs` checks Alloy's copied constants in `crates/ferrum-alloy-edge/src/agents.rs` against it. |
 | `fixtures/reports/*.json` | Reports exercising rules r001–r004, r006, and r007 (including an observed Ferrum Edge diagnostic reference), a forged `verified` claim, a newer minor version (1.1), and an unsupported major version (2.0) | Used by `crates/ferrum-alloy-diagnostics/tests` and the CLI tests; `fixtures/reports/gateway-diagnostic-ref.json` is a candidate for upstreaming to ferrum-contracts |
 | `fixtures/reports/*.expected.txt` | Deterministic rendering snapshots | Regenerate with `UPDATE_SNAPSHOTS=1` and review the diff |
 | `fixtures/otlp/*.jsonl` | OTLP/JSON trace exports (Collector `file` exporter format) with Ferrum Edge and Alloy spans | Importer tests |
@@ -43,12 +43,12 @@ while retaining the original qualified owner commit in `coordinated_release`;
 the wire schema is unchanged. The
 vendored files are byte-verified and never edited or line-ending converted
 (`.gitattributes` marks them `-text`). The pairing tests in
-`crates/ferrum-alloy-edge/tests/pairing.rs` and `crates/ferrum-alloy-edge/src/agents.rs`
-verify every vendored file's SHA-256, compare Alloy's gateway error tokens,
-released gateway diagnostic headers, and `x-ferrum-mcp` bridge admission
-constants with the pinned vocabularies, compare the entire diagnostic-report
-schema with the pin except `$id` and `x-contract` (including all descriptions),
-and check the shared Finding fixtures against Alloy's schema and `Finding` type.
+`crates/ferrum-alloy-edge/tests/pairing.rs` verify every vendored file's SHA-256,
+compare Alloy's gateway error tokens, released gateway diagnostic headers, and
+`x-ferrum-mcp` bridge admission constants with the pinned vocabularies, compare
+the entire diagnostic-report schema with the pin except `$id` and `x-contract`
+(including all descriptions), and check the shared Finding fixtures against
+Alloy's schema and `Finding` type.
 
 The pinned token meanings are Edge's release-specific wording. Alloy never
 renders them: rule `alloy.r007` renders the version-neutral explanations in

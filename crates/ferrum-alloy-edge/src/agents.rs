@@ -1727,8 +1727,32 @@ fn decoded_literal_run(run: &str, any_raw: &mut bool) -> String {
     }
 }
 
+/// Internal constants and predicates exposed solely for repository-only
+/// contract pairing tests (`crates/ferrum-alloy-edge/tests/pairing.rs`).
+/// Not part of the covered public API (`docs/release.md`).
+#[doc(hidden)]
+pub mod __mcp_bridge_contract {
+    pub const DOCUMENT_KEYS: &[&str] = super::DOCUMENT_KEYS;
+    pub const ENDPOINT_KEYS: &[&str] = super::ENDPOINT_KEYS;
+    pub const SELECTOR_KEYS: &[&str] = super::SELECTOR_KEYS;
+    pub const LIMIT_KEYS: &[&str] = super::LIMIT_KEYS;
+    pub const OPERATION_KEYS: &[&str] = super::OPERATION_KEYS;
+    pub const ANNOTATION_KEYS: &[&str] = super::ANNOTATION_KEYS;
+    pub const HTTP_METHODS: &[&str] = super::HTTP_METHODS;
+    pub const UNBRIDGED_METHODS: &[&str] = super::UNBRIDGED_METHODS;
+    pub const RESERVED_BRIDGE_HEADER_NAMES: &[&str] = super::RESERVED_BRIDGE_HEADER_NAMES;
+    pub const RESERVED_BRIDGE_HEADER_PREFIXES: &[&str] = super::RESERVED_BRIDGE_HEADER_PREFIXES;
+
+    pub fn limit_ceiling(key: &str) -> Option<u64> {
+        super::limit_ceiling(key)
+    }
+
+    pub fn is_reserved_bridge_header(name: &str) -> bool {
+        super::is_reserved_bridge_header(name)
+    }
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -1745,135 +1769,5 @@ mod tests {
             "x-item~2": { "get": {} }
         });
         assert_eq!(referenced_path_items(&document), ["/x-item~2"]);
-    }
-
-    /// Every `x-ferrum-mcp` admission constant copied in this module matches
-    /// the pinned `contracts/ferrum-contracts/vocabularies/mcp-openapi-bridge.json`
-    /// vocabulary (ferrum-contracts#96).
-    #[test]
-    fn mcp_openapi_bridge_constants_match_the_pinned_vocabulary() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../contracts/ferrum-contracts/vocabularies/mcp-openapi-bridge.json");
-        let vocab: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(
-            vocab["edge_release"].as_str(),
-            Some(crate::contract::EDGE_RELEASE)
-        );
-        assert_eq!(vocab["extension_key"].as_str(), Some(X_FERRUM_MCP));
-
-        let bounds = &vocab["bounds"];
-        assert_eq!(bounds["max_operations"].as_u64(), Some(MAX_TOOLS as u64));
-        assert_eq!(
-            bounds["max_namespace_bytes"].as_u64(),
-            Some(MAX_NAMESPACE_BYTES as u64)
-        );
-        assert_eq!(
-            bounds["max_tool_name_bytes"].as_u64(),
-            Some(MAX_TOOL_NAME_BYTES as u64)
-        );
-        assert_eq!(
-            bounds["max_text_bytes"].as_u64(),
-            Some(MAX_TEXT_BYTES as u64)
-        );
-        assert_eq!(
-            bounds["max_body_limit_bytes"].as_u64(),
-            Some(MAX_BODY_LIMIT_BYTES)
-        );
-        assert_eq!(
-            bounds["max_error_excerpt_limit_bytes"].as_u64(),
-            Some(MAX_ERROR_EXCERPT_LIMIT_BYTES)
-        );
-        assert_eq!(
-            bounds["max_forwarded_request_headers"].as_u64(),
-            Some(MAX_FORWARDED_REQUEST_HEADERS as u64)
-        );
-        assert_eq!(
-            limit_ceiling("max_structured_content_bytes"),
-            Some(MAX_BODY_LIMIT_BYTES)
-        );
-        assert_eq!(
-            limit_ceiling("max_request_body_bytes"),
-            Some(MAX_BODY_LIMIT_BYTES)
-        );
-        assert_eq!(
-            limit_ceiling("max_response_body_bytes"),
-            Some(MAX_BODY_LIMIT_BYTES)
-        );
-        assert_eq!(
-            limit_ceiling("max_error_excerpt_bytes"),
-            Some(MAX_ERROR_EXCERPT_LIMIT_BYTES)
-        );
-
-        let str_set = |value: &Value| -> BTreeSet<String> {
-            value
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| entry.as_str().unwrap().to_owned())
-                .collect()
-        };
-        let slice_set = |slice: &[&str]| -> BTreeSet<String> {
-            slice.iter().map(|entry| (*entry).to_owned()).collect()
-        };
-
-        let keys = &vocab["keys"];
-        assert_eq!(str_set(&keys["document"]), slice_set(DOCUMENT_KEYS));
-        assert_eq!(str_set(&keys["endpoint"]), slice_set(ENDPOINT_KEYS));
-        assert_eq!(str_set(&keys["selector"]), slice_set(SELECTOR_KEYS));
-        assert_eq!(str_set(&keys["limits"]), slice_set(LIMIT_KEYS));
-        assert_eq!(str_set(&keys["operation"]), slice_set(OPERATION_KEYS));
-        assert_eq!(str_set(&keys["annotation"]), slice_set(ANNOTATION_KEYS));
-
-        let bridged: BTreeSet<String> = vocab["bridged_methods"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry.as_str().unwrap().to_ascii_lowercase())
-            .collect();
-        let unbridged = slice_set(UNBRIDGED_METHODS);
-        let all_methods = slice_set(HTTP_METHODS);
-        assert!(bridged.is_disjoint(&unbridged));
-        assert_eq!(&bridged | &unbridged, all_methods);
-
-        let reserved = &vocab["reserved_request_headers"];
-        let canonical_prefixes = str_set(&reserved["prefixes"]);
-        assert_eq!(
-            canonical_prefixes,
-            slice_set(RESERVED_BRIDGE_HEADER_PREFIXES)
-        );
-
-        let mut canonical_names = str_set(&reserved["names"]);
-        for predicate in reserved["other_predicates"].as_array().unwrap() {
-            for name in str_set(&predicate["names"]) {
-                assert!(
-                    is_reserved_bridge_header(&name),
-                    "reserved predicate header {name:?} is not refused"
-                );
-                canonical_names.insert(name);
-            }
-            for prefix in str_set(&predicate["prefixes"]) {
-                let sample = format!("{prefix}sample");
-                assert!(
-                    is_reserved_bridge_header(&sample),
-                    "reserved predicate prefix {prefix:?} is not refused"
-                );
-            }
-        }
-        for name in str_set(&reserved["names"]) {
-            assert!(
-                is_reserved_bridge_header(&name),
-                "reserved header {name:?} is not refused"
-            );
-            assert!(
-                is_reserved_bridge_header(&name.replace('-', "_").to_ascii_uppercase()),
-                "folded reserved header {name:?} is not refused"
-            );
-        }
-        for name in RESERVED_BRIDGE_HEADER_NAMES {
-            assert!(
-                canonical_names.contains(*name),
-                "local RESERVED_BRIDGE_HEADER_NAMES entry {name:?} absent from pinned vocabulary"
-            );
-        }
     }
 }

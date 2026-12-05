@@ -1445,3 +1445,160 @@ fn pinned_service_manifest_fixtures_match_validate() {
         );
     }
 }
+
+/// Every `x-ferrum-mcp` admission constant copied in
+/// `crates/ferrum-alloy-edge/src/agents.rs` matches the pinned
+/// `contracts/ferrum-contracts/vocabularies/mcp-openapi-bridge.json`
+/// vocabulary (ferrum-contracts#96). Lives in this repository-only
+/// integration test so packaged crate unit tests never read outside the crate.
+#[test]
+fn mcp_openapi_bridge_constants_match_the_pinned_vocabulary() {
+    use ferrum_alloy_edge::agents::{
+        self, __mcp_bridge_contract as contract, MAX_BODY_LIMIT_BYTES,
+        MAX_ERROR_EXCERPT_LIMIT_BYTES, MAX_FORWARDED_REQUEST_HEADERS, MAX_NAMESPACE_BYTES,
+        MAX_TEXT_BYTES, MAX_TOOL_NAME_BYTES, MAX_TOOLS, X_FERRUM_MCP,
+    };
+
+    let vocab = pinned_json("vocabularies/mcp-openapi-bridge.json");
+    assert_eq!(
+        vocab["edge_release"].as_str(),
+        Some(ferrum_alloy_edge::contract::EDGE_RELEASE)
+    );
+    assert_eq!(vocab["extension_key"].as_str(), Some(X_FERRUM_MCP));
+
+    let bounds = &vocab["bounds"];
+    assert_eq!(bounds["max_operations"].as_u64(), Some(MAX_TOOLS as u64));
+    assert_eq!(
+        bounds["max_namespace_bytes"].as_u64(),
+        Some(MAX_NAMESPACE_BYTES as u64)
+    );
+    assert_eq!(
+        bounds["max_tool_name_bytes"].as_u64(),
+        Some(MAX_TOOL_NAME_BYTES as u64)
+    );
+    assert_eq!(
+        bounds["max_text_bytes"].as_u64(),
+        Some(MAX_TEXT_BYTES as u64)
+    );
+    assert_eq!(
+        bounds["max_body_limit_bytes"].as_u64(),
+        Some(MAX_BODY_LIMIT_BYTES)
+    );
+    assert_eq!(
+        bounds["max_error_excerpt_limit_bytes"].as_u64(),
+        Some(MAX_ERROR_EXCERPT_LIMIT_BYTES)
+    );
+    assert_eq!(
+        bounds["max_forwarded_request_headers"].as_u64(),
+        Some(MAX_FORWARDED_REQUEST_HEADERS as u64)
+    );
+    assert_eq!(
+        contract::limit_ceiling("max_structured_content_bytes"),
+        Some(MAX_BODY_LIMIT_BYTES)
+    );
+    assert_eq!(
+        contract::limit_ceiling("max_request_body_bytes"),
+        Some(MAX_BODY_LIMIT_BYTES)
+    );
+    assert_eq!(
+        contract::limit_ceiling("max_response_body_bytes"),
+        Some(MAX_BODY_LIMIT_BYTES)
+    );
+    assert_eq!(
+        contract::limit_ceiling("max_error_excerpt_bytes"),
+        Some(MAX_ERROR_EXCERPT_LIMIT_BYTES)
+    );
+
+    let str_set = |value: &serde_json::Value| -> BTreeSet<String> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let slice_set = |slice: &[&str]| -> BTreeSet<String> {
+        slice.iter().map(|entry| (*entry).to_owned()).collect()
+    };
+
+    let keys = &vocab["keys"];
+    assert_eq!(
+        str_set(&keys["document"]),
+        slice_set(contract::DOCUMENT_KEYS)
+    );
+    assert_eq!(
+        str_set(&keys["endpoint"]),
+        slice_set(contract::ENDPOINT_KEYS)
+    );
+    assert_eq!(
+        str_set(&keys["selector"]),
+        slice_set(contract::SELECTOR_KEYS)
+    );
+    assert_eq!(str_set(&keys["limits"]), slice_set(contract::LIMIT_KEYS));
+    assert_eq!(
+        str_set(&keys["operation"]),
+        slice_set(contract::OPERATION_KEYS)
+    );
+    assert_eq!(
+        str_set(&keys["annotation"]),
+        slice_set(contract::ANNOTATION_KEYS)
+    );
+
+    let bridged: BTreeSet<String> = vocab["bridged_methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap().to_ascii_lowercase())
+        .collect();
+    let unbridged = slice_set(contract::UNBRIDGED_METHODS);
+    let all_methods = slice_set(contract::HTTP_METHODS);
+    assert!(bridged.is_disjoint(&unbridged));
+    assert_eq!(&bridged | &unbridged, all_methods);
+    for method in &bridged {
+        assert!(
+            agents::default_annotations(method).is_some(),
+            "bridged method {method:?} lacks default annotations"
+        );
+    }
+
+    let reserved = &vocab["reserved_request_headers"];
+    let canonical_prefixes = str_set(&reserved["prefixes"]);
+    assert_eq!(
+        canonical_prefixes,
+        slice_set(contract::RESERVED_BRIDGE_HEADER_PREFIXES)
+    );
+
+    let mut canonical_names = str_set(&reserved["names"]);
+    for predicate in reserved["other_predicates"].as_array().unwrap() {
+        for name in str_set(&predicate["names"]) {
+            assert!(
+                contract::is_reserved_bridge_header(&name),
+                "reserved predicate header {name:?} is not refused"
+            );
+            canonical_names.insert(name);
+        }
+        for prefix in str_set(&predicate["prefixes"]) {
+            let sample = format!("{prefix}sample");
+            assert!(
+                contract::is_reserved_bridge_header(&sample),
+                "reserved predicate prefix {prefix:?} is not refused"
+            );
+        }
+    }
+    for name in str_set(&reserved["names"]) {
+        assert!(
+            contract::is_reserved_bridge_header(&name),
+            "reserved header {name:?} is not refused"
+        );
+        assert!(
+            contract::is_reserved_bridge_header(&name.replace('-', "_").to_ascii_uppercase()),
+            "folded reserved header {name:?} is not refused"
+        );
+    }
+    for name in contract::RESERVED_BRIDGE_HEADER_NAMES {
+        assert!(
+            canonical_names.contains(*name),
+            "local RESERVED_BRIDGE_HEADER_NAMES entry {name:?} absent from pinned vocabulary"
+        );
+    }
+}

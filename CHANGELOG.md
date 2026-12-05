@@ -28,6 +28,42 @@ From `1.0.0` onward:
 - **Forward-only starter migrations.** Generated PostgreSQL starter migrations
   are forward-only from `1.0.0`.
 
+### Breaking changes (from v0.1.0)
+
+- **Public Rust API hardening (#343):**
+  - Extensible public structs, enums, and structured error variants across
+    `ferrum-alloy`, `ferrum-alloy-telemetry`, `ferrum-alloy-edge`, and
+    `ferrum-alloy-diagnostics` are marked `#[non_exhaustive]` (including
+    `ServiceManifest`, `FieldError`, `ValidationErrors`, `CheckError`,
+    `CheckResult`, `GatewayContext`, `PeerTrust`, `GatewayVerification`, and
+    diagnostics model structs/enums). *Migration:* add wildcard (`..` / `_`)
+    arms when matching public enums, and construct structs via their provided
+    constructors, builders, or `Default::default()` + field updates rather
+    than struct literals.
+  - Removed `AlloyClient::inner()`. *Migration:* send outbound requests via
+    `AlloyClient::request` / `AlloyClient::execute`, or build a separate
+    `reqwest::Client` when Alloy instrumentation and propagation are not
+    wanted.
+  - Replaced `impl<E: std::error::Error> From<E> for CheckError` with
+    `CheckError::from_error` and implemented `std::error::Error` for
+    `CheckError`. *Migration:* replace `.map_err(CheckError::from)` or `?`
+    conversions with `.map_err(CheckError::from_error)`.
+- **JWT validation tightening (#344):** upgraded `jsonwebtoken` to `12.0.0`
+  (`rsa 0.10`, `p256`/`p384` `0.14`); a present non-string `sub` claim is now
+  rejected with `401 Unauthorized` (omitted `sub` remains accepted) and RSA
+  keys shorter than 1,024 bits are refused. *Migration:* ensure issuers emit
+  string `sub` claims (or omit `sub`) and use RSA keys of at least 1,024 bits.
+- **Service manifest `gateway.otel_endpoint` validation (#345):**
+  `ServiceManifest::validate` now refuses uppercase `http://`/`https://`
+  schemes and `@` before the first `/` in `gateway.otel_endpoint`, matching
+  `ferrum.service_manifest` v1. *Migration:* use lowercase `http://` or
+  `https://` schemes and remove any `@`/userinfo from the authority in
+  `ferrum-service.toml`.
+- **Ferrum Edge 1.0+ support floor:** Ferrum Edge `0.x` releases are removed
+  from `docs/compatibility.json` and pre-1.0 Edge `0.9` parity branches are
+  retired. *Migration:* upgrade Ferrum Edge to `v1.0.1` or newer when
+  upgrading to Alloy `1.0.0`.
+
 ### Added
 
 - Support TLS termination and hot reloading on the management listener

@@ -352,7 +352,7 @@ Released producer contracts and qualified consumer slices are distinguished belo
 
 ## Historical re-audits
 
-Item-by-item source re-audits for unsupported releases, moved here unchanged from the revisions section. The current window's source steps are the [v0.9.21 and v0.9.20 re-audits](#revisions-inspected); the v0.9.19 re-audit below moved here when v0.9.19 left the window; the `v0.9.15..v0.9.17` source checklist was never recorded.
+Item-by-item source re-audits for unsupported pre-1.0 releases, moved here unchanged from the revisions section. The current 1.0+ baseline source steps are in the [v1.0.1 re-audit](#revisions-inspected); earlier `0.9.x` re-audits are retained for historical reference.
 
 **v0.9.19 static re-audit (2026-11-03).** Compared the published tags
 `v0.9.17..v0.9.19` item by item (v0.9.18 was tagged but never published, so

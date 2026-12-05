@@ -156,19 +156,17 @@ pub struct GatewayContext {
     /// mapped no Consumer. Edge sends it instead of `X-Consumer-Username`,
     /// never with it.
     pub authenticated_identity: Option<String>,
-    /// The client Edge resolved from `X-Forwarded-For`. Edge forwards the
-    /// chain it received from a trusted proxy with the address it accepted
-    /// the connection from appended (`build_xff_value`), so Alloy repeats
-    /// Edge's resolution (`client_ip::resolve_client_ip_field_lines`) with
+    /// The client Edge resolved from `X-Forwarded-For`. Supported Ferrum Edge
+    /// (`>= v1.0.0`, Edge #7547) appends the address it accepted the
+    /// connection from (`build_xff_value`) or forwards only its direct peer
+    /// whenever it resolves that peer as the client, so Alloy repeats Edge's
+    /// resolution (`client_ip::resolve_client_ip_field_lines`) with
     /// [`EdgePolicyConfig::trusted_proxies`]: walking right to left, the first
     /// address outside the trusted list is the client; a malformed entry
     /// there, or a chain of trusted addresses only, yields Edge's peer, as in
-    /// Edge. With an empty list this is Edge's peer. It is not Edge's resolved
-    /// client when Edge uses `FERRUM_REAL_IP_HEADER`, or when a non-UTF-8
-    /// `X-Forwarded-For` field line holds the malformed entry at the deciding
-    /// boundary (Edge resolves its peer, drops the whole non-UTF-8 field line
-    /// when forwarding, and Alloy can then select an earlier untrusted address
-    /// that survived forwarding).
+    /// Edge. With an empty list this is Edge's peer. Keep
+    /// `trusted_proxies` empty when Edge resolves the client from
+    /// `FERRUM_REAL_IP_HEADER`, which Alloy's parity check does not cover yet.
     pub client_address: Option<IpAddr>,
     /// Edge's immediate peer: the rightmost `X-Forwarded-For` hop, which Edge
     /// writes itself. It is the client only when nothing sits in front of
