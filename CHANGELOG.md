@@ -10,11 +10,12 @@ under the [stability policy](docs/release.md#stability-policy).
 
 - Automated GitHub Release workflow (`.github/workflows/release.yml`) triggered
   on `push: tags: ['v*']` that validates the version tag against `Cargo.toml`,
-  workspace crates, `Cargo.lock`, and `origin/main` reachability, generates
-  `ferrum-alloy-<tag>.cdx.json` (CycloneDX SBOM from `Cargo.lock` via pinned
-  Trivy) and `SHA256SUMS`, publishes a GitHub build provenance attestation for
-  the SBOM, and idempotently publishes the GitHub Release using
-  `docs/releases/<tag>.md` (or `--generate-notes`).
+  workspace crates, `Cargo.lock`, and `origin/main` reachability, generates a
+  reproducible `ferrum-alloy-<tag>.cdx.json` (CycloneDX SBOM from `Cargo.lock`
+  via pinned Trivy) and `SHA256SUMS`, publishes a GitHub build provenance
+  attestation for the SBOM, and idempotently publishes the GitHub Release using
+  `docs/releases/<tag>.md` (when present as a non-empty regular file, or
+  GitHub's generated release notes).
 
 ## [1.0.0] - 2026-12-04
 
