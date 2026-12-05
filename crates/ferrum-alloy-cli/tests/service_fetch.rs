@@ -422,3 +422,44 @@ fn a_report_saved_at_the_limit_from_a_file_also_saves_when_fetched() {
         .unwrap();
     assert!(reread.status.success(), "{reread:?}");
 }
+
+/// Only the note this run's fetch appended can be left out of a saved
+/// copy: a fetched note already in a saved report survives a resave.
+#[test]
+fn resaving_a_fetched_report_keeps_its_fetched_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&report()).unwrap();
+    value["collection"]["method"] = "live_export".into();
+    let (url, server) = serve(value.to_string());
+    let first = dir.path().join("first.json");
+    let output = bin()
+        .args(["diagnose", "--url", &url, "--request-id", "req-1"])
+        .arg("--write-report")
+        .arg(&first)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    // Resave with a credential that occurs in the fetched note.
+    let second = dir.path().join("second.json");
+    let output = bin()
+        .env(TOKEN_ENV, "fetched")
+        .arg("diagnose")
+        .arg("--input")
+        .arg(&first)
+        .arg("--write-report")
+        .arg(&second)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&second).unwrap()).unwrap();
+    assert_eq!(
+        saved["collection"]["notes"],
+        serde_json::json!([
+            "[REDACTED] from the service; the live-export claim was not verified",
+            "read from an offline file; the live-export claim was not verified",
+        ])
+    );
+}

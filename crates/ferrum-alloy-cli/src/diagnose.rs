@@ -98,9 +98,16 @@ fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
 /// short credential that occurs in the fetched note more often than in the
 /// offline note would make the saved copy longer than it was when fetched
 /// reports carried the offline note, and a report near the byte limit could
-/// no longer be saved. In that case the saved copy leaves the fetched note
-/// out (printed output keeps it); rereading the file adds the offline note.
-fn fit_fetched_note(report: &mut serde_json::Value, redactor: &CredentialRedactor) {
+/// no longer be saved. In that case the saved copy leaves out the note that
+/// this run's `--url` parse appended, at `index` (printed output keeps it);
+/// rereading the file adds the offline note. Notes the report already
+/// carried are never removed.
+fn fit_fetched_note(
+    report: &mut serde_json::Value,
+    index: Option<usize>,
+    redactor: &CredentialRedactor,
+) {
+    let Some(index) = index else { return };
     if redactor.redact(FETCHED_LIVE_EXPORT_NOTE).len()
         <= redactor.redact(OFFLINE_LIVE_EXPORT_NOTE).len()
     {
@@ -109,11 +116,11 @@ fn fit_fetched_note(report: &mut serde_json::Value, redactor: &CredentialRedacto
     if let Some(notes) = report
         .pointer_mut("/collection/notes")
         .and_then(serde_json::Value::as_array_mut)
-        && let Some(last) = notes
-            .iter()
-            .rposition(|note| note == FETCHED_LIVE_EXPORT_NOTE)
+        && notes
+            .get(index)
+            .is_some_and(|note| note == FETCHED_LIVE_EXPORT_NOTE)
     {
-        notes.remove(last);
+        notes.remove(index);
     }
 }
 
@@ -182,7 +189,8 @@ fn run_redacted(
             edge_record::parse_observation(&bytes).map_err(|e| CliError::Invalid(e.to_string()))
         })
         .transpose()?;
-    let (mut report, warnings, claimed) = if let Some(path) = &args.input {
+    // The index of the note this run's `--url` parse appended, if any.
+    let (mut report, warnings, claimed, fetched_note) = if let Some(path) = &args.input {
         let bytes = read(path, limits.max_bytes)?;
         let parsed = parse_offline(&bytes, &limits)
             .map_err(|e| CliError::Invalid(format!("{}: {e}", path.display())))?;
@@ -190,6 +198,7 @@ fn run_redacted(
             parsed.report,
             parsed.warnings,
             Some(parsed.claimed_verification),
+            None,
         )
     } else if let Some(path) = &args.otlp {
         let import_limits = ImportLimits::default();
@@ -217,7 +226,7 @@ fn run_redacted(
         // Strict even without --write-report; see the module documentation.
         let report = otlp::import(&text, args.trace_id.as_deref(), collector, &import_limits)
             .map_err(|e| CliError::Invalid(e.to_string()))?;
-        (report, Vec::new(), None)
+        (report, Vec::new(), None, None)
     } else if let Some(base) = &args.url {
         let Some(request_id) = args.request_id.as_deref() else {
             return Err(CliError::Invalid("--url requires --request-id".into()));
@@ -228,10 +237,16 @@ fn run_redacted(
         let bytes = crate::live::fetch(url, token.as_deref(), timeout, limits.max_bytes)?;
         let parsed = parse_fetched(&bytes, &limits)
             .map_err(|e| CliError::Invalid(format!("the live report: {e}")))?;
+        // `parse_fetched` appends the note last, for `live_export` only.
+        let collection = &parsed.report.collection;
+        let fetched_note = (collection.method == CollectionMethod::LiveExport)
+            .then(|| collection.notes.len().checked_sub(1))
+            .flatten();
         (
             parsed.report,
             parsed.warnings,
             Some(parsed.claimed_verification),
+            fetched_note,
         )
     } else if observation.is_some() {
         let report = DiagnosticReport::new(Collection::new(
@@ -239,7 +254,7 @@ fn run_redacted(
             CollectionMethod::OfflineImport,
             Verification::Unverified,
         ));
-        (report, Vec::new(), None)
+        (report, Vec::new(), None, None)
     } else {
         return Err(CliError::Invalid("pass --input, --otlp, or --url".into()));
     };
@@ -264,7 +279,7 @@ fn run_redacted(
         } else {
             let mut value =
                 serde_json::to_value(&report).map_err(|e| CliError::Io(e.to_string()))?;
-            fit_fetched_note(&mut value, redactor);
+            fit_fetched_note(&mut value, fetched_note, redactor);
             redactor.redact_json(&mut value);
             report_bytes(&value, &limits)?
         };
@@ -309,7 +324,7 @@ mod tests {
         let report = |note: &str| serde_json::json!({ "collection": { "notes": ["kept", note] } });
         let saved_len = |value: &serde_json::Value, redactor: &CredentialRedactor| {
             let mut value = value.clone();
-            fit_fetched_note(&mut value, redactor);
+            fit_fetched_note(&mut value, Some(1), redactor);
             redactor.redact_json(&mut value);
             serde_json::to_vec(&value).unwrap().len()
         };
@@ -325,7 +340,7 @@ mod tests {
             "fetched from the service; the li",
             "a-long-unrelated-service-credential",
         ] {
-            let redactor = CredentialRedactor::with_credential(credential);
+            let redactor = CredentialRedactor::new(credential);
             let fetched = saved_len(&report(FETCHED_LIVE_EXPORT_NOTE), &redactor);
             let offline = saved_len(&report(OFFLINE_LIVE_EXPORT_NOTE), &redactor);
             assert!(fetched <= offline, "{credential}: {fetched} > {offline}");
@@ -333,12 +348,15 @@ mod tests {
         // The note stays when redaction does not lengthen it past the
         // offline note, and is dropped (only it) when it would.
         let mut value = report(FETCHED_LIVE_EXPORT_NOTE);
-        fit_fetched_note(
-            &mut value,
-            &CredentialRedactor::with_credential("unrelated"),
-        );
+        fit_fetched_note(&mut value, Some(1), &CredentialRedactor::new("unrelated"));
         assert_eq!(value["collection"]["notes"][1], FETCHED_LIVE_EXPORT_NOTE);
-        fit_fetched_note(&mut value, &CredentialRedactor::with_credential("fetched"));
+        // A matching note the report already carried (not appended by this
+        // run's `--url` parse, or at another index) is kept.
+        let fetched = CredentialRedactor::new("fetched");
+        fit_fetched_note(&mut value, None, &fetched);
+        fit_fetched_note(&mut value, Some(0), &fetched);
+        assert_eq!(value["collection"]["notes"][1], FETCHED_LIVE_EXPORT_NOTE);
+        fit_fetched_note(&mut value, Some(1), &fetched);
         assert_eq!(value["collection"]["notes"], serde_json::json!(["kept"]));
     }
 
