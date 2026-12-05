@@ -71,12 +71,12 @@ jobs:
           desired_releases=$(jq -cn --arg tag "$tag" --arg prev "$prev_tag" \
             '[$tag] + (if $prev != "" then [$prev] else [] end)')
           current_releases=$(jq -ce '[.edge_support.tested[].release]' docs/compatibility.json)
-          if [ "$tag" = "$current" ] && { [ -z "$prev_tag" ] || [ "$desired_releases" = "$current_releases" ]; }; then
+          if [ "$tag" = "$current" ] && [ "$desired_releases" = "$current_releases" ]; then
             echo "Edge support window $current_releases is already up to date."
             exit 0
           fi
-          if [ "$tag" = "$current" ]; then
-            branch="edge-bump/$tag-prev-$prev_tag"
+          if [ -n "$prev_tag" ]; then
+            branch="edge-bump/$tag-$prev_tag"
           else
             branch="edge-bump/$tag"
           fi
@@ -320,8 +320,10 @@ jobs:
           OPEN_PR_SHA: ${{ steps.find.outputs.open_pr_sha }}
         run: |
           set -euo pipefail
-          if [ "$TAG" = "$CURRENT" ]; then
+          if [ "$TAG" = "$CURRENT" ] && [ -n "$PREVIOUS" ]; then
             title="Update Ferrum Edge $TAG support window with $PREVIOUS"
+          elif [ "$TAG" = "$CURRENT" ]; then
+            title="Update Ferrum Edge $TAG support window"
           else
             title="Pin Ferrum Edge $TAG"
           fi
@@ -331,6 +333,7 @@ jobs:
             git switch -c "$BRANCH"
             git commit -am "$title"
             git push origin "HEAD:refs/heads/$BRANCH"
+            expected_sha=$(git rev-parse HEAD)
           else
             # An earlier run pushed this branch; open its pull request (or retry
             # CI dispatch) only if its compatibility.json parses as a single JSON
@@ -338,10 +341,10 @@ jobs:
             # releases this run just verified (array order is significant while
             # object key order is not).
             git fetch --no-tags --depth 1 origin "refs/heads/$BRANCH"
+            expected_sha=$(git rev-parse FETCH_HEAD)
             if [ "$PR_EXISTS" = true ]; then
-              fetched_sha=$(git rev-parse FETCH_HEAD)
-              if [ "$fetched_sha" != "$OPEN_PR_SHA" ]; then
-                echo "::error::$BRANCH moved to $fetched_sha (open PR head was $OPEN_PR_SHA); refusing to dispatch CI."
+              if [ "$expected_sha" != "$OPEN_PR_SHA" ]; then
+                echo "::error::$BRANCH moved to $expected_sha (open PR head was $OPEN_PR_SHA); refusing to dispatch CI."
                 exit 1
               fi
             fi
@@ -369,8 +372,10 @@ jobs:
             {
               echo "## Summary"
               echo
-              if [ "$TAG" = "$CURRENT" ]; then
+              if [ "$TAG" = "$CURRENT" ] && [ -n "$PREVIOUS" ]; then
                 echo "Ferrum Edge $PREVIOUS is now published as the second newest 1.x release alongside baseline $TAG. This draft updates \`edge_support.tested\` to [$TAG, $PREVIOUS] and drops any older entry."
+              elif [ "$TAG" = "$CURRENT" ]; then
+                echo "Only Ferrum Edge $TAG is currently published as a 1.x release. This draft updates \`edge_support.tested\` to [$TAG] and drops any stale entry."
               elif [ -n "$PREVIOUS" ]; then
                 echo "Ferrum Edge $TAG is released. This draft makes it the contract baseline, sets $PREVIOUS as the second supported 1.x release, and drops any older entry."
               else
@@ -409,5 +414,25 @@ jobs:
           fi
 
           # A pull request opened with GITHUB_TOKEN starts no pull_request runs,
-          # so start CI on the branch explicitly.
+          # so start CI on the branch explicitly. GitHub's workflow_dispatch API
+          # accepts branch/tag refs (not raw commit SHAs), so re-verify the
+          # remote branch tip immediately before and after dispatch and cancel
+          # any dispatched run on a mismatched commit if the branch moved.
+          dispatch_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          live_sha=$(git ls-remote origin "refs/heads/$BRANCH" | awk '{print $1}')
+          if [ "$live_sha" != "$expected_sha" ]; then
+            echo "::error::$BRANCH moved to $live_sha before CI dispatch (expected $expected_sha)."
+            exit 1
+          fi
           gh workflow run ci.yml --ref "$BRANCH"
+          after_sha=$(git ls-remote origin "refs/heads/$BRANCH" | awk '{print $1}')
+          if [ "$after_sha" != "$expected_sha" ]; then
+            echo "::error::$BRANCH moved to $after_sha during CI dispatch (expected $expected_sha); cancelling unverified dispatched runs."
+            sleep 3
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$BRANCH&event=workflow_dispatch&created=>=$dispatch_time&per_page=10" \
+              | jq -r --arg sha "$expected_sha" '.workflow_runs[] | select(.head_sha != $sha and (.status == "queued" or .status == "in_progress")) | .id' \
+              | while read -r run_id; do
+                  [ -n "$run_id" ] && gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" || true
+                done
+            exit 1
+          fi
