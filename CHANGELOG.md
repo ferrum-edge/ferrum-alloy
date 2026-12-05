@@ -69,11 +69,11 @@ From `1.0.0` onward:
   `openapi export` now refuses any OpenAPI document (with or without
   `x-ferrum-mcp`) whose Path Items declared directly under `paths` or
   `components.pathItems` include the OpenAPI 3.2 `query` or
-  `additionalOperations` fields (Ferrum Edge also checks resolved `$ref`
-  targets and rejects the whole document with `422 UnsupportedOperationField`).
-  *Migration:* rewrite affected operations using supported OpenAPI Path Item
-  methods (`get`, `put`, `post`, `delete`, `options`, `head`, `patch`, or
-  `trace`).
+  `additionalOperations` fields (when validator or MCP generation is enabled,
+  Ferrum Edge's generators also inspect resolved `$ref` targets and reject the
+  whole document with `422 UnsupportedOperationField`). *Migration:* rewrite
+  affected operations using supported OpenAPI Path Item methods (`get`, `put`,
+  `post`, `delete`, `options`, `head`, `patch`, or `trace`).
 - **Ferrum Edge 1.0+ support floor:** Ferrum Edge `0.x` releases are removed
   from `docs/compatibility.json` and pre-1.0 Edge `0.9` parity branches are
   retired. *Migration:* upgrade Ferrum Edge to `v1.0.1` or newer when

@@ -65,21 +65,17 @@ sorted) and the pinned tag/commit assertion in
 vocabulary copies to match and review any reported drift, including the
 recorded pinned meanings.
 
-The adopted report is byte-identical to the v0.9.11 pin and differs from r2 only
-in `x-contract`. Its `coordinated_release.contracts_tag` records the original
-v0.9.11 freeze, while local `contracts_tag`/`contracts_commit` track this adoption.
-All 12 diagnostic fixtures remain byte-identical. Canonical deployment
-schemas/fixtures are outside this 16-file scope and grant Alloy no deployment
-capability. (The pin has since grown to 29 files: #319 vendored the 12
-`service-manifest` fixtures of the `contracts-edge-0.9.20` tag, and the
-`service-manifest` v1 schema was added from `contracts-edge-0.9.21` for the
-endpoint parity test.) All descriptions outside `$id`/`x-contract`, including historical
-PROPOSED/incomplete-import wording, remain exactly paired with the qualified owner. Current status is in `x-contract`; the
-tagged metadata's prepared/pending-publication text records the pre-publication
-state, superseded by the [actual release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-0.9.11)
-published at 22:41:21 UTC on 2026-10-04. Never rewrite canonical-owned bytes or
-weaken full schema parity to change those descriptions. This adoption updates the
-pin and local metadata together. The current
+Outside `$id` and `x-contract`, the adopted `diagnostic-report` v1 wire schema
+is unchanged from the original `contracts-edge-0.9.11` freeze (including all
+descriptions and historical PROPOSED/incomplete-import wording); `contracts-edge-1.0.1`
+updates `x-contract` provenance and publication metadata to reflect Alloy's
+`v0.1.0` release while preserving `coordinated_release.contracts_tag = "contracts-edge-0.9.11"`,
+and local `contracts_tag`/`contracts_commit` track this adoption. All 12
+diagnostic fixtures remain byte-identical. Canonical deployment schemas and
+fixtures are outside Alloy's adoption scope and grant Alloy no deployment
+capability. Never rewrite canonical-owned bytes or weaken full schema parity
+outside `$id`/`x-contract`. This adoption updates the pin and local metadata
+together. The current
 [contracts-edge-1.0.1 release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.0.1)
 pins Ferrum Edge `v1.0.1` (`a2974b9f1594de32fec3722612f899946486a8ab`) across 35
 vendored files: the two gateway vocabularies, the `mcp-openapi-bridge`

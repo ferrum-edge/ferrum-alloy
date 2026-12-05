@@ -286,20 +286,24 @@ jobs:
           else
             # An earlier run pushed this branch; open its pull request only if
             # its full edge_support.tested matrix and baseline match the
-            # releases this run just verified.
+            # releases this run just verified (compared as parsed JSON so
+            # array order is significant while object key order is not).
             git fetch --no-tags --depth 1 origin "refs/heads/$BRANCH"
-            expected_tested=$(jq -cn \
+            expected_json=$(jq -cn \
               --arg tag "$TAG" --arg commit "$COMMIT" --arg image "$IMAGE" \
               --arg prev "$PREVIOUS" --arg pcommit "$PREV_COMMIT" --arg pimage "$PREV_IMAGE" \
-              '[{release: $tag, source_commit: $commit, image: $image}]
-               + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end)')
-            pushed_edge=$(git show FETCH_HEAD:docs/compatibility.json \
-              | jq -ce '{release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}')
-            expected_edge=$(jq -cn --arg tag "$TAG" --arg commit "$COMMIT" --arg image "$IMAGE" \
-              '{release: $tag, source_commit: $commit, image: $image}')
-            pushed_tested=$(git show FETCH_HEAD:docs/compatibility.json | jq -ce '.edge_support.tested')
-            if [ "$pushed_edge" != "$expected_edge" ] || [ "$pushed_tested" != "$expected_tested" ]; then
-              echo "::error::$BRANCH pins edge=$pushed_edge tested=$pushed_tested, not verified edge=$expected_edge tested=$expected_tested"
+              '{
+                edge: {release: $tag, source_commit: $commit, image: $image},
+                tested: ([{release: $tag, source_commit: $commit, image: $image}]
+                  + (if $prev != "" then [{release: $prev, source_commit: $pcommit, image: $pimage}] else [] end))
+              }')
+            if ! git show FETCH_HEAD:docs/compatibility.json \
+              | jq -e --argjson expected "$expected_json" \
+                '({edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}) == $expected' \
+                > /dev/null; then
+              pushed_summary=$(git show FETCH_HEAD:docs/compatibility.json \
+                | jq -c '{edge: {release: .edge.release, source_commit: .edge.source_commit, image: .edge.image}, tested: .edge_support.tested}')
+              echo "::error::$BRANCH pins $pushed_summary, not verified $expected_json"
               exit 1
             fi
           fi
