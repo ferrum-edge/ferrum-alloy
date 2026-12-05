@@ -25,8 +25,10 @@ under the [stability policy](docs/release.md#stability-policy).
   timeout ([#365](https://github.com/ferrum-edge/ferrum-alloy/issues/365)).
   Certificate errors use fixed descriptions, so names and other text from
   the server's certificate are never printed. A private root that the server
-  sends is reported on macOS as `NotTrusted`. Other platform verifier
-  rejections show only a numeric code when the verifier gives one, because
+  sends is reported on macOS as `NotTrusted`, and Windows chain trust
+  failures (`CERT_E_CHAINING`, for a private CA's leaf sent without its
+  issuer) as `NotTrusted` with the status name. Other platform verifier
+  rejections show only a numeric status when the verifier gives one, because
   their messages can quote the certificate. Control characters in a cause
   are escaped.
   The getting-started guide now says, next to the `https` example, that the

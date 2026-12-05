@@ -928,25 +928,36 @@ fn diagnose_url_names_an_untrusted_certificate_as_the_cause() {
     assert!(!error.contains("a-credential"), "{error}");
 }
 
-#[test]
-fn diagnose_url_says_a_private_root_the_server_sends_is_not_trusted() {
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+/// A private CA and a leaf for 127.0.0.1 it issued, each with its own
+/// name, as a real private CA would issue them.
+fn private_ca_leaf() -> (rcgen::Certificate, rcgen::Certificate, rcgen::KeyPair) {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 
-    // The server sends its leaf and the private root that issued it, which
-    // no platform trust store holds. macOS reports this differently from a
-    // leaf alone (`errSecNotTrusted` instead of a chain failure); both must
-    // say the certificate is not trusted.
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params
+        .distinguished_name
+        .push(DnType::CommonName, "Alloy test private root");
     let ca = ca_params.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(ca_params, ca_key);
     let key = KeyPair::generate().unwrap();
-    let leaf = CertificateParams::new(vec!["127.0.0.1".into()])
-        .unwrap()
-        .signed_by(&key, &issuer)
-        .unwrap();
-    let (url, server) = serve_tls_once(vec![leaf.der().clone(), ca.der().clone()], &key);
+    let mut params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "Alloy test service");
+    params.use_authority_key_identifier_extension = true;
+    let leaf = params.signed_by(&key, &issuer).unwrap();
+    (ca, leaf, key)
+}
+
+/// Runs `diagnose --url` against a server sending `chain`, and returns its
+/// standard error after checking it failed.
+fn diagnose_against(
+    chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: &rcgen::KeyPair,
+) -> String {
+    let (url, server) = serve_tls_once(chain, key);
     let output = bin()
         .env(TOKEN_ENV, "a-credential")
         .args(["diagnose", "--url", &url, "--request-id", "req-7"])
@@ -954,7 +965,17 @@ fn diagnose_url_says_a_private_root_the_server_sends_is_not_trusted() {
         .unwrap();
     server.join().unwrap();
     assert_eq!(code(&output), 1);
-    let error = stderr(&output);
+    stderr(&output)
+}
+
+#[test]
+fn diagnose_url_says_a_private_root_the_server_sends_is_not_trusted() {
+    // The server sends its leaf and the private root that issued it, which
+    // no platform trust store holds. macOS reports this differently from a
+    // leaf alone (`errSecNotTrusted` instead of a chain failure); every
+    // platform must say the certificate is not trusted.
+    let (ca, leaf, key) = private_ca_leaf();
+    let error = diagnose_against(vec![leaf.der().clone(), ca.der().clone()], &key);
     assert!(error.contains("invalid peer certificate"), "{error}");
     assert!(error.contains("not trusted"), "{error}");
     if cfg!(target_os = "macos") {
@@ -963,6 +984,17 @@ fn diagnose_url_says_a_private_root_the_server_sends_is_not_trusted() {
     if cfg!(target_os = "linux") {
         assert!(error.contains("UnknownIssuer"), "{error}");
     }
+}
+
+#[test]
+fn diagnose_url_says_a_private_leaf_sent_without_its_issuer_is_not_trusted() {
+    // The server sends only a leaf from a private CA: no platform can find
+    // its issuer (Windows reports `CERT_E_CHAINING` for this).
+    let (_ca, leaf, key) = private_ca_leaf();
+    let error = diagnose_against(vec![leaf.der().clone()], &key);
+    assert!(error.contains("invalid peer certificate"), "{error}");
+    assert!(error.contains("not trusted"), "{error}");
+    assert!(!error.contains("withheld"), "{error}");
 }
 
 #[test]

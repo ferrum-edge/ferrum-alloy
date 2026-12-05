@@ -355,21 +355,70 @@ const WITHHELD: &str =
 /// settings do not trust, such as a private CA root the server sends.
 const ERR_SEC_NOT_TRUSTED: i64 = -67_843;
 
-/// A platform verifier rejection, from its message, without the message.
-/// The Apple verifier reports errors it does not map as
-/// `"{description}: {code}"`: the description can quote the certificate,
-/// but the trailing `OSStatus` code is a number it adds itself.
-fn platform_reason(message: &str) -> String {
-    let code = message
+/// `CERT_E_CHAINING` (`0x800B010A`): Windows could not build a chain to a
+/// root it trusts, such as for a private CA's leaf sent without its issuer.
+const CERT_E_CHAINING: i32 = 0x800B_010A_u32.cast_signed();
+
+/// `CERT_E_UNTRUSTEDROOT` (`0x800B0109`): Windows built a chain to a root
+/// it does not trust. The platform verifier maps it to `UnknownIssuer`
+/// itself; it is matched here too in case that changes.
+const CERT_E_UNTRUSTEDROOT: i32 = 0x800B_0109_u32.cast_signed();
+
+/// `CERT_E_UNTRUSTEDTESTROOT` (`0x800B010D`): the chain ends in a test root
+/// Windows does not trust.
+const CERT_E_UNTRUSTEDTESTROOT: i32 = 0x800B_010D_u32.cast_signed();
+
+/// The status code a platform verifier appends to a rejection it does not
+/// map to a rustls error. Only the code is read: the description before
+/// it can quote the certificate.
+#[derive(Debug, PartialEq, Eq)]
+enum PlatformStatus {
+    /// Apple: `"{description}: {OSStatus}"`.
+    Apple(i64),
+    /// Windows: the `io::Error` text of an `HRESULT`,
+    /// `"{description} (os error {code})"`.
+    Windows(i32),
+}
+
+fn platform_status(message: &str) -> Option<PlatformStatus> {
+    if let Some(code) = message
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" (os error "))
+        .and_then(|(_, code)| code.parse::<i32>().ok())
+    {
+        return Some(PlatformStatus::Windows(code));
+    }
+    message
         .rsplit_once(": ")
-        .and_then(|(_, code)| code.parse::<i64>().ok());
-    match code {
-        Some(ERR_SEC_NOT_TRUSTED) => {
-            "NotTrusted (it or its issuer is not trusted by this machine's trust settings)".into()
+        .and_then(|(_, code)| code.parse::<i64>().ok())
+        .map(PlatformStatus::Apple)
+}
+
+/// A platform verifier rejection, from its message, without the message:
+/// statuses that mean the chain is not trusted get a fixed description,
+/// other statuses are reported by number, and a message without a status
+/// is withheld.
+fn platform_reason(message: &str) -> String {
+    const NOT_TRUSTED: &str =
+        "NotTrusted (it or its issuer is not trusted by this machine's trust settings)";
+    const NO_CHAIN: &str = "NotTrusted (no chain to a root this machine trusts could be built: \
+                            its issuer is not trusted, or the server did not send it)";
+    const NUMBERED: &str = "(its message is withheld: it can quote the certificate)";
+    match platform_status(message) {
+        Some(PlatformStatus::Apple(ERR_SEC_NOT_TRUSTED)) => NOT_TRUSTED.into(),
+        Some(PlatformStatus::Windows(CERT_E_CHAINING)) => format!("{NO_CHAIN} [CERT_E_CHAINING]"),
+        Some(PlatformStatus::Windows(CERT_E_UNTRUSTEDROOT)) => {
+            format!("{NOT_TRUSTED} [CERT_E_UNTRUSTEDROOT]")
         }
-        Some(code) => format!(
-            "rejected by the platform verifier with code {code} (its message is withheld: it \
-             can quote the certificate)"
+        Some(PlatformStatus::Windows(CERT_E_UNTRUSTEDTESTROOT)) => {
+            format!("{NOT_TRUSTED} [CERT_E_UNTRUSTEDTESTROOT]")
+        }
+        Some(PlatformStatus::Apple(code)) => {
+            format!("rejected by the platform verifier with code {code} {NUMBERED}")
+        }
+        Some(PlatformStatus::Windows(code)) => format!(
+            "rejected by the platform verifier with status 0x{:08X} {NUMBERED}",
+            code.cast_unsigned()
         ),
         None => WITHHELD.into(),
     }
@@ -499,7 +548,10 @@ mod tests {
             .map(|n| &*Box::leak(format!("<{n}>").into_boxed_str()))
             .collect();
         let text = with_causes(&chain(&deep));
-        assert!(text.ends_with(&format!("<{MAX_CAUSES}>")), "{text}");
+        assert!(
+            text.ends_with(&format!("<{MAX_CAUSES}>")),
+            "the chain is cut at the bound"
+        );
     }
 
     /// An error displayed as its text whose source is an `io::Error`.
@@ -559,35 +611,81 @@ mod tests {
             ))),
         ] {
             let text = with_causes(&tls_failure(withheld));
-            assert!(!text.contains("PEER-SECRET"), "{text}");
-            assert!(text.contains("withheld"), "{text}");
+            assert!(!text.contains("PEER-SECRET"), "free text is withheld");
+            assert!(text.contains("withheld"), "says it was withheld");
         }
 
-        // A platform verifier's message is withheld, keeping only a code it
-        // appends, and macOS's untrusted-root rejection gets a description.
+        // A platform verifier's message is withheld, keeping only a status
+        // it appends; statuses meaning the chain is not trusted say so.
         let platform = |message: &str| {
             let other: Box<dyn std::error::Error + Send + Sync> = message.into();
-            rustls::Error::InvalidCertificate(rustls::CertificateError::Other(rustls::OtherError(
-                other.into(),
+            with_causes(&tls_failure(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(other.into())),
             )))
         };
-        let text = with_causes(&tls_failure(platform(
-            "“PEER-SECRET” certificate is not trusted: -67843",
-        )));
+        let not_trusted = "invalid peer certificate: NotTrusted \
+                           (it or its issuer is not trusted by this machine's trust settings)";
+        let text = platform("“PEER-SECRET” certificate is not trusted: -67843");
+        assert!(text.ends_with(not_trusted), "macOS errSecNotTrusted");
+        let text = platform("“PEER-SECRET” is odd: -67999");
         assert!(
             text.ends_with(
-                "invalid peer certificate: NotTrusted \
-             (it or its issuer is not trusted by this machine's trust settings)"
+                "rejected by the platform verifier with code -67999 \
+                 (its message is withheld: it can quote the certificate)"
             ),
-            "{text}"
+            "another macOS status keeps its code"
         );
-        let text = with_causes(&tls_failure(platform("“PEER-SECRET” is odd: -67999")));
-        assert!(text.contains("code -67999"), "{text}");
-        assert!(!text.contains("PEER-SECRET"), "{text}");
-        let text = with_causes(&tls_failure(platform("PEER-SECRET: not a code")));
+        assert!(
+            !text.contains("PEER-SECRET"),
+            "an Apple message is withheld"
+        );
+        let text = platform("PEER-SECRET: not a code");
         assert!(
             !text.contains("PEER-SECRET") && text.contains("withheld"),
-            "{text}"
+            "a message without a code is withheld"
+        );
+
+        // Windows appends the `HRESULT` as `io::Error` does.
+        let windows = |code: u32| {
+            platform(&format!(
+                "PEER-SECRET: some description. (os error {})",
+                code.cast_signed()
+            ))
+        };
+        let text = windows(0x800B_010A);
+        assert!(
+            text.ends_with(
+                "invalid peer certificate: NotTrusted (no chain to a root this machine trusts \
+                 could be built: its issuer is not trusted, or the server did not send it) \
+                 [CERT_E_CHAINING]"
+            ),
+            "CERT_E_CHAINING"
+        );
+        assert!(
+            windows(0x800B_0109).ends_with(&format!("{not_trusted} [CERT_E_UNTRUSTEDROOT]")),
+            "CERT_E_UNTRUSTEDROOT"
+        );
+        assert!(
+            windows(0x800B_010D).ends_with(&format!("{not_trusted} [CERT_E_UNTRUSTEDTESTROOT]")),
+            "CERT_E_UNTRUSTEDTESTROOT"
+        );
+        let text = windows(0x800B_0110);
+        assert!(
+            text.ends_with(
+                "rejected by the platform verifier with status 0x800B0110 \
+                 (its message is withheld: it can quote the certificate)"
+            ),
+            "another Windows status keeps its number"
+        );
+        assert!(
+            !text.contains("PEER-SECRET"),
+            "a Windows message is withheld"
+        );
+        // Text after the status is not a Windows status.
+        let text = platform("PEER-SECRET (os error -2146762486) trailing");
+        assert!(
+            !text.contains("PEER-SECRET") && text.ends_with(WITHHELD),
+            "a status must end the message"
         );
 
         // A rustls error at the top of the chain is described the same way.
@@ -614,6 +712,6 @@ mod tests {
         let error = chain(&["sending failed", "bad\nerror: forged\r\u{1b}[2J"]);
         let text = with_causes(&error);
         assert_eq!(text, "sending failed: bad\\nerror: forged\\r\\u{1b}[2J");
-        assert!(!text.chars().any(char::is_control), "{text}");
+        assert!(!text.chars().any(char::is_control), "no control characters");
     }
 }
