@@ -65,6 +65,13 @@ From `1.0.0` onward:
   `https://` schemes, remove any userinfo `@` from the authority, and include
   an explicit `/` path before any query or fragment containing `@` (for
   example `https://otel.example.com/?contact=ops@example.com`).
+- **OpenAPI 3.2 Path Item rejection in `ferrum-alloy openapi export`:**
+  `openapi export` now refuses any OpenAPI document (with or without
+  `x-ferrum-mcp`) whose Path Item declares the OpenAPI 3.2 `query` or
+  `additionalOperations` fields, matching Ferrum Edge's whole-document
+  rejection (`422 UnsupportedOperationField`). *Migration:* rewrite affected
+  operations using supported OpenAPI Path Item methods (`get`, `put`, `post`,
+  `delete`, `options`, `head`, `patch`, or `trace`).
 - **Ferrum Edge 1.0+ support floor:** Ferrum Edge `0.x` releases are removed
   from `docs/compatibility.json` and pre-1.0 Edge `0.9` parity branches are
   retired. *Migration:* upgrade Ferrum Edge to `v1.0.1` or newer when
@@ -114,9 +121,7 @@ From `1.0.0` onward:
   `X-Forwarded-For` forwarding (ferrum-edge/ferrum-edge#7547) with zero
   recorded divergences; pre-1.0 Edge release labels are refused.
 - Rule `alloy.r001` recognizes Edge's `grpc_post_required` and
-  `request_body_refused_before_*` transaction-log phases as pre-upstream, and
-  `openapi export` refuses documents whose Path Item declares OpenAPI 3.2
-  `query` or `additionalOperations` fields.
+  `request_body_refused_before_*` transaction-log phases as pre-upstream.
 - Fixed the generated `--with jwt` starter integration test template to
   explicitly generate a P-256 key pair (`PKCS_ECDSA_P256_SHA256`) for ES256
   signing, preserving compatibility with `rcgen 0.14.11+` (which changed

@@ -45,9 +45,10 @@ jobs:
           set -euo pipefail
           # Only consider published, non-draft, non-prerelease Edge 1.x
           # releases under Alloy 1.x's 1.x-only support policy (never propose 2.x).
-          tag=$(gh api --paginate "repos/$EDGE_REPO/releases?per_page=100" \
+          releases=$(gh api --paginate "repos/$EDGE_REPO/releases?per_page=100" \
             --jq '.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test("^v1\\.[0-9]+\\.[0-9]+$"))) | .tag_name' \
-            | sort -V | tail -n 1)
+            | sort -V)
+          tag=$(printf '%s\n' "$releases" | tail -n 1)
           if [ -z "$tag" ]; then
             echo "No published Ferrum Edge 1.x release found."
             exit 0
@@ -61,6 +62,11 @@ jobs:
           if [ "$tag" = "$current" ] || [ "$newest" != "$tag" ]; then
             echo "Edge $tag is not newer than the baseline $current."
             exit 0
+          fi
+          prev_tag=$(printf '%s\n' "$releases" | awk -v t="$tag" '$0 != t' | tail -n 1)
+          if [ -n "$prev_tag" ] && ! [[ "$prev_tag" =~ ^v1\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected previous Edge release tag: $prev_tag"
+            exit 1
           fi
           branch="edge-bump/$tag"
           # A branch without a pull request (an earlier run that failed after
@@ -76,67 +82,93 @@ jobs:
             existing=true
           fi
 
-          commit=$(gh api "repos/$EDGE_REPO/commits/$tag" --jq .sha)
-          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Unexpected commit for $tag: $commit"
-            exit 1
-          fi
-
-          # The multi-arch index digest of the published tag. A release whose
-          # image is not pushed yet (404) is picked up by a later run; any other
-          # registry answer fails the run.
+          # Resolves a published Edge tag to its source commit and Cosign-verified
+          # multi-arch Docker Hub index digest. Exits 0 (deferring to a later run)
+          # if the image is not pushed yet (404).
           scope="repository:$EDGE_IMAGE_REPO:pull"
           token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=$scope" | jq -er .token)
-          status=$(curl -sS --head -o /dev/null -D "$RUNNER_TEMP/manifest-headers" -w '%{http_code}' \
-            -H "Authorization: Bearer $token" \
-            -H "Accept: application/vnd.oci.image.index.v1+json" \
-            -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://registry-1.docker.io/v2/$EDGE_IMAGE_REPO/manifests/$tag")
-          case "$status" in
-            200) ;;
-            404)
-              echo "::notice::$EDGE_IMAGE_REPO:$tag is not published yet."
-              exit 0
-              ;;
-            *)
-              echo "::error::Docker Hub answered HTTP $status for $EDGE_IMAGE_REPO:$tag"
+          resolve_and_verify() {
+            local rtag="$1"
+            local rcommit rstatus rheaders rmedia rdigest ridentity
+            rcommit=$(gh api "repos/$EDGE_REPO/commits/$rtag" --jq .sha)
+            if ! [[ "$rcommit" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Unexpected commit for $rtag: $rcommit"
               exit 1
-              ;;
-          esac
-          headers=$(tr -d '\r' < "$RUNNER_TEMP/manifest-headers")
-          media=$(awk -F': ' 'tolower($1) == "content-type" { print $2 }' <<<"$headers")
-          digest=$(awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }' <<<"$headers")
-          case "$media" in
-            application/vnd.oci.image.index.v1+json* | application/vnd.docker.distribution.manifest.list.v2+json*) ;;
-            *)
-              echo "::error::$EDGE_IMAGE_REPO:$tag is not a multi-arch index: $media"
+            fi
+            rstatus=$(curl -sS --head -o /dev/null -D "$RUNNER_TEMP/manifest-headers-$rtag" -w '%{http_code}' \
+              -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json" \
+              -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://registry-1.docker.io/v2/$EDGE_IMAGE_REPO/manifests/$rtag")
+            case "$rstatus" in
+              200) ;;
+              404)
+                echo "::notice::$EDGE_IMAGE_REPO:$rtag is not published yet."
+                exit 0
+                ;;
+              *)
+                echo "::error::Docker Hub answered HTTP $rstatus for $EDGE_IMAGE_REPO:$rtag"
+                exit 1
+                ;;
+            esac
+            rheaders=$(tr -d '\r' < "$RUNNER_TEMP/manifest-headers-$rtag")
+            rmedia=$(awk -F': ' 'tolower($1) == "content-type" { print $2 }' <<<"$rheaders")
+            rdigest=$(awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }' <<<"$rheaders")
+            case "$rmedia" in
+              application/vnd.oci.image.index.v1+json* | application/vnd.docker.distribution.manifest.list.v2+json*) ;;
+              *)
+                echo "::error::$EDGE_IMAGE_REPO:$rtag is not a multi-arch index: $rmedia"
+                exit 1
+                ;;
+            esac
+            if ! [[ "$rdigest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Unexpected digest for $EDGE_IMAGE_REPO:$rtag: $rdigest"
               exit 1
-              ;;
-          esac
-          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Unexpected digest for $EDGE_IMAGE_REPO:$tag: $digest"
-            exit 1
-          fi
+            fi
+            # The tag is mutable; the digest is trusted only when Edge's release
+            # workflow signed it (keyless Cosign) for this tag and source commit.
+            ridentity="https://github.com/$EDGE_REPO/.github/workflows/release.yml@refs/tags/$rtag"
+            if ! cosign verify "$EDGE_IMAGE_REPO@$rdigest" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity "$ridentity" \
+              --certificate-github-workflow-repository "$EDGE_REPO" \
+              --certificate-github-workflow-sha "$rcommit" \
+              > "$RUNNER_TEMP/cosign-verify-$rtag.json"; then
+              echo "::error::$EDGE_IMAGE_REPO@$rdigest has no valid signature from $ridentity"
+              exit 1
+            fi
+            echo "Cosign verified $EDGE_IMAGE_REPO@$rdigest (signed by $ridentity at $rcommit)."
+            RESOLVED_COMMIT="$rcommit"
+            RESOLVED_IMAGE="$EDGE_IMAGE_REPO@$rdigest"
+          }
 
-          # The tag is mutable; the digest is trusted only when Edge's release
-          # workflow signed it (keyless Cosign) for this tag and source commit.
-          identity="https://github.com/$EDGE_REPO/.github/workflows/release.yml@refs/tags/$tag"
-          if ! cosign verify "$EDGE_IMAGE_REPO@$digest" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            --certificate-identity "$identity" \
-            --certificate-github-workflow-repository "$EDGE_REPO" \
-            --certificate-github-workflow-sha "$commit" \
-            > "$RUNNER_TEMP/cosign-verify.json"; then
-            echo "::error::$EDGE_IMAGE_REPO@$digest has no valid signature from $identity"
-            exit 1
+          resolve_and_verify "$tag"
+          commit="$RESOLVED_COMMIT"
+          image="$RESOLVED_IMAGE"
+
+          # Resolve the true second-newest published 1.x release so a multi-release
+          # gap (e.g. v1.0.2 and v1.0.3 both shipping before Alloy bumps) never
+          # skips the intermediate release.
+          prev_commit=""
+          prev_image=""
+          if [ -n "$prev_tag" ]; then
+            if [ "$prev_tag" = "$current" ]; then
+              prev_commit=$(jq -er .edge.source_commit docs/compatibility.json)
+              prev_image=$(jq -er .edge.image docs/compatibility.json)
+            else
+              resolve_and_verify "$prev_tag"
+              prev_commit="$RESOLVED_COMMIT"
+              prev_image="$RESOLVED_IMAGE"
+            fi
           fi
-          echo "Cosign verified $EDGE_IMAGE_REPO@$digest (signed by $identity at $commit)."
 
           {
             echo "tag=$tag"
-            echo "previous=$current"
+            echo "previous=$prev_tag"
+            echo "previous_commit=$prev_commit"
+            echo "previous_image=$prev_image"
             echo "commit=$commit"
-            echo "image=$EDGE_IMAGE_REPO@$digest"
+            echo "image=$image"
             echo "branch=$branch"
             echo "existing=$existing"
           } >> "$GITHUB_OUTPUT"
@@ -147,6 +179,9 @@ jobs:
           TAG: ${{ steps.find.outputs.tag }}
           COMMIT: ${{ steps.find.outputs.commit }}
           IMAGE: ${{ steps.find.outputs.image }}
+          PREV_TAG: ${{ steps.find.outputs.previous }}
+          PREV_COMMIT: ${{ steps.find.outputs.previous_commit }}
+          PREV_IMAGE: ${{ steps.find.outputs.previous_image }}
         shell: python
         run: |
           import json
@@ -174,7 +209,13 @@ jobs:
           old = {key: pairing["edge"][key] for key in ("release", "source_commit", "image")}
           new = {"release": os.environ["TAG"], "source_commit": os.environ["COMMIT"], "image": os.environ["IMAGE"]}
           old_tested = pairing["edge_support"]["tested"]
-          tested = [new, old]
+          tested = [new]
+          if os.environ.get("PREV_TAG"):
+              tested.append({
+                  "release": os.environ["PREV_TAG"],
+                  "source_commit": os.environ["PREV_COMMIT"],
+                  "image": os.environ["PREV_IMAGE"],
+              })
           pairing["edge"].update(new)
           pairing["edge_support"]["tested"] = tested
           path.write_text(json.dumps(pairing, indent=2) + "\n")
