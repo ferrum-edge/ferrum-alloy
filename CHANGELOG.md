@@ -13,10 +13,14 @@ under the [stability policy](docs/release.md#stability-policy).
   `v1.0.0`). `ferrum-alloy`, `ferrum-alloy-telemetry`, `ferrum-alloy-edge`,
   `ferrum-alloy-diagnostics` and `ferrum-alloy-cli` are `publish = true`; a new
   `crates-io` job in `.github/workflows/release.yml` publishes them after the
-  GitHub Release with the organization secret `CARGO_REGISTRY_TOKEN`, through
-  `ci/publish_crates.py`, which checks the tag version, skips versions already
-  on crates.io (so a re-run resumes) and lets `cargo publish` order and verify
-  the crates. `ferrum-alloy` now declares
+  GitHub Release with the organization secret `CARGO_REGISTRY_TOKEN`. A
+  secretless `crates-package` job first builds each crate from its package
+  (the GitHub Release waits for it) and `crates-attest` attests the `.crate`
+  archives; `crates-io` then uploads with `--no-verify`, only archives
+  byte-identical to the attested ones. `ci/publish_crates.py` checks the tag
+  version, skips a version already on crates.io only when its checksum
+  matches (failing on a yanked or foreign one), so a re-run resumes, and waits
+  until every version is in the index. `ferrum-alloy` now declares
   `PolyForm-Noncommercial-1.0.0 AND Apache-2.0 AND MIT AND BSD-3-Clause` for
   its bundled Swagger UI, `deny.toml` allows the PolyForm license for the five
   published crates, and the `Package dry run` CI job packages them with

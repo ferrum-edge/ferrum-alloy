@@ -22,7 +22,8 @@ edition = "2024"
 rust-version = "1.94"
 license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/ferrum-edge/ferrum-alloy"
-# Git-only distribution: nothing is published to a registry (docs/release.md).
+# Private by default (examples, fuzz). The five library and CLI crates set
+# `publish = true` and go to crates.io from release.yml (docs/release.md).
 publish = false
 
 [workspace.dependencies]

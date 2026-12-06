@@ -1890,11 +1890,18 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual(re.findall(r"secrets\.[A-Za-z0-9_]+", self.raw), ["secrets.CARGO_REGISTRY_TOKEN"])
 
         jobs = self.wf["jobs"]
-        self.assertEqual(set(jobs.keys()), {"validate", "sbom", "attest", "release", "crates-io"})
+        self.assertEqual(
+            set(jobs.keys()),
+            {"validate", "sbom", "attest", "release", "crates-package", "crates-attest", "crates-io"},
+        )
         self.assertEqual(jobs["validate"]["permissions"], {"contents": "read"})
         self.assertEqual(jobs["sbom"]["permissions"], {"contents": "read"})
         self.assertEqual(jobs["attest"]["permissions"], {"id-token": "write", "attestations": "write"})
         self.assertEqual(jobs["release"]["permissions"], {"contents": "write"})
+        self.assertEqual(jobs["crates-package"]["permissions"], {"contents": "read"})
+        self.assertEqual(
+            jobs["crates-attest"]["permissions"], {"id-token": "write", "attestations": "write"}
+        )
         self.assertEqual(jobs["crates-io"]["permissions"], {"contents": "read"})
 
         attest_uses = [s.get("uses", "") for s in jobs["attest"]["steps"] if isinstance(s, dict)]
@@ -1902,7 +1909,7 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
 
     def test_all_actions_pinned_by_full_40_hex_sha_and_no_run_interpolation(self):
         uses = collect_step_fields(self.wf, "uses")
-        self.assertEqual(len(uses), 12)
+        self.assertEqual(len(uses), 18)
         for ref in uses:
             self.assertRegex(ref, PINNED_ACTION, f"unpinned action reference: {ref}")
 
@@ -1912,12 +1919,12 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             for step in job.get("steps") or []
             if isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/checkout@")
         ]
-        self.assertEqual(len(checkouts), 4)
+        self.assertEqual(len(checkouts), 5)
         for step in checkouts:
             self.assertIs((step.get("with") or {}).get("persist-credentials"), False)
 
         runs = collect_step_fields(self.wf, "run")
-        self.assertEqual(len(runs), 8)
+        self.assertEqual(len(runs), 10)
         for script in runs:
             self.assertNotIn("${{", script, f"expression interpolated directly inside run step:\n{script}")
 
@@ -2106,7 +2113,9 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(jobs["release"]["needs"], ["validate", "sbom", "attest"])
+        self.assertEqual(
+            jobs["release"]["needs"], ["validate", "sbom", "attest", "crates-package", "crates-attest"]
+        )
         self.assertEqual(
             jobs["release"]["concurrency"],
             {"group": "release-publish", "cancel-in-progress": False, "queue": "max"},
@@ -2149,8 +2158,9 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
     def test_crates_io_job_publishes_last_with_a_step_scoped_token(self):
         job = self.wf["jobs"]["crates-io"]
         # Last: a crates.io version is permanent, so it goes out only after
-        # the GitHub Release did.
-        self.assertEqual(job["needs"], ["validate", "release"])
+        # the GitHub Release did, and only archives crates-package verified
+        # and crates-attest attested.
+        self.assertEqual(job["needs"], ["validate", "release", "crates-package", "crates-attest"])
         self.assertEqual(
             job["concurrency"],
             {"group": "crates-io-publish", "cancel-in-progress": False, "queue": "max"},
@@ -2168,11 +2178,45 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
             },
         )
         self.assertIn(
-            'python3 -I ci/publish_crates.py --expect-version "$RELEASE_VERSION"', publish["run"]
+            'python3 -I ci/publish_crates.py --expect-version "$RELEASE_VERSION" '
+            '--archives "$RUNNER_TEMP/crate-archives"',
+            publish["run"],
+        )
+        self.assertNotIn("--dry-run", publish["run"])
+        download = steps[-2]
+        self.assertTrue(str(download.get("uses", "")).startswith("actions/download-artifact@"))
+        self.assertEqual(
+            download["with"],
+            {
+                "artifact-ids": "${{ needs.crates-package.outputs.artifact_id }}",
+                "path": "${{ runner.temp }}/crate-archives",
+            },
         )
         # The token step is the job's last: nothing runs after it with the
         # registry credentials still in the cargo environment.
         self.assertIs(steps[-1], publish)
+
+    def test_crates_are_built_and_attested_without_the_token(self):
+        # Verifying a package builds it, which runs dependency build scripts
+        # and proc macros; that happens where no secret exists.
+        jobs = self.wf["jobs"]
+        package, attest = jobs["crates-package"], jobs["crates-attest"]
+        self.assertEqual(package["needs"], "validate")
+        self.assertEqual(attest["needs"], ["validate", "crates-package"])
+        for job in (package, attest):
+            self.assertNotIn("secrets.", json.dumps(job))
+        verify = next(s for s in package["steps"] if "publish_crates.py" in str(s.get("run", "")))
+        self.assertIn(
+            'python3 -I ci/publish_crates.py --dry-run --expect-version "$RELEASE_VERSION" '
+            "--package-dir crate-archives",
+            verify["run"],
+        )
+        self.assertEqual(verify["env"], {"RELEASE_VERSION": "${{ needs.validate.outputs.version }}"})
+        self.assertEqual(package["outputs"], {"artifact_id": "${{ steps.upload.outputs.artifact-id }}"})
+        attest_uses = [str(s.get("uses", "")) for s in attest["steps"]]
+        self.assertFalse(any(u.startswith("actions/checkout@") for u in attest_uses))
+        provenance = next(s for s in attest["steps"] if "attest-build-provenance" in str(s.get("uses")))
+        self.assertEqual(provenance["with"]["subject-path"], "crate-archives/*.crate")
 
     def test_only_the_library_and_cli_crates_are_publishable(self):
         metadata = json.loads(
@@ -2188,7 +2232,9 @@ class ReleaseWorkflowContractTests(unittest.TestCase):
         publishable = sorted(
             p["name"]
             for p in metadata["packages"]
-            if p["id"] in members and p.get("publish") != []
+            # The helper's own rule: any registry, or a list naming crates-io.
+            if p["id"] in members
+            and (p.get("publish") is None or "crates-io" in p["publish"])
         )
         self.assertEqual(
             publishable,
