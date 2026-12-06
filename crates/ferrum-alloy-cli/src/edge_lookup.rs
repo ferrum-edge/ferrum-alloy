@@ -64,7 +64,7 @@ impl CredentialRedactor {
     }
 
     #[cfg(test)]
-    fn new(raw: &str) -> Self {
+    pub(crate) fn new(raw: &str) -> Self {
         let mut redactor = Self {
             credentials: Vec::new(),
         };

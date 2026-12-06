@@ -7,7 +7,7 @@ use ferrum_alloy_diagnostics::model::{
     ObservationKind, Owner, Producer, ProducerKind, Scope, SourceScope, SpanRef, Trust,
     Verification,
 };
-use ferrum_alloy_diagnostics::parse::{Limits, ReportError, parse_offline};
+use ferrum_alloy_diagnostics::parse::{Limits, ReportError, parse_fetched, parse_offline};
 use ferrum_alloy_diagnostics::render::render_text;
 use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
 use ferrum_alloy_diagnostics::{Finding, ParsedReport};
@@ -250,6 +250,63 @@ fn verified_rejection_report(with_service_span: bool) -> DiagnosticReport {
         report.observations.push(service);
     }
     report
+}
+
+const OFFLINE_NOTE: &str = "read from an offline file; the live-export claim was not verified";
+const FETCHED_NOTE: &str = "fetched from the service; the live-export claim was not verified";
+
+#[test]
+fn live_export_provenance_note_names_where_the_report_came_from() {
+    let bytes = serde_json::to_vec(&verified_rejection_report(true)).unwrap();
+
+    let offline = parse_offline(&bytes, &Limits::default()).unwrap();
+    let fetched = parse_fetched(&bytes, &Limits::default()).unwrap();
+
+    // Both readers downgrade identically; only the provenance wording differs.
+    for parsed in [&offline, &fetched] {
+        assert_eq!(parsed.claimed_verification, Verification::Verified);
+        assert_eq!(
+            parsed.report.collection.verification,
+            Verification::Unverified
+        );
+        assert_eq!(
+            parsed.report.collection.method,
+            CollectionMethod::LiveExport
+        );
+        assert!(
+            parsed
+                .report
+                .observations
+                .iter()
+                .all(|o| o.trust == Trust::Unverified)
+        );
+    }
+    assert_eq!(offline.report.collection.notes, [OFFLINE_NOTE]);
+    assert_eq!(fetched.report.collection.notes, [FETCHED_NOTE]);
+    assert!(
+        offline
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("offline input cannot be authenticated")),
+        "{:?}",
+        offline.warnings
+    );
+    assert!(
+        fetched
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("fetched input cannot be authenticated")),
+        "{:?}",
+        fetched.warnings
+    );
+    assert_eq!(offline.warnings.len(), fetched.warnings.len());
+
+    // A fetched report that is not a live export gets no provenance note.
+    let mut offline_import = verified_rejection_report(false);
+    offline_import.collection.method = CollectionMethod::OfflineImport;
+    let bytes = serde_json::to_vec(&offline_import).unwrap();
+    let parsed = parse_fetched(&bytes, &Limits::default()).unwrap();
+    assert!(parsed.report.collection.notes.is_empty());
 }
 
 #[test]

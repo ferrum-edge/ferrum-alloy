@@ -19,9 +19,22 @@ under the [stability policy](docs/release.md#stability-policy).
 - `ferrum_alloy_edge::export::gitforgeops_broker_slots`, `BrokerSlot`, and
   `GITFORGEOPS_REQUIRED_PLACEHOLDER`: the GitForgeOps credential-broker slots
   a generated tree requires.
+- `ferrum_alloy_diagnostics::parse_fetched` (also `parse::parse_fetched`):
+  parses a report just fetched from a running service. It checks and
+  downgrades exactly as `parse_offline` does; only the provenance note and
+  the verification warning name the source. The two notes are public as
+  `parse::OFFLINE_LIVE_EXPORT_NOTE` and `parse::FETCHED_LIVE_EXPORT_NOTE`.
 
 ### Fixed
 
+- `ferrum-alloy diagnose --url` no longer labels the live report it just
+  fetched as "read from an offline file". The report is still treated as
+  unverified; its collection note now reads "fetched from the service; the
+  live-export claim was not verified". A saved report read
+  with `--input` keeps the offline-file note. A report saved with
+  `--write-report` never needs more room than it did with the old note. If
+  redacting the credential would lengthen the fetched note past the
+  offline one, the saved copy leaves the note out (#363).
 - `ferrum-alloy edge export --format gitforgeops` writes the `otel_tracing`
   plugin's `endpoint` as the broker placeholder
   `${gh-env-secret:alloc=require}` instead of the literal
@@ -31,9 +44,6 @@ under the [stability policy](docs/release.md#stability-policy).
   `EndpointUrl`), so a tree for a manifest with an OTLP endpoint validated but
   could never be applied without hand edits. Trees without an endpoint, and
   the Edge file-mode export, are unchanged (#366).
-
-### Fixed
-
 - `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION`
   set to `gzip` or `zstd` now fails startup of Alloy's OTLP pipeline, with an
   error that names the variable, when the exporter's codec is not compiled in,
@@ -62,9 +72,6 @@ under the [stability policy](docs/release.md#stability-policy).
   - Unsetting the general variable, when the traces variable is unset or
     empty, selects uncompressed export.
   - To compress, enable the codec feature (#361).
-
-### Fixed
-
 - `ferrum-alloy diagnose --url` now prints the cause of a failed fetch after
   reqwest's message, which names only the URL: an untrusted certificate
   (`invalid peer certificate: UnknownIssuer`), a refused connection, or a
@@ -83,17 +90,11 @@ under the [stability policy](docs/release.md#stability-policy).
   command trusts only the platform trust store and how to trust a private
   management CA on each platform. `--edge-admin-url` keeps its generic
   transport error.
-
-### Fixed
-
 - The README quick start and the "By hand" path in `docs/getting-started.md`
   now list every dependency the snippet needs: `axum = "0.8"` and `tokio` with
   `macros` and `rt-multi-thread`, next to `ferrum-alloy`. Alloy does not
   re-export Axum or Tokio, so the documented snippet did not compile with the
   `ferrum-alloy` dependency alone (#362).
-
-### Fixed
-
 - `docs/agent-tools.md` now says that the exported `x-ferrum-mcp` selection
   governs a direct Edge import only. Ferrum Nexus strips it, with any
   embedded `x-ferrum-plugins`, from the document it submits to the gateway
@@ -105,9 +106,6 @@ under the [stability policy](docs/release.md#stability-policy).
   A new "Publishing through Ferrum Nexus" section says how to carry the
   service's selection over. The `--with openapi` starter README says the
   same (#367).
-
-### Fixed
-
 - `docs/configuration.md` now gives the real close time for
   `body_read_stall_timeout_ms` and `write_stall_timeout_ms`. A stall is still
   usually detected and counted about one to one and a half times the value

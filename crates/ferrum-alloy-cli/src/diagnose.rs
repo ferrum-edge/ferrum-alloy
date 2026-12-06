@@ -2,7 +2,9 @@
 //!
 //! Deterministic rules only, and no external AI service. The only network
 //! access is `--url` (a service report) and `--edge-admin-url` (one G01
-//! record). Reports are always read with `parse_offline`. Only an admin
+//! record). Reports are always read untrusted: a file with `parse_offline`,
+//! a `--url` response with `parse_fetched`, which differ only in the
+//! provenance note and the verification warning. Only an admin
 //! record bound to a separate explicit client observation can authenticate
 //! a gateway record finding (ADR 0009).
 //!
@@ -20,7 +22,9 @@ use ferrum_alloy_diagnostics::model::{
     Collection, CollectionMethod, DiagnosticReport, Producer, ProducerKind, Verification,
 };
 use ferrum_alloy_diagnostics::otlp::{self, ImportLimits};
-use ferrum_alloy_diagnostics::parse::{Limits, parse_offline};
+use ferrum_alloy_diagnostics::parse::{
+    FETCHED_LIVE_EXPORT_NOTE, Limits, OFFLINE_LIVE_EXPORT_NOTE, parse_fetched, parse_offline,
+};
 use ferrum_alloy_diagnostics::render::render_text;
 use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
 
@@ -88,6 +92,38 @@ fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
     read_regular_file_bounded(path, max).map_err(|e| invalid(path, e))
 }
 
+/// Keeps a saved fetched report within the room the offline note needed.
+/// The fetched note is no longer than the offline note, but redaction
+/// replaces each occurrence of a credential with a ten-byte marker, so a
+/// short credential that occurs in the fetched note more often than in the
+/// offline note would make the saved copy longer than it was when fetched
+/// reports carried the offline note, and a report near the byte limit could
+/// no longer be saved. In that case the saved copy leaves out the note that
+/// this run's `--url` parse appended, at `index` (printed output keeps it);
+/// rereading the file adds the offline note. Notes the report already
+/// carried are never removed.
+fn fit_fetched_note(
+    report: &mut serde_json::Value,
+    index: Option<usize>,
+    redactor: &CredentialRedactor,
+) {
+    let Some(index) = index else { return };
+    if redactor.redact(FETCHED_LIVE_EXPORT_NOTE).len()
+        <= redactor.redact(OFFLINE_LIVE_EXPORT_NOTE).len()
+    {
+        return;
+    }
+    if let Some(notes) = report
+        .pointer_mut("/collection/notes")
+        .and_then(serde_json::Value::as_array_mut)
+        && notes
+            .get(index)
+            .is_some_and(|note| note == FETCHED_LIVE_EXPORT_NOTE)
+    {
+        notes.remove(index);
+    }
+}
+
 /// The bytes `--write-report` writes: pretty-printed JSON, or compact JSON
 /// when the pretty form would not fit within `limits.max_bytes`.
 fn report_bytes(report: &impl serde::Serialize, limits: &Limits) -> Result<Vec<u8>, CliError> {
@@ -153,7 +189,8 @@ fn run_redacted(
             edge_record::parse_observation(&bytes).map_err(|e| CliError::Invalid(e.to_string()))
         })
         .transpose()?;
-    let (mut report, warnings, claimed) = if let Some(path) = &args.input {
+    // The index of the note this run's `--url` parse appended, if any.
+    let (mut report, warnings, claimed, fetched_note) = if let Some(path) = &args.input {
         let bytes = read(path, limits.max_bytes)?;
         let parsed = parse_offline(&bytes, &limits)
             .map_err(|e| CliError::Invalid(format!("{}: {e}", path.display())))?;
@@ -161,6 +198,7 @@ fn run_redacted(
             parsed.report,
             parsed.warnings,
             Some(parsed.claimed_verification),
+            None,
         )
     } else if let Some(path) = &args.otlp {
         let import_limits = ImportLimits::default();
@@ -188,7 +226,7 @@ fn run_redacted(
         // Strict even without --write-report; see the module documentation.
         let report = otlp::import(&text, args.trace_id.as_deref(), collector, &import_limits)
             .map_err(|e| CliError::Invalid(e.to_string()))?;
-        (report, Vec::new(), None)
+        (report, Vec::new(), None, None)
     } else if let Some(base) = &args.url {
         let Some(request_id) = args.request_id.as_deref() else {
             return Err(CliError::Invalid("--url requires --request-id".into()));
@@ -197,12 +235,18 @@ fn run_redacted(
         let url = crate::live::report_url(base, request_id, token.is_some())?;
         let timeout = Duration::from_millis(args.timeout_ms);
         let bytes = crate::live::fetch(url, token.as_deref(), timeout, limits.max_bytes)?;
-        let parsed = parse_offline(&bytes, &limits)
+        let parsed = parse_fetched(&bytes, &limits)
             .map_err(|e| CliError::Invalid(format!("the live report: {e}")))?;
+        // `parse_fetched` appends the note last, for `live_export` only.
+        let collection = &parsed.report.collection;
+        let fetched_note = (collection.method == CollectionMethod::LiveExport)
+            .then(|| collection.notes.len().checked_sub(1))
+            .flatten();
         (
             parsed.report,
             parsed.warnings,
             Some(parsed.claimed_verification),
+            fetched_note,
         )
     } else if observation.is_some() {
         let report = DiagnosticReport::new(Collection::new(
@@ -210,7 +254,7 @@ fn run_redacted(
             CollectionMethod::OfflineImport,
             Verification::Unverified,
         ));
-        (report, Vec::new(), None)
+        (report, Vec::new(), None, None)
     } else {
         return Err(CliError::Invalid("pass --input, --otlp, or --url".into()));
     };
@@ -235,6 +279,7 @@ fn run_redacted(
         } else {
             let mut value =
                 serde_json::to_value(&report).map_err(|e| CliError::Io(e.to_string()))?;
+            fit_fetched_note(&mut value, fetched_note, redactor);
             redactor.redact_json(&mut value);
             report_bytes(&value, &limits)?
         };
@@ -273,6 +318,47 @@ mod tests {
     use ferrum_alloy_diagnostics::model::{Collection, CollectionMethod, Verification};
 
     use super::*;
+
+    #[test]
+    fn a_saved_fetched_report_never_needs_more_room_than_the_offline_note() {
+        let report = |note: &str| serde_json::json!({ "collection": { "notes": ["kept", note] } });
+        let saved_len = |value: &serde_json::Value, redactor: &CredentialRedactor| {
+            let mut value = value.clone();
+            fit_fetched_note(&mut value, Some(1), redactor);
+            redactor.redact_json(&mut value);
+            serde_json::to_vec(&value).unwrap().len()
+        };
+        for credential in [
+            "fetched",
+            "service",
+            "the",
+            "e",
+            "offline",
+            "file",
+            "read from an offline file",
+            "the live-export claim was not verified",
+            "fetched from the service; the li",
+            "a-long-unrelated-service-credential",
+        ] {
+            let redactor = CredentialRedactor::new(credential);
+            let fetched = saved_len(&report(FETCHED_LIVE_EXPORT_NOTE), &redactor);
+            let offline = saved_len(&report(OFFLINE_LIVE_EXPORT_NOTE), &redactor);
+            assert!(fetched <= offline, "{credential}: {fetched} > {offline}");
+        }
+        // The note stays when redaction does not lengthen it past the
+        // offline note, and is dropped (only it) when it would.
+        let mut value = report(FETCHED_LIVE_EXPORT_NOTE);
+        fit_fetched_note(&mut value, Some(1), &CredentialRedactor::new("unrelated"));
+        assert_eq!(value["collection"]["notes"][1], FETCHED_LIVE_EXPORT_NOTE);
+        // A matching note the report already carried (not appended by this
+        // run's `--url` parse, or at another index) is kept.
+        let fetched = CredentialRedactor::new("fetched");
+        fit_fetched_note(&mut value, None, &fetched);
+        fit_fetched_note(&mut value, Some(0), &fetched);
+        assert_eq!(value["collection"]["notes"][1], FETCHED_LIVE_EXPORT_NOTE);
+        fit_fetched_note(&mut value, Some(1), &fetched);
+        assert_eq!(value["collection"]["notes"], serde_json::json!(["kept"]));
+    }
 
     #[test]
     fn written_reports_fall_back_to_compact_json_to_fit_the_limit() {
