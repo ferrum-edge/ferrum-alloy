@@ -285,6 +285,22 @@ FERRUM_ALLOY_DIAGNOSTICS_TOKEN=... ferrum-alloy diagnose --url http://127.0.0.1:
 ferrum-alloy diagnose --url https://ops.example/orders --request-id <id> --token-file token.txt
 ```
 
+Over `https`, the command trusts only the platform trust store, and it has no option for a CA file. A management certificate issued by a private CA is accepted once that CA is trusted where the platform looks:
+
+- macOS: the keychain trust settings, for example the CA added to the login keychain and marked trusted.
+- Windows: the certificate store, with the CA imported into **Trusted Root Certification Authorities** for the current user, or for the local machine to cover every user.
+- Linux and other Unix systems except Apple platforms and Android: the system CA bundle and certificate directories. When `SSL_CERT_FILE` is set, or `SSL_CERT_DIR` lists at least one non-empty path, only the certificates those name are used instead (`SSL_CERT_FILE=ca.pem ferrum-alloy diagnose --url https://...`). An empty `SSL_CERT_DIR` alone is ignored.
+
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are not read on macOS or Windows.
+
+When the certificate is not accepted, the error names the cause after the URL, as it does for a refused connection or a timeout. Certificate errors use fixed descriptions, for example:
+
+- `invalid peer certificate: UnknownIssuer (...)` when no chain to a trusted root can be built: either the issuing CA, such as a private CA, is not trusted on this machine, or the server did not send an intermediate certificate that links its certificate to a trusted root (serve the full chain on the management listener);
+- `NotTrusted (...)` on macOS when the server also sends that CA's root, and on Windows when no chain to a trusted root can be built (`[CERT_E_CHAINING]`, as for a private CA's leaf sent without its issuer);
+- `NotValidForName` for a certificate that does not cover the URL's host.
+
+Names and other text from the server's certificate are never printed. A platform verifier's own message is never printed either, because it can quote the certificate. Errors the verifier maps to a named error, such as `Expired` or `InvalidPurpose`, show that name. Alloy also names the chain trust statuses that the verifier leaves unmapped, as `NotTrusted` (macOS `errSecNotTrusted`; Windows `CERT_E_CHAINING`, `CERT_E_UNTRUSTEDTESTROOT`; the verifier itself maps `CERT_E_UNTRUSTEDROOT` to `UnknownIssuer`). Any other rejection, which neither the verifier nor Alloy names, reads `rejected by the platform verifier`, followed by its numeric status when it gives one: a macOS `OSStatus` code (`with code -67999`) or a Windows `HRESULT` (`with status 0x800B0110`), both documented by their vendors.
+
 Use `RequestContext::diagnostic_id()` or the `alloy.diagnostic_id` server-span field for an independent local lookup. An accepted gateway id remains a convenience alias only while it names one retained local request; reuse makes that alias ambiguous, even for matching remote traces. Separate gateway retries have separate reports linked by their actual trace ids. Reports keep the actual correlation id in `subject.request_id` and the local lookup id in collection notes; Alloy adds no diagnostic-id response header.
 
 Every refusal is the same `404`: a denied caller, another tenant's request, an ambiguous alias, and an unknown, evicted or expired id look alike. While retrieval is installed, the management listener must bind to loopback, or, to serve other hosts directly, have `management.tls` and `management.token` with Alloy serving it (`run`, `serve` or `serve_on`). Alternatively, reach a loopback listener through a TLS-terminating proxy on the same host. Retention is bounded by `[diagnostics]` (see [configuration](configuration.md#diagnostics-feature-diagnostics)), and a live report is never treated as verified.
