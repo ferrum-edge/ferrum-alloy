@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 
 use ferrum_alloy_edge::export::{
-    ExportError, file_mode_document, file_mode_yaml, gitforgeops_files, resources,
+    ExportError, GITFORGEOPS_REQUIRED_PLACEHOLDER, file_mode_document, file_mode_yaml,
+    gitforgeops_broker_slots, gitforgeops_files, resources,
 };
 use ferrum_alloy_edge::manifest::{EDGE_RESOURCE_ID_MAX_LENGTH, ServiceManifest};
 use ferrum_alloy_edge::yaml;
@@ -258,6 +259,94 @@ fn gitforgeops_files_use_kind_and_spec_only() {
             .map(|l| l.split(':').next().unwrap())
             .collect();
         assert_eq!(top, vec!["kind", "spec"], "{}", file.path);
+    }
+}
+
+/// GitForgeOps refuses a committed literal at a plugin-config leaf the
+/// shared sensitivity vocabulary classifies as an endpoint
+/// (`otel_tracing.endpoint` is an `EndpointUrl`), so the tree carries a
+/// broker placeholder there and names the slot to seed (#366).
+#[test]
+fn gitforgeops_tree_brokers_the_otel_endpoint() {
+    let manifest = manifest();
+    let endpoint = manifest.gateway.otel_endpoint.clone().unwrap();
+    let resources = resources(&manifest).unwrap();
+    let files = gitforgeops_files(&resources, "ferrum");
+
+    for file in &files {
+        assert!(!file.content.contains(&endpoint), "{}", file.content);
+    }
+    let otel = files
+        .iter()
+        .find(|f| f.path == "resources/ferrum/plugins/orders-api-otel-tracing.yaml")
+        .unwrap();
+    let placeholder = format!("    endpoint: \"{GITFORGEOPS_REQUIRED_PLACEHOLDER}\"\n");
+    assert!(otel.content.contains(&placeholder), "{}", otel.content);
+    // Everything else in the plugin stays literal and reviewable.
+    assert!(
+        otel.content
+            .contains("    trace_context_trust: \"untrusted\"\n"),
+        "{}",
+        otel.content
+    );
+    let mut expected = resources
+        .plugin_configs
+        .iter()
+        .find(|p| p["plugin_name"] == "otel_tracing")
+        .unwrap()
+        .clone();
+    expected["config"]["endpoint"] = json!(GITFORGEOPS_REQUIRED_PLACEHOLDER);
+    assert_eq!(
+        otel.content,
+        yaml::to_string(&json!({ "kind": "PluginConfig", "spec": expected }))
+    );
+
+    let slots = gitforgeops_broker_slots(&resources, "ferrum");
+    assert_eq!(slots.len(), 1);
+    assert_eq!(
+        slots[0].slot,
+        "ferrum/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint"
+    );
+    assert_eq!(slots[0].file, otel.path);
+    assert_eq!(slots[0].manifest_key, "gateway.otel_endpoint");
+
+    // GitForgeOps takes the slot's namespace from the plugin's own
+    // `namespace`, and from the directory only when that is `ferrum`.
+    let slots = gitforgeops_broker_slots(&resources, "staging");
+    assert_eq!(
+        slots[0].slot,
+        "staging/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint"
+    );
+    assert_eq!(
+        slots[0].file,
+        "resources/staging/plugins/orders-api-otel-tracing.yaml"
+    );
+    let mut retail = resources.clone();
+    for plugin in &mut retail.plugin_configs {
+        plugin["namespace"] = json!("retail");
+    }
+    let slots = gitforgeops_broker_slots(&retail, "staging");
+    assert_eq!(
+        slots[0].slot,
+        "retail/orders-api-otel-tracing/@plugin/otel_tracing/config/endpoint"
+    );
+    assert_eq!(
+        slots[0].file,
+        "resources/staging/plugins/orders-api-otel-tracing.yaml"
+    );
+
+    // The Edge file-mode export has no broker and keeps the literal.
+    assert!(file_mode_yaml(&resources).contains(&endpoint));
+}
+
+#[test]
+fn gitforgeops_tree_without_an_otel_endpoint_needs_no_slot() {
+    let mut manifest = manifest();
+    manifest.gateway.otel_endpoint = None;
+    let resources = resources(&manifest).unwrap();
+    assert!(gitforgeops_broker_slots(&resources, "ferrum").is_empty());
+    for file in gitforgeops_files(&resources, "ferrum") {
+        assert!(!file.content.contains("gh-env-secret"), "{}", file.content);
     }
 }
 

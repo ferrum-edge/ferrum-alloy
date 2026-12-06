@@ -8,7 +8,12 @@ Ferrum Alloy is not published to crates.io. Depend on it by release tag or git r
 ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
 # ... or a commit.
 # ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", rev = "<commit>" }
+# Alloy does not re-export Axum or Tokio. Handlers and `main` use them directly.
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
+
+Alloy 1.x is built on Axum 0.8, so keep `axum` on the `0.8` line. Cargo resolves `axum = "0.8"` and Alloy's own Axum dependency to the same 0.8 release; another 0.x minor line, such as 0.7, is a separate crate whose `Router` `AlloyApp::router` does not accept. The `ferrum-alloy new` starter and `examples/minimal` declare the same three dependencies.
 
 ## Path 1: a new service
 
@@ -180,6 +185,16 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `tracestate` to the service, which trusts Edge's identity.
 
    Or write a GitForgeOps tree with `--format gitforgeops --output DIR`. Nothing is applied to a gateway.
+   GitForgeOps keeps endpoints and secrets in its credential broker, never in the repository: it refuses to
+   `plan` or `apply` a literal at a plugin-config field that the shared `plugin-config-sensitivity`
+   vocabulary classifies as an endpoint or secret, and its broker never generates an endpoint. So when the
+   manifest sets `gateway.otel_endpoint`, the tree's `otel_tracing` plugin has
+   `endpoint: "${gh-env-secret:alloc=require}"`, and the command prints the broker slot to seed with that
+   endpoint, for example
+   `seed GitForgeOps broker slot retail/catalog-otel-tracing/@plugin/otel_tracing/config/endpoint with gateway.otel_endpoint from ferrum-service.toml`.
+   Seed it as GitForgeOps's
+   [credential broker](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/blob/v1.0.1/docs/credential-broker.md)
+   describes before running `gitforgeops plan`. The Edge file-mode export keeps the literal endpoint.
 
    Export does not generate Edge authentication yet, so it refuses
    `auth.mode = "gateway"` and writes nothing. Use `"service"` when the
@@ -190,14 +205,17 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `api.public_path`, and every operation path is made relative to it. The export removes the
    prefix the exported proxy puts in front of each forwarded path: `api.service_base_path`
    (without its trailing `/`) when `api.strip_public_path` is enabled, and
-   `api.service_base_path` followed by `api.public_path` when it is disabled, because Edge then
-   forwards the whole public path. With `public_path = "/public"`, `service_base_path =
+   `api.service_base_path` followed by `api.public_path`, each without its trailing `/`, when it is
+   disabled, because Edge then forwards the whole public path. With `public_path = "/public"`, `service_base_path =
    "/internal/"` and stripping disabled, the service's `/internal/public/items` is exported as
    `/items`. An operation path outside that prefix can never be reached through Edge, so it fails
    the export (exit 3) and is named in the error. Edge composes the root key `/` as the public
    path without a trailing slash, so of the bare prefix and the prefix with a trailing slash
    (`/internal/public` and `/internal/public/` above) only the bare one can be exported; the other
-   fails the export too.
+   fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
+   Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`
+   (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
+   fails).
 
    To let AI agents call selected operations through Edge's OpenAPI to MCP bridge (supported Edge
    `1.x` releases), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
@@ -274,6 +292,22 @@ Then, with the credential in the environment or a file:
 FERRUM_ALLOY_DIAGNOSTICS_TOKEN=... ferrum-alloy diagnose --url http://127.0.0.1:9090 --request-id <id>
 ferrum-alloy diagnose --url https://ops.example/orders --request-id <id> --token-file token.txt
 ```
+
+Over `https`, the command trusts only the platform trust store, and it has no option for a CA file. A management certificate issued by a private CA is accepted once that CA is trusted where the platform looks:
+
+- macOS: the keychain trust settings, for example the CA added to the login keychain and marked trusted.
+- Windows: the certificate store, with the CA imported into **Trusted Root Certification Authorities** for the current user, or for the local machine to cover every user.
+- Linux and other Unix systems except Apple platforms and Android: the system CA bundle and certificate directories. When `SSL_CERT_FILE` is set, or `SSL_CERT_DIR` lists at least one non-empty path, only the certificates those name are used instead (`SSL_CERT_FILE=ca.pem ferrum-alloy diagnose --url https://...`). An empty `SSL_CERT_DIR` alone is ignored.
+
+`SSL_CERT_FILE` and `SSL_CERT_DIR` are not read on macOS or Windows.
+
+When the certificate is not accepted, the error names the cause after the URL, as it does for a refused connection or a timeout. Certificate errors use fixed descriptions, for example:
+
+- `invalid peer certificate: UnknownIssuer (...)` when no chain to a trusted root can be built: either the issuing CA, such as a private CA, is not trusted on this machine, or the server did not send an intermediate certificate that links its certificate to a trusted root (serve the full chain on the management listener);
+- `NotTrusted (...)` on macOS when the server also sends that CA's root, and on Windows when no chain to a trusted root can be built (`[CERT_E_CHAINING]`, as for a private CA's leaf sent without its issuer);
+- `NotValidForName` for a certificate that does not cover the URL's host.
+
+Names and other text from the server's certificate are never printed. A platform verifier's own message is never printed either, because it can quote the certificate. Errors the verifier maps to a named error, such as `Expired` or `InvalidPurpose`, show that name. Alloy also names the chain trust statuses that the verifier leaves unmapped, as `NotTrusted` (macOS `errSecNotTrusted`; Windows `CERT_E_CHAINING`, `CERT_E_UNTRUSTEDTESTROOT`; the verifier itself maps `CERT_E_UNTRUSTEDROOT` to `UnknownIssuer`). Any other rejection, which neither the verifier nor Alloy names, reads `rejected by the platform verifier`, followed by its numeric status when it gives one: a macOS `OSStatus` code (`with code -67999`) or a Windows `HRESULT` (`with status 0x800B0110`), both documented by their vendors.
 
 Use `RequestContext::diagnostic_id()` or the `alloy.diagnostic_id` server-span field for an independent local lookup. An accepted gateway id remains a convenience alias only while it names one retained local request; reuse makes that alias ambiguous, even for matching remote traces. Separate gateway retries have separate reports linked by their actual trace ids. Reports keep the actual correlation id in `subject.request_id` and the local lookup id in collection notes; Alloy adds no diagnostic-id response header.
 

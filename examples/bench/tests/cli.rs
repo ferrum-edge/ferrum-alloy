@@ -33,6 +33,11 @@ const KEYS: &[&str] = &[
 fn bench(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_alloy-bench"));
     command.args(args);
+    // The bench exports over OTLP, and a compression the build has no
+    // codec for stops it at startup: keep the caller's choice out.
+    command
+        .env_remove("OTEL_EXPORTER_OTLP_COMPRESSION")
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION");
     command
 }
 

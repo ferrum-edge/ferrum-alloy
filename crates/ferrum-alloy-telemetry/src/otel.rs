@@ -213,12 +213,22 @@ pub const SCOPE_NAME: &str = "ferrum-alloy-telemetry";
 
 impl OtelPipeline {
     /// Starts an OTLP/HTTP (protobuf) pipeline.
+    ///
+    /// `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` and
+    /// `OTEL_EXPORTER_OTLP_COMPRESSION` are checked here (the first set,
+    /// non-empty one wins): `none` means uncompressed; `gzip` or `zstd`
+    /// compresses exports when the exporter's codec is compiled in, which
+    /// Alloy itself does not enable (the application can, through the
+    /// `opentelemetry-otlp` features `gzip-http` and `zstd-http`), and
+    /// otherwise fails startup with [`OtelError::Exporter`] naming the
+    /// variable; any other value fails with [`OtelError::Config`].
     pub fn otlp(
         resource: &ServiceResource,
         config: &OtlpConfig,
         metrics: Arc<Metrics>,
     ) -> Result<Self, OtelError> {
         config.validate()?;
+        let compression = environment_compression()?;
         let endpoint = config.endpoint.clone();
         let timeout = Duration::from_millis(config.timeout_ms);
         let retries = config.max_export_retries;
@@ -240,6 +250,9 @@ impl OtelPipeline {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("OTLP HTTP client: {e}"))?;
+            if let Some(requested) = compression {
+                requested.check_supported(&client)?;
+            }
             let mut builder = opentelemetry_otlp::SpanExporter::builder()
                 .with_http()
                 .with_http_client(client)
@@ -249,6 +262,9 @@ impl OtelPipeline {
                 .with_max_request_body_size(max_request_bytes);
             if let Some(endpoint) = endpoint {
                 builder = builder.with_endpoint(endpoint);
+            }
+            if let Some(requested) = compression {
+                builder = builder.with_compression(requested.codec);
             }
             builder.build().map_err(|_| {
                 "the OTLP exporter could not be built from its endpoint configuration \
@@ -375,6 +391,94 @@ fn validate_environment_endpoint() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The compression variables the exporter reads, in its precedence order.
+const COMPRESSION_ENV_VARS: [&str; 2] = [
+    "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
+    "OTEL_EXPORTER_OTLP_COMPRESSION",
+];
+
+/// A codec requested through a compression variable.
+#[derive(Clone, Copy, Debug)]
+struct RequestedCompression {
+    variable: &'static str,
+    /// `gzip` or `zstd`.
+    name: &'static str,
+    codec: opentelemetry_otlp::Compression,
+}
+
+impl RequestedCompression {
+    /// Fails unless the exporter has this codec compiled in. Left to
+    /// itself, the exporter skips a codec it lacks and exports
+    /// uncompressed, and its warning is not emitted in this build, so the
+    /// setting would be silently ignored. An explicitly configured codec
+    /// fails the build instead; the probe uses a fixed endpoint, so only
+    /// the codec can fail it.
+    fn check_supported(self, client: &reqwest::blocking::Client) -> Result<(), String> {
+        opentelemetry_otlp::SpanExporter::builder()
+            .with_http()
+            .with_http_client(client.clone())
+            .with_protocol(Protocol::HttpBinary)
+            .with_endpoint("http://127.0.0.1/v1/traces")
+            .with_compression(self.codec)
+            .build()
+            .map(drop)
+            .map_err(|_| {
+                // The deciding variable is the general one only when the
+                // traces one is unset or empty, so unsetting it means
+                // uncompressed export; unsetting the traces one exposes
+                // the general one instead.
+                let remedy = if self.variable == COMPRESSION_ENV_VARS[0] {
+                    "set it to `none` to export uncompressed (unsetting it defers to \
+                     OTEL_EXPORTER_OTLP_COMPRESSION)"
+                } else {
+                    "unset it or set it to `none` to export uncompressed"
+                };
+                format!(
+                    "{}={}: the OTLP exporter in this build has no {} codec (Alloy does not \
+                     enable opentelemetry-otlp's `{}-http` feature); {remedy}",
+                    self.variable, self.name, self.name, self.name,
+                )
+            })
+    }
+}
+
+/// The codec the compression variables request, read the way the exporter
+/// reads them: the first set, non-empty variable decides; `none` (any case)
+/// means uncompressed; `gzip` and `zstd` (any case) are codecs; anything
+/// else fails startup without echoing the value.
+fn environment_compression() -> Result<Option<RequestedCompression>, OtelError> {
+    compression_from_vars(|name| std::env::var_os(name))
+}
+
+fn compression_from_vars(
+    read: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<RequestedCompression>, OtelError> {
+    for variable in COMPRESSION_ENV_VARS {
+        let Some(value) = read(variable) else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        let (name, codec) = match value.to_str().map(str::to_ascii_lowercase).as_deref() {
+            Some("none") => return Ok(None),
+            Some("gzip") => ("gzip", opentelemetry_otlp::Compression::Gzip),
+            Some("zstd") => ("zstd", opentelemetry_otlp::Compression::Zstd),
+            _ => {
+                return Err(OtelError::Config(format!(
+                    "{variable} has an unsupported value; use `none`, `gzip`, or `zstd`"
+                )));
+            }
+        };
+        return Ok(Some(RequestedCompression {
+            variable,
+            name,
+            codec,
+        }));
+    }
+    Ok(None)
 }
 
 fn validate_endpoint(endpoint: &str) -> Result<(), OtelError> {
@@ -1426,5 +1530,91 @@ mod tests {
         assert_eq!(metrics.telemetry_spans_exported.load(Ordering::Relaxed), 1);
         let after = processor.force_flush();
         assert!(matches!(after, Err(OTelSdkError::AlreadyShutdown)));
+    }
+
+    /// The requested `(variable, codec)`, or the error text.
+    fn compression(vars: &[(&str, &str)]) -> Result<Option<(&'static str, &'static str)>, String> {
+        let vars: Vec<(String, std::ffi::OsString)> = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).into()))
+            .collect();
+        compression_from_vars(|name| {
+            vars.iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, value)| value.clone())
+        })
+        .map(|requested| requested.map(|r| (r.variable, r.name)))
+        .map_err(|error| {
+            assert!(matches!(error, OtelError::Config(_)), "{error:?}");
+            error.to_string()
+        })
+    }
+
+    const TRACES: &str = "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION";
+    const GENERAL: &str = "OTEL_EXPORTER_OTLP_COMPRESSION";
+
+    #[test]
+    fn compression_variables_accept_unset_empty_and_none() {
+        assert_eq!(compression(&[]), Ok(None));
+        assert_eq!(compression(&[(GENERAL, "")]), Ok(None));
+        assert_eq!(compression(&[(TRACES, "")]), Ok(None));
+        assert_eq!(compression(&[(GENERAL, "none")]), Ok(None));
+        assert_eq!(compression(&[(TRACES, "NONE")]), Ok(None));
+    }
+
+    #[test]
+    fn compression_variables_name_the_requested_codec() {
+        for (name, value, codec) in [
+            (GENERAL, "gzip", "gzip"),
+            (GENERAL, "ZSTD", "zstd"),
+            (TRACES, "zstd", "zstd"),
+            (TRACES, "Gzip", "gzip"),
+        ] {
+            assert_eq!(compression(&[(name, value)]), Ok(Some((name, codec))));
+        }
+    }
+
+    #[test]
+    fn compression_variables_never_echo_an_unknown_value() {
+        let error = compression(&[(GENERAL, "sentinel-value")]).unwrap_err();
+        assert!(
+            error.contains("OTEL_EXPORTER_OTLP_COMPRESSION has an unsupported value"),
+            "{error}"
+        );
+        assert!(!error.contains("sentinel-value"), "{error}");
+    }
+
+    #[test]
+    fn compression_variables_follow_the_exporter_precedence() {
+        // The traces variable wins over the general one, in both directions.
+        assert_eq!(
+            compression(&[(TRACES, "none"), (GENERAL, "gzip")]),
+            Ok(None)
+        );
+        assert_eq!(
+            compression(&[(TRACES, "gzip"), (GENERAL, "none")]),
+            Ok(Some((TRACES, "gzip")))
+        );
+        // An empty traces variable defers to the general one.
+        assert_eq!(
+            compression(&[(TRACES, ""), (GENERAL, "zstd")]),
+            Ok(Some((GENERAL, "zstd")))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compression_variables_refuse_non_utf8_without_echoing_it() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let error = compression_from_vars(|name| {
+            (name == GENERAL).then(|| std::ffi::OsString::from_vec(b"gz\xffip".to_vec()))
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "invalid OpenTelemetry configuration: OTEL_EXPORTER_OTLP_COMPRESSION has an \
+             unsupported value; use `none`, `gzip`, or `zstd`"
+        );
     }
 }

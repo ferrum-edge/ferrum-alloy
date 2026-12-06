@@ -16,6 +16,9 @@ under the [stability policy](docs/release.md#stability-policy).
   attestation for the SBOM, and idempotently publishes the GitHub Release using
   `docs/releases/<tag>.md` (when present as a non-empty regular file, or
   GitHub's generated release notes).
+- `ferrum_alloy_edge::export::gitforgeops_broker_slots`, `BrokerSlot`, and
+  `GITFORGEOPS_REQUIRED_PLACEHOLDER`: the GitForgeOps credential-broker slots
+  a generated tree requires.
 - `ferrum_alloy_diagnostics::parse_fetched` (also `parse::parse_fetched`):
   parses a report just fetched from a running service. It checks and
   downgrades exactly as `parse_offline` does; only the provenance note and
@@ -32,6 +35,86 @@ under the [stability policy](docs/release.md#stability-policy).
   `--write-report` never needs more room than it did with the old note. If
   redacting the credential would lengthen the fetched note past the
   offline one, the saved copy leaves the note out (#363).
+- `ferrum-alloy edge export --format gitforgeops` writes the `otel_tracing`
+  plugin's `endpoint` as the broker placeholder
+  `${gh-env-secret:alloc=require}` instead of the literal
+  `gateway.otel_endpoint`, and prints the GitForgeOps broker slot to seed with
+  it. GitForgeOps blocks `plan` and `apply` on a committed literal at that
+  field (the shared sensitivity vocabulary classifies it as an
+  `EndpointUrl`), so a tree for a manifest with an OTLP endpoint validated but
+  could never be applied without hand edits. Trees without an endpoint, and
+  the Edge file-mode export, are unchanged (#366).
+- `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION`
+  set to `gzip` or `zstd` now fails startup of Alloy's OTLP pipeline, with an
+  error that names the variable, when the exporter's codec is not compiled in,
+  as `docs/configuration.md` documents; another unsupported value fails
+  startup too, without being echoed. Previously the exporter skipped such a
+  value without a visible warning, falling back to the general variable when
+  the skipped value was the traces one and otherwise to uncompressed export.
+  Alloy's own features never compile a codec in; an application that enables
+  `opentelemetry-otlp`'s `gzip-http` or `zstd-http` feature keeps compressed
+  exports as before. `none` and unset or empty variables are still accepted,
+  and the traces variable still takes precedence over the general one. This
+  corrects behavior that contradicted the documentation
+  ([stability policy](docs/release.md#stability-policy)). Affected: services
+  that start Alloy's OTLP pipeline when the deciding variable (the traces
+  variable if it is set and non-empty, otherwise the general one) requests a
+  codec that is not compiled in, or holds any other value, including one that
+  is not valid UTF-8. To adapt:
+  - `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION=none` selects uncompressed export
+    whatever the general variable says, which keeps the behavior of
+    deployments that exported uncompressed before.
+  - Unsetting the traces variable defers to the general one. That keeps the
+    behavior of a build with a codec compiled in that paired a rejected traces
+    value with a working general one: for example traces `zstd`, or an
+    unknown value, with general `gzip` in a `gzip-http` build exported gzip.
+    If the general value is rejected too, startup still fails.
+  - Unsetting the general variable, when the traces variable is unset or
+    empty, selects uncompressed export.
+  - To compress, enable the codec feature (#361).
+- `ferrum-alloy diagnose --url` now prints the cause of a failed fetch after
+  reqwest's message, which names only the URL: an untrusted certificate
+  (`invalid peer certificate: UnknownIssuer`), a refused connection, or a
+  timeout ([#365](https://github.com/ferrum-edge/ferrum-alloy/issues/365)).
+  Certificate errors use fixed descriptions, so names and other text from
+  the server's certificate are never printed. A private root that the server
+  sends is reported on macOS as `NotTrusted`, and Windows chain trust
+  failures (`CERT_E_CHAINING`, for a private CA's leaf sent without its
+  issuer) as `NotTrusted` with the status name. `UnknownIssuer` names both
+  of its causes: an untrusted issuer, or an intermediate the server did not
+  send. Platform verifier rejections that are not mapped to a named error
+  show only a numeric status when the verifier gives one, because their
+  messages can quote the certificate. Control characters in a cause
+  are escaped.
+  The getting-started guide now says, next to the `https` example, that the
+  command trusts only the platform trust store and how to trust a private
+  management CA on each platform. `--edge-admin-url` keeps its generic
+  transport error.
+- The README quick start and the "By hand" path in `docs/getting-started.md`
+  now list every dependency the snippet needs: `axum = "0.8"` and `tokio` with
+  `macros` and `rt-multi-thread`, next to `ferrum-alloy`. Alloy does not
+  re-export Axum or Tokio, so the documented snippet did not compile with the
+  `ferrum-alloy` dependency alone (#362).
+- `docs/agent-tools.md` now says that the exported `x-ferrum-mcp` selection
+  governs a direct Edge import only. Ferrum Nexus strips it, with any
+  embedded `x-ferrum-plugins`, from the document it submits to the gateway
+  (its catalog renders the uploaded revision and keeps those extensions),
+  and publishes the
+  operations the provider selects in its publish form, whose picker
+  preselects every `GET` and prefills tool names and descriptions from the
+  OpenAPI operation, not from the `x-ferrum-mcp` marks.
+  A new "Publishing through Ferrum Nexus" section says how to carry the
+  service's selection over. The `--with openapi` starter README says the
+  same (#367).
+- `docs/configuration.md` now gives the real close time for
+  `body_read_stall_timeout_ms` and `write_stall_timeout_ms`. A stall is still
+  usually detected and counted about one to one and a half times the value
+  after progress stops; detection then starts a graceful shutdown with a close
+  grace period of `header_read_timeout_ms`, capped at one second, and a
+  connection still open when that deadline passes is dropped. The page said
+  a stalled connection closes within one and a half times the value and
+  mentioned the grace period for HTTP/2 only; it applies on HTTP/1.1 too
+  (#364).
 
 ## [1.0.0] - 2026-12-04
 

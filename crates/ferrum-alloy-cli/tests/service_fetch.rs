@@ -344,6 +344,8 @@ fn a_trickling_service_body_cannot_extend_the_whole_operation_deadline() {
     assert!(output.stdout.is_empty());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("reading the report failed"), "{error}");
+    // The cause, not only reqwest's "body error", is named.
+    assert!(error.contains("timed out"), "{error}");
     assert!(!error.contains(&proof.url), "{error}");
     assert_private(&output);
 }

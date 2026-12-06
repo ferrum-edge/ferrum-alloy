@@ -891,6 +891,30 @@ fn rejected_otlp_endpoint_init_error_is_the_credential_rejection() {
 
 #[test]
 fn the_otlp_http_exporter_builds_without_a_collector() {
+    // In a child process without the compression variables, which the
+    // pipeline checks at startup: the caller's settings must not decide
+    // this test.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION")
+        .env_remove("OTEL_EXPORTER_OTLP_COMPRESSION")
+        .args([
+            "--exact",
+            "otlp_http_exporter_without_a_collector_child",
+            "--ignored",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child test failed\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "runs in a child process of the_otlp_http_exporter_builds_without_a_collector"]
+fn otlp_http_exporter_without_a_collector_child() {
     // Building must not require connectivity; export failures are runtime
     // telemetry loss, not startup errors.
     let metrics = Arc::new(Metrics::default());
