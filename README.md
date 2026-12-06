@@ -100,14 +100,14 @@ Detailed health, metrics, and management OpenAPI/UI always require a configured 
 | [Implementation status](docs/implementation-status.md) | What is built and tested |
 | [Testing](docs/testing.md) | Property tests and fuzz targets for untrusted input |
 | [Benchmarks](docs/benchmarks.md) | Overhead measurements, the hosted regression gate and its budgets, and their limits |
-| [Release readiness](docs/release.md) | The Git-only distribution decision, the 1.0 stability policy, packaging checks, automated tag-to-release SBOM/provenance publication, the release checklist, and deferred registry decisions |
+| [Release readiness](docs/release.md) | The distribution decision (Git tags and crates.io), the 1.0 stability policy, packaging checks, automated tag-to-release SBOM, crate provenance, and crates.io publication, the release checklist, and deferred registry decisions |
 
 ## Contracts
 
 [ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts) is the org's central store for shared vocabularies, JSON schemas, and fixtures.
 This repo consumes its `gateway-errors`, `gateway-headers`, and `mcp-openapi-bridge` vocabularies, `diagnostic-report`, `diagnostic-ref`, `service-manifest`, and `vocabulary-mcp-openapi-bridge` schemas, and diagnostic-finding, diagnostic-ref, service-manifest, and `vocabulary-mcp-openapi-bridge` fixtures.
 The adopted tag is [`contracts-edge-1.0.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.0.1) at `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` (SSH-signed tag object `a834ad82cc4c5e987eba122f542e9d3aee90d1b8`).
-Alloy owns two contracts published there: `ferrum.diagnostic_report` v1 and `ferrum.service_manifest` v1, both **EXISTING**/implemented (see the [owner/adoption record](docs/shared-contract-qualification.md)). Alloy is released from Git only (`v1.0.0`); no crate is published to a registry (`publish = false`).
+Alloy owns two contracts published there: `ferrum.diagnostic_report` v1 and `ferrum.service_manifest` v1, both **EXISTING**/implemented (see the [owner/adoption record](docs/shared-contract-qualification.md)). `v1.0.0` shipped from Git only; from the next release onward, the five library and CLI crates are also published to crates.io (see [release readiness](docs/release.md#distribution-decision)).
 The pin and vendored files live in [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and `contracts/ferrum-contracts/` (35 pinned files).
 See the [contracts guide](contracts/README.md) for details.
 Shared contract changes land in ferrum-contracts first, then are re-vendored here; shared contracts are never edited locally.
@@ -136,6 +136,6 @@ The Ferrum Edge end-to-end stack is defined in [`examples/edge-observability/com
 
 ## License
 
-Ferrum Alloy is licensed under [PolyForm Noncommercial 1.0.0](LICENSE), and commercial licensing is available ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). "Ferrum Alloy" and the crate and command names are working names. Alloy is distributed from Git only; registry and trademark availability are [deferred decisions](docs/release.md#deferred-registry-decisions), and no trademark search has been done.
+Ferrum Alloy is licensed under [PolyForm Noncommercial 1.0.0](LICENSE), and commercial licensing is available ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). "Ferrum Alloy" and the crate and command names are working names. Trademark clearance and a separate product homepage remain [open decisions](docs/release.md#deferred-registry-decisions), and no trademark search has been done.
 
 Files under [`crates/ferrum-alloy/assets/swagger-ui/`](crates/ferrum-alloy/assets/swagger-ui/) are third-party code (Swagger UI, feature `openapi-ui`) and are licensed only under their own terms: Apache-2.0, with the bundled MIT, BSD-3-Clause, and DOMPurify notices in that directory. They are not covered by the repository's PolyForm Noncommercial or commercial licensing.

@@ -29,7 +29,7 @@ publish = false
 [workspace.dependencies]
 # Internal crates. The version lets `cargo package` write a registry
 # dependency into each packaged manifest; builds here still use the path.
-# Nothing is published (docs/release.md).
+# Published in lockstep to crates.io from release.yml (docs/release.md).
 ferrum-alloy = { path = "crates/ferrum-alloy", version = "1.0.0", default-features = false }
 ferrum-alloy-telemetry = { path = "crates/ferrum-alloy-telemetry", version = "1.0.0", default-features = false }
 ferrum-alloy-edge = { path = "crates/ferrum-alloy-edge", version = "1.0.0", default-features = false }

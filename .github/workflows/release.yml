@@ -2,8 +2,9 @@ name: Release
 
 # Pushing a version tag `vX.Y.Z` on a commit reachable from `origin/main`
 # automatically validates the workspace version, generates and attests the
-# reproducible CycloneDX SBOM from `Cargo.lock`, and publishes the GitHub
-# Release.
+# reproducible CycloneDX SBOM from `Cargo.lock`, verifies, packages, and
+# attests the five publishable crates without secrets, publishes the GitHub
+# Release, and then publishes the attested crate archives to crates.io.
 #
 # Note on trust boundaries: GitHub loads this workflow from the pushed tag's
 # commit, so the `validate` job catches operator mistakes rather than enforcing
@@ -327,7 +328,40 @@ jobs:
         working-directory: crate-archives
         run: |
           set -euo pipefail
-          [ "$(find . -mindepth 1 -maxdepth 1 -name '*.crate' -type f | wc -l)" -eq "$(wc -l < SHA256SUMS)" ]
+          if [ ! -f SHA256SUMS ] || [ -L SHA256SUMS ]; then
+            echo "::error::expected regular file 'SHA256SUMS'"
+            exit 1
+          fi
+          sums_count="$(wc -l < SHA256SUMS)"
+          if [ "$sums_count" -le 0 ]; then
+            echo "::error::SHA256SUMS must contain at least one crate entry"
+            exit 1
+          fi
+          total_entries="$(find . -mindepth 1 | wc -l)"
+          crate_files="$(find . -mindepth 1 -maxdepth 1 -type f -name '*.crate' | wc -l)"
+          if [ "$crate_files" -ne "$sums_count" ] || [ "$total_entries" -ne $((crate_files + 1)) ]; then
+            echo "::error::unexpected or missing files in crate-archives/ (total=${total_entries}, crates=${crate_files}, sums=${sums_count})"
+            exit 1
+          fi
+          listed_names="$(awk '
+            NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || $2 !~ /^[^\/]+\.crate$/ || $2 == ".crate" { exit 1 }
+            { print $2 }
+          ' SHA256SUMS | LC_ALL=C sort -u)"
+          if [ "$(printf '%s\n' "$listed_names" | wc -l)" -ne "$sums_count" ]; then
+            echo "::error::SHA256SUMS contains malformed or duplicate entries"
+            exit 1
+          fi
+          while IFS= read -r name; do
+            if [ ! -f "$name" ] || [ -L "$name" ]; then
+              echo "::error::SHA256SUMS references non-regular file '${name}'"
+              exit 1
+            fi
+          done <<< "$listed_names"
+          actual_names="$(find . -mindepth 1 -maxdepth 1 -type f -name '*.crate' | sed 's|^\./||' | LC_ALL=C sort)"
+          if [ "$listed_names" != "$actual_names" ]; then
+            echo "::error::SHA256SUMS entries do not match crate archives on disk"
+            exit 1
+          fi
           sha256sum --strict -c SHA256SUMS
 
       - name: Attest crate build provenance

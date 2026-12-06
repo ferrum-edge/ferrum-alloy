@@ -285,8 +285,8 @@ jobs:
         # (except `full`, which --all-features covers); a feature added since
         # the baseline is compared only within --all-features. A change merged to main
         # must be releasable as a 1.x minor release: breaking changes need a
-        # new major version. Every crate is `publish = false`, which
-        # --workspace skips, so the crate is named.
+        # new major version. Each library crate is named explicitly so each
+        # runs in its own matrix job and examples/CLI are skipped.
         env:
           BASELINE: ${{ needs.semver-baseline.outputs.tag }}
           PACKAGE: ${{ matrix.package }}
@@ -615,8 +615,9 @@ jobs:
         # Nothing is uploaded: `cargo package` never publishes. The five crates
         # are `publish = true` (docs/release.md), so Cargo resolves each
         # sibling through its temporary local registry: it writes the packaged
-        # Cargo.lock and builds every package exactly as `cargo publish` will
-        # in release.yml's crates-io job.
+        # Cargo.lock and verifies each package from its packaged sources,
+        # matching release.yml's secretless `crates-package` job (while
+        # `crates-io` uploads the byte-identical archives with `--no-verify`).
         run: |
           set -euxo pipefail
           args=()
