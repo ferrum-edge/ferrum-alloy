@@ -21,8 +21,9 @@ ignore = []
 [licenses]
 version = 2
 confidence-threshold = 0.93
-# Permissive licenses only. Ferrum Alloy's own crates are unpublished
-# (publish = false) and are licensed PolyForm Noncommercial 1.0.0.
+# Permissive licenses only. Ferrum Alloy's own crates are licensed PolyForm
+# Noncommercial 1.0.0; the five published crates take it through the
+# exceptions below, and the unpublished examples through [licenses.private].
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -41,6 +42,14 @@ allow = [
 # it is never linked into Alloy or a generated project.
 exceptions = [
     { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    # Alloy's own published crates (docs/release.md, distribution decision).
+    # A crate published to crates.io is not private, so [licenses.private]
+    # no longer skips it.
+    { crate = "ferrum-alloy", allow = ["PolyForm-Noncommercial-1.0.0"] },
+    { crate = "ferrum-alloy-cli", allow = ["PolyForm-Noncommercial-1.0.0"] },
+    { crate = "ferrum-alloy-diagnostics", allow = ["PolyForm-Noncommercial-1.0.0"] },
+    { crate = "ferrum-alloy-edge", allow = ["PolyForm-Noncommercial-1.0.0"] },
+    { crate = "ferrum-alloy-telemetry", allow = ["PolyForm-Noncommercial-1.0.0"] },
 ]
 
 [licenses.private]

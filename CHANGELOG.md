@@ -8,6 +8,19 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Added
 
+- crates.io publishing (owner decision 2026-12-05, recorded in
+  `docs/release.md`, superseding the Git-only decision for releases after
+  `v1.0.0`). `ferrum-alloy`, `ferrum-alloy-telemetry`, `ferrum-alloy-edge`,
+  `ferrum-alloy-diagnostics` and `ferrum-alloy-cli` are `publish = true`; a new
+  `crates-io` job in `.github/workflows/release.yml` publishes them after the
+  GitHub Release with the organization secret `CARGO_REGISTRY_TOKEN`, through
+  `ci/publish_crates.py`, which checks the tag version, skips versions already
+  on crates.io (so a re-run resumes) and lets `cargo publish` order and verify
+  the crates. `ferrum-alloy` now declares
+  `PolyForm-Noncommercial-1.0.0 AND Apache-2.0 AND MIT AND BSD-3-Clause` for
+  its bundled Swagger UI, `deny.toml` allows the PolyForm license for the five
+  published crates, and the `Package dry run` CI job packages them with
+  verification and a lockfile.
 - Automated GitHub Release workflow (`.github/workflows/release.yml`) triggered
   on `push: tags: ['v*']` that validates the version tag against `Cargo.toml`,
   workspace crates, `Cargo.lock`, and `origin/main` reachability, generates a

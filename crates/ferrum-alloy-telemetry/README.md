@@ -10,7 +10,7 @@ Diagnostic retention uses `RequestContext::diagnostic_id()`, an immutable local 
 
 ## Status
 
-Released from Git only (`v1.0.0`). This crate is not published to any registry (`publish = false`); depend on it by git tag, revision, or path, as [getting started](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/getting-started.md) describes. [Release readiness](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/release.md) lists what every release must satisfy.
+Published to [crates.io](https://crates.io/crates/ferrum-alloy-telemetry) from the first release after `v1.0.0`, which was released from Git only: `cargo add ferrum-alloy-telemetry`, or depend on it by git tag, revision, or path, as [getting started](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/getting-started.md) describes. [Release readiness](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/release.md) lists what every release must satisfy.
 
 ## License
 

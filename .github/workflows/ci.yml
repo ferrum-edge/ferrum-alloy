@@ -612,19 +612,18 @@ jobs:
           toolchain: 1.98.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Package every library and CLI crate
-        # Nothing is uploaded: `cargo package` never publishes, and every crate
-        # stays `publish = false` (docs/release.md). The crates depend on each
-        # other and none is in a registry, so Cargo can neither generate a
-        # packaged Cargo.lock nor verify a crate against its siblings (it
-        # resolves them from crates.io). --exclude-lockfile and --no-verify
-        # skip both; the next step builds the packaged sources instead.
+        # Nothing is uploaded: `cargo package` never publishes. The five crates
+        # are `publish = true` (docs/release.md), so Cargo resolves each
+        # sibling through its temporary local registry: it writes the packaged
+        # Cargo.lock and builds every package exactly as `cargo publish` will
+        # in release.yml's crates-io job.
         run: |
           set -euxo pipefail
           args=()
           for crate in $CRATES; do
             args+=(-p "$crate")
           done
-          cargo package --locked --no-verify --exclude-lockfile "${args[@]}"
+          cargo package --locked "${args[@]}"
       - name: Check the packaged files
         run: |
           set -euxo pipefail

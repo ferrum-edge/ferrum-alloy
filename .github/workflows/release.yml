@@ -258,3 +258,43 @@ jobs:
             --sbom "artifacts/ferrum-alloy-${RELEASE_TAG}.cdx.json" \
             --sums "artifacts/SHA256SUMS" \
             --notes "docs/releases/${RELEASE_TAG}.md"
+
+  crates-io:
+    # Publishes the library and CLI crates (every workspace member whose
+    # manifest sets `publish = true`) once the GitHub Release is out. A
+    # crates.io version is permanent (it can only be yanked), so this runs
+    # last. `ci/publish_crates.py` skips any version already on crates.io, so
+    # re-running a failed run resumes where it stopped; `cargo publish` orders
+    # the crates by dependency and builds each from its packaged sources before
+    # uploading it. A fork has no CARGO_REGISTRY_TOKEN, so the helper fails
+    # there before cargo runs instead of reaching crates.io.
+    name: Publish crates to crates.io
+    needs: [validate, release]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    concurrency:
+      group: crates-io-publish
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: 1.98.1
+
+      # The organization secret CARGO_REGISTRY_TOKEN is the workflow's only
+      # secret, scoped to this one step.
+      - name: Publish workspace crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I ci/publish_crates.py --expect-version "$RELEASE_VERSION"

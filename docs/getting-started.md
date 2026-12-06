@@ -1,6 +1,6 @@
 # Getting started
 
-Ferrum Alloy is not published to crates.io. Depend on it by release tag or git revision, or by path from a checkout. Pin a commit for reproducible builds. Rust 1.94 or newer is required.
+From the first release after `v1.0.0`, Ferrum Alloy is published to crates.io (`cargo add ferrum-alloy`); `v1.0.0` itself is on Git only. You can also depend on it by release tag or git revision, or by path from a checkout. Pin a commit for reproducible builds. Rust 1.94 or newer is required.
 
 ```toml
 [dependencies]
