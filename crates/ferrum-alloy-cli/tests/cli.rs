@@ -1324,6 +1324,11 @@ fn check_never_prints_secrets_from_malformed_files() {
             "[database]\nmax_connections = \"postgres://u:SYNTHETIC-TYPED@db/x\"\n",
             "SYNTHETIC-TYPED",
         ),
+        (
+            "wide.toml",
+            "[management]\ntoken = 31415926535897932384626433832795\n",
+            "31415926535897932384626433832795",
+        ),
     ] {
         let path = write(dir.path(), name, text);
         for fmt in ["human", "json"] {
@@ -1346,6 +1351,73 @@ fn check_never_prints_secrets_from_malformed_files() {
     assert_eq!(value["location"]["line"], 2);
     let column = value["location"]["column"].as_u64().unwrap();
     assert!(column > 1, "{column}");
+
+    // So do integers too wide for 64 bits, with the value redacted.
+    let path = write(
+        dir.path(),
+        "wide-location.toml",
+        "[server]\nport_hint = 271828182845904523536028747135266249775\n",
+    );
+    let json = run(&["check", "--config", &path, "--format", "json"]);
+    assert_eq!(code(&json), 3);
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let error = value["errors"][0].as_str().unwrap();
+    assert!(
+        error.contains("invalid type (value redacted), expected "),
+        "{error}"
+    );
+    assert!(!error.contains("2718281828"), "{error}");
+    assert_eq!(value["location"]["line"], 2);
+    assert_eq!(value["location"]["column"], 13);
+}
+
+#[test]
+fn effective_output_redacts_endpoints_that_are_not_urls() {
+    let dir = tempfile::tempdir().unwrap();
+    // Each endpoint fails validation; effective output is still printed,
+    // with the whole endpoint hidden. TOML escapes: `\\` is one backslash,
+    // `\t` a tab.
+    for (name, endpoint) in [
+        ("query", "collector?token=SYNTHETIC-SECRET&next=https://x"),
+        (
+            "backslash",
+            "https:///\\\\/user:SYNTHETIC-SECRET@collector.test/v1/traces",
+        ),
+        (
+            "tab",
+            "https://\\t/user:SYNTHETIC-SECRET@collector.test/v1/traces",
+        ),
+    ] {
+        let path = write(
+            dir.path(),
+            &format!("{name}.toml"),
+            &format!("[otlp]\nenabled = true\nendpoint = \"{endpoint}\"\n"),
+        );
+        for (format, rendered) in [
+            ("human", "endpoint = \"<redacted>\""),
+            ("json", "\"endpoint\": \"<redacted>\""),
+        ] {
+            let output = run(&[
+                "check",
+                "--config",
+                &path,
+                "--show-effective",
+                "--format",
+                format,
+            ]);
+            let printed = format!("{}{}", stdout(&output), stderr(&output));
+            assert_eq!(code(&output), 3, "{name}/{format}: {printed}");
+            assert!(
+                printed.contains("otlp.endpoint"),
+                "{name}/{format}: {printed}"
+            );
+            assert!(printed.contains(rendered), "{name}/{format}: {printed}");
+            assert!(
+                !printed.contains("SYNTHETIC-SECRET"),
+                "{name}/{format}: {printed}"
+            );
+        }
+    }
 }
 
 #[test]

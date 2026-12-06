@@ -1404,7 +1404,8 @@ fn line_column(text: &str, offset: usize) -> (usize, usize) {
 
 /// A TOML syntax error without the source excerpt that
 /// `toml::de::Error`'s `Display` prints: the offending line may hold a
-/// secret. Only the parser's own message and the location are kept.
+/// secret. Only the parser's own message, with any quoted value redacted,
+/// and the location are kept.
 fn syntax_error(path: &Path, text: &str, error: &toml::de::Error) -> ConfigError {
     let (line, column) = match error.span() {
         Some(span) => {
@@ -1418,8 +1419,29 @@ fn syntax_error(path: &Path, text: &str, error: &toml::de::Error) -> ConfigError
         path: path.to_owned(),
         line,
         column,
-        message: message.to_owned(),
+        message: redact_syntax_message(message),
     }
+}
+
+/// The parser's message with any supplied value removed.
+///
+/// The parser's own messages name only syntax: a description and the
+/// literal tokens it expected. Reading the document into a table also runs
+/// serde, though, and serde quotes the offending value in `invalid type`
+/// and `invalid value` messages. That happens for an integer below
+/// `i64::MIN` or above `u64::MAX` that still fits `i128` or `u128`
+/// (`invalid type: integer `...` as i128`), which is how a long all-digit
+/// token written without quotes arrives. Those
+/// messages are redacted as schema errors are.
+fn redact_syntax_message(message: &str) -> String {
+    for kind in ["invalid type", "invalid value"] {
+        // serde's form is `invalid type: <value>, expected ...`; the
+        // parser's own `invalid value, expected ...` names no value.
+        if message.starts_with(&format!("{kind}: ")) {
+            return format!("{kind} (value redacted){}", expectation(message));
+        }
+    }
+    message.to_owned()
 }
 
 /// `true` for text that is safe to echo as a key name: a short bare TOML
@@ -2390,9 +2412,33 @@ pub(crate) fn host_rule_valid(rule: &str) -> bool {
 }
 
 fn redact_endpoint(endpoint: &str) -> String {
+    // URL parsers treat a backslash as `/` after an http(s) scheme and drop tabs and
+    // newlines anywhere, so in such a value the authority they see can start
+    // after a separator that the split below takes as its end, and the
+    // userinfo would be shown as path. Hide the whole value instead.
+    if endpoint
+        .chars()
+        .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
+    {
+        return "<redacted>".to_owned();
+    }
     let Some((scheme, rest)) = endpoint.split_once("://") else {
         return "<redacted>".to_owned();
     };
+    // Keep the text before `://` only when it is a URL scheme. In a value
+    // that is not a URL, the first `://` can sit inside a path or query
+    // (`collector?token=secret&next=https://x`), and the text before it
+    // is not safe to show.
+    let is_scheme = scheme
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !is_scheme {
+        return "<redacted>".to_owned();
+    }
     // URL parsers skip extra slashes after the scheme of hierarchical
     // URLs (`https:////user:secret@host` has that authority), so the
     // authority here is what follows any run of leading slashes, not

@@ -133,6 +133,20 @@ under the [stability policy](docs/release.md#stability-policy).
   mentioned the grace period for HTTP/2 only; it applies on HTTP/1.1 too
   (#364).
 
+### Fixed
+
+- Configuration syntax errors for integers outside the supported range that
+  previously included the supplied value now use the same redacted
+  `invalid type (value redacted), expected ...` form as schema errors and
+  keep the parser's file, line, and column, at startup and in
+  `ferrum-alloy check`. Range errors that never included the value are
+  unchanged.
+- `ferrum-alloy check --show-effective` displays an `otlp.endpoint` or
+  `auth.jwt.jwks_url` as `<redacted>` when its text before `://` is not a
+  URL scheme or when it contains a backslash, whitespace, or a control
+  character. Other endpoints keep the existing userinfo and query
+  redaction.
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Alloy, distributed from Git only as the

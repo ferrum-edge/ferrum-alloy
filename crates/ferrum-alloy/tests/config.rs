@@ -472,6 +472,70 @@ fn syntax_errors_report_the_location_without_the_source_line() {
 }
 
 #[test]
+fn syntax_errors_never_quote_wide_integers() {
+    // An all-digit secret written without quotes that is below i64::MIN or
+    // above u64::MAX but fits i128 or u128 fails while the document is read,
+    // before the schema runs, and serde's message would quote it.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text, secret) in [
+        (
+            "i128.toml",
+            "[management]\ntoken = 31415926535897932384626433832795\n",
+            "31415926535897932384626433832795",
+        ),
+        (
+            "negative.toml",
+            "[management]\ntoken = -31415926535897932384626433832795\n",
+            "31415926535897932384626433832795",
+        ),
+        (
+            "u128.toml",
+            "[database]\nurl = 314159265358979323846264338327950288419\n",
+            "314159265358979323846264338327950288419",
+        ),
+        (
+            "unknown-key.toml",
+            "[server]\nsynthetic_unknown = 27182818284590452353602874713526624977\n",
+            "27182818284590452353602874713526624977",
+        ),
+    ] {
+        let path = write(&dir, name, text);
+        let error = load_from(Some(&path), env(&[]), &Overrides::default()).unwrap_err();
+        let rendered = error.to_string();
+        let debug = format!("{error:?}");
+        // No run of the secret's digits survives, not even a prefix.
+        for window in [&secret[..12], &secret[secret.len() - 12..]] {
+            assert!(!rendered.contains(window), "{rendered}");
+            assert!(!debug.contains(window), "{debug}");
+        }
+        let ConfigError::Syntax {
+            line,
+            column,
+            message,
+            ..
+        } = &error
+        else {
+            panic!("expected a syntax error, got {error}");
+        };
+        assert_eq!(*line, Some(2), "{rendered}");
+        assert!(column.is_some_and(|c| c > 1), "{column:?}");
+        assert!(
+            message.starts_with("invalid type (value redacted), expected "),
+            "{message}"
+        );
+        assert!(rendered.contains(name), "names the file: {rendered}");
+    }
+    // The parser's own value-free `invalid value` diagnostic is kept as is.
+    let path = write(&dir, "escape.toml", "[server]\nname = \"\\uD800\"\n");
+    let error = load_from(Some(&path), env(&[]), &Overrides::default()).unwrap_err();
+    let ConfigError::Syntax { line, message, .. } = &error else {
+        panic!("expected a syntax error, got {error}");
+    };
+    assert_eq!(*line, Some(2), "{error}");
+    assert_eq!(message, "invalid value, expected unicode hexadecimal value");
+}
+
+#[test]
 fn schema_errors_name_keys_but_never_values() {
     let dir = tempfile::tempdir().unwrap();
     for (text, secret, kind, key) in [
