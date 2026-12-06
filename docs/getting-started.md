@@ -180,6 +180,16 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `tracestate` to the service, which trusts Edge's identity.
 
    Or write a GitForgeOps tree with `--format gitforgeops --output DIR`. Nothing is applied to a gateway.
+   GitForgeOps keeps endpoints and secrets in its credential broker, never in the repository: it refuses to
+   `plan` or `apply` a literal at a plugin-config field that the shared `plugin-config-sensitivity`
+   vocabulary classifies as an endpoint or secret, and its broker never generates an endpoint. So when the
+   manifest sets `gateway.otel_endpoint`, the tree's `otel_tracing` plugin has
+   `endpoint: "${gh-env-secret:alloc=require}"`, and the command prints the broker slot to seed with that
+   endpoint, for example
+   `seed GitForgeOps broker slot retail/catalog-otel-tracing/@plugin/otel_tracing/config/endpoint with gateway.otel_endpoint from ferrum-service.toml`.
+   Seed it as GitForgeOps's
+   [credential broker](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/blob/v1.0.1/docs/credential-broker.md)
+   describes before running `gitforgeops plan`. The Edge file-mode export keeps the literal endpoint.
 
    Export does not generate Edge authentication yet, so it refuses
    `auth.mode = "gateway"` and writes nothing. Use `"service"` when the
