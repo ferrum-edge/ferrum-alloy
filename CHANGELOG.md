@@ -92,6 +92,20 @@ under the [stability policy](docs/release.md#stability-policy).
   re-export Axum or Tokio, so the documented snippet did not compile with the
   `ferrum-alloy` dependency alone (#362).
 
+### Fixed
+
+- `docs/agent-tools.md` now says that the exported `x-ferrum-mcp` selection
+  governs a direct Edge import only. Ferrum Nexus strips it, with any
+  embedded `x-ferrum-plugins`, from the document it submits to the gateway
+  (its catalog renders the uploaded revision and keeps those extensions),
+  and publishes the
+  operations the provider selects in its publish form, whose picker
+  preselects every `GET` and prefills tool names and descriptions from the
+  OpenAPI operation, not from the `x-ferrum-mcp` marks.
+  A new "Publishing through Ferrum Nexus" section says how to carry the
+  service's selection over. The `--with openapi` starter README says the
+  same (#367).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Alloy, distributed from Git only as the

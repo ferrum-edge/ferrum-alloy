@@ -205,14 +205,17 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `api.public_path`, and every operation path is made relative to it. The export removes the
    prefix the exported proxy puts in front of each forwarded path: `api.service_base_path`
    (without its trailing `/`) when `api.strip_public_path` is enabled, and
-   `api.service_base_path` followed by `api.public_path` when it is disabled, because Edge then
-   forwards the whole public path. With `public_path = "/public"`, `service_base_path =
+   `api.service_base_path` followed by `api.public_path`, each without its trailing `/`, when it is
+   disabled, because Edge then forwards the whole public path. With `public_path = "/public"`, `service_base_path =
    "/internal/"` and stripping disabled, the service's `/internal/public/items` is exported as
    `/items`. An operation path outside that prefix can never be reached through Edge, so it fails
    the export (exit 3) and is named in the error. Edge composes the root key `/` as the public
    path without a trailing slash, so of the bare prefix and the prefix with a trailing slash
    (`/internal/public` and `/internal/public/` above) only the bare one can be exported; the other
-   fails the export too.
+   fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
+   Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`
+   (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
+   fails).
 
    To let AI agents call selected operations through Edge's OpenAPI to MCP bridge (supported Edge
    `1.x` releases), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
