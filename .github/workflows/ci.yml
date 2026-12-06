@@ -285,8 +285,8 @@ jobs:
         # (except `full`, which --all-features covers); a feature added since
         # the baseline is compared only within --all-features. A change merged to main
         # must be releasable as a 1.x minor release: breaking changes need a
-        # new major version. Every crate is `publish = false`, which
-        # --workspace skips, so the crate is named.
+        # new major version. Each library crate is named explicitly so each
+        # runs in its own matrix job and examples/CLI are skipped.
         env:
           BASELINE: ${{ needs.semver-baseline.outputs.tag }}
           PACKAGE: ${{ matrix.package }}
@@ -612,19 +612,19 @@ jobs:
           toolchain: 1.98.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Package every library and CLI crate
-        # Nothing is uploaded: `cargo package` never publishes, and every crate
-        # stays `publish = false` (docs/release.md). The crates depend on each
-        # other and none is in a registry, so Cargo can neither generate a
-        # packaged Cargo.lock nor verify a crate against its siblings (it
-        # resolves them from crates.io). --exclude-lockfile and --no-verify
-        # skip both; the next step builds the packaged sources instead.
+        # Nothing is uploaded: `cargo package` never publishes. The five crates
+        # are `publish = true` (docs/release.md), so Cargo resolves each
+        # sibling through its temporary local registry: it writes the packaged
+        # Cargo.lock and verifies each package from its packaged sources,
+        # matching release.yml's secretless `crates-package` job (while
+        # `crates-io` uploads the byte-identical archives with `--no-verify`).
         run: |
           set -euxo pipefail
           args=()
           for crate in $CRATES; do
             args+=(-p "$crate")
           done
-          cargo package --locked --no-verify --exclude-lockfile "${args[@]}"
+          cargo package --locked "${args[@]}"
       - name: Check the packaged files
         run: |
           set -euxo pipefail

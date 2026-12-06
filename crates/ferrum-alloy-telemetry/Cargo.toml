@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["axum", "tower", "tracing", "opentelemetry", "observability"]
 categories = ["web-programming::http-server", "development-tools::debugging"]
-publish.workspace = true
+publish = true
 # Packaged files (docs/release.md). Tests read repository fixtures outside
 # this crate, so they stay out.
 include = ["/src/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]

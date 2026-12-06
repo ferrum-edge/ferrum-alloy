@@ -25,8 +25,9 @@ Advisories on this repository. We credit reporters unless you ask us not to.
 
 ## Supported versions
 
-Alloy is released from Git tags (the first is `v0.1.0`) and is not published
-to crates.io or any other registry. Before 1.0.0, security fixes land on
+Alloy is released from Git tags (the first is `v0.1.0`) and, from the first
+release after `v1.0.0`, also published to crates.io; a security fix that ships
+there may yank the affected crate versions. Before 1.0.0, security fixes land on
 `main` and ship in the next tagged release; earlier 0.x tags receive no
 backports.
 

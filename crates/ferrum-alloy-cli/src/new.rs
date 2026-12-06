@@ -477,7 +477,7 @@ pub(crate) fn render(args: &NewArgs) -> Result<Vec<(String, String)>, CliError> 
                 ("branch", "main")
             };
             format!(
-                "# Ferrum Alloy is not published to crates.io; pin a commit with --alloy-rev.\nferrum-alloy = {{ git = {}, {key} = {}{features} }}",
+                "# Git dependency on Ferrum Alloy; pin a commit with --alloy-rev.\nferrum-alloy = {{ git = {}, {key} = {}{features} }}",
                 toml_string(&args.alloy_git),
                 toml_string(value)
             )

@@ -1,6 +1,6 @@
 # Ferrum Alloy agent guide
 
-Ferrum Alloy is a Rust API toolkit on Axum with optional Ferrum Edge integration. It is a Cargo workspace (edition 2024, MSRV 1.94, toolchain pinned in `rust-toolchain.toml`), licensed PolyForm Noncommercial 1.0.0 with dual commercial licensing. Every crate is `publish = false`.
+Ferrum Alloy is a Rust API toolkit on Axum with optional Ferrum Edge integration. It is a Cargo workspace (edition 2024, MSRV 1.94, toolchain pinned in `rust-toolchain.toml`), licensed PolyForm Noncommercial 1.0.0 with dual commercial licensing. The five library and CLI crates (`ferrum-alloy`, `-telemetry`, `-edge`, `-diagnostics`, `-cli`) set `publish = true` and go to crates.io from `.github/workflows/release.yml`, starting with the first release after `v1.0.0`; examples and the fuzz crate stay `publish = false`.
 
 ## Layout and boundaries
 

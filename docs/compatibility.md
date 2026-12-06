@@ -9,7 +9,7 @@ The same pairing in machine-readable form is in [compatibility.json](compatibili
 | Item | Value |
 |---|---|
 | Alloy version | **1.0.0**, released as the annotated Git tag `v1.0.0` ([release notes](releases/v1.0.0.md)) |
-| Distribution | Git only: no crate is published to a registry (`publish = false`, [distribution decision](release.md#distribution-decision)) |
+| Distribution | Git tags, and crates.io from the first release after `v1.0.0` (the five library and CLI crates; [distribution decision](release.md#distribution-decision)) |
 | MSRV | Rust 1.94 |
 | Edge support window at release | v1.0.1 (baseline; 1.0-only support floor) |
 | Edge contract pin at release | `contracts-edge-1.0.1` at `fe3d0661d5262fb920fe44c481b73f1bd1c5df7d` (signed tag object `a834ad82cc4c5e987eba122f542e9d3aee90d1b8`) |
