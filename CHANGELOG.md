@@ -84,6 +84,14 @@ under the [stability policy](docs/release.md#stability-policy).
   management CA on each platform. `--edge-admin-url` keeps its generic
   transport error.
 
+### Fixed
+
+- The README quick start and the "By hand" path in `docs/getting-started.md`
+  now list every dependency the snippet needs: `axum = "0.8"` and `tokio` with
+  `macros` and `rt-multi-thread`, next to `ferrum-alloy`. Alloy does not
+  re-export Axum or Tokio, so the documented snippet did not compile with the
+  `ferrum-alloy` dependency alone (#362).
+
 ## [1.0.0] - 2026-12-04
 
 First stable release of Ferrum Alloy, distributed from Git only as the
