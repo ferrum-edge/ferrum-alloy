@@ -34,8 +34,8 @@ plain text with `tag`, `commit` and `edge_version` lines, then one
 directory). The pairing test parses it strictly by line position and runs every
 required check (strict parse, headers, sorted unique rows, tree equality with
 no symbolic links, content hashes). The pin is `contracts-edge-1.1.0` at
-`__CONTRACTS_COMMIT__` (SSH-signed tag object
-`__CONTRACTS_TAG_OBJECT__`, 35 pinned files). Both shared v1
+`d773575ae688a5c66f5a0b36949c52700d8a871c` (SSH-signed tag object
+`37ca1518e7c19a93bae4d25915c9cfcbf2f4c4a8`, 35 pinned files). Both shared v1
 contracts are EXISTING/implemented; both the canonical provenance and Alloy's
 own copy (`diagnostics/diagnostic-report.v1.schema.json`) record
 `availability: released` (`v0.1.0`, `c949978d7e90be33bac6a16e23744bcdd4ee3924`)

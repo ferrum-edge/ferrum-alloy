@@ -58,7 +58,7 @@ by `crates/ferrum-alloy-edge/tests/pairing.rs`.
 
 For Alloy `v1.1.0`, the repository adopts signed
 [`contracts-edge-1.1.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.1.0)
-at `__CONTRACTS_COMMIT__` (SSH-signed tag object `__CONTRACTS_TAG_OBJECT__`)
+at `d773575ae688a5c66f5a0b36949c52700d8a871c` (SSH-signed tag object `37ca1518e7c19a93bae4d25915c9cfcbf2f4c4a8`)
 paired with Ferrum Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`,
 baseline) and `v1.0.1` (previous), as recorded in
 [compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`

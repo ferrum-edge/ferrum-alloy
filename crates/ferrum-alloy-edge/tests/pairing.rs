@@ -473,7 +473,7 @@ fn ferrum_contracts_pin_matches_the_vendored_files() {
     let root = repo_root();
     let pin = pin();
     assert_eq!(pin.tag, "contracts-edge-1.1.0");
-    assert_eq!(pin.commit, "__CONTRACTS_COMMIT__");
+    assert_eq!(pin.commit, "d773575ae688a5c66f5a0b36949c52700d8a871c");
     // The Edge release this pin targets is the contract baseline.
     assert_eq!(
         pin.edge_version.as_deref(),
@@ -527,7 +527,7 @@ fn ferrum_contracts_pin_matches_the_vendored_files() {
 fn pin_parser_refuses_every_malformed_line() {
     const A: &str = "a5c04514fa38df6b27182c142fcd7abcf9f0c8829a9f0a0b49e5cab80240e410";
     const B: &str = "05dfe77ea86095ac2478eae53a8c7d06b0c0b15d63d964fc4dfa206a6983b310";
-    const COMMIT: &str = "__CONTRACTS_COMMIT__";
+    const COMMIT: &str = "d773575ae688a5c66f5a0b36949c52700d8a871c";
     const TAG: &str = "tag contracts-edge-1.1.0\n";
     let header = format!("{TAG}commit {COMMIT}\nedge_version v1.1.0\n");
     let valid = format!("{header}{A}  a-b/x.json\n{B}  a/x.json\n");

@@ -113,7 +113,7 @@ Detailed health, metrics, and management OpenAPI/UI always require a configured 
 
 [ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts) is the org's central store for shared vocabularies, JSON schemas, and fixtures.
 This repo consumes its `gateway-errors`, `gateway-headers`, and `mcp-openapi-bridge` vocabularies, `diagnostic-report`, `diagnostic-ref`, `service-manifest`, and `vocabulary-mcp-openapi-bridge` schemas, and diagnostic-finding, diagnostic-ref, service-manifest, and `vocabulary-mcp-openapi-bridge` fixtures.
-The adopted tag is [`contracts-edge-1.1.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.1.0) at `__CONTRACTS_COMMIT__` (SSH-signed tag object `__CONTRACTS_TAG_OBJECT__`).
+The adopted tag is [`contracts-edge-1.1.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.1.0) at `d773575ae688a5c66f5a0b36949c52700d8a871c` (SSH-signed tag object `37ca1518e7c19a93bae4d25915c9cfcbf2f4c4a8`).
 Alloy owns two contracts published there: `ferrum.diagnostic_report` v1 and `ferrum.service_manifest` v1, both **EXISTING**/implemented (see the [owner/adoption record](docs/shared-contract-qualification.md)). `v1.0.0` shipped from Git only; from `v1.1.0` onward, the five library and CLI crates are also published to crates.io (see [release readiness](docs/release.md#distribution-decision)).
 The pin and vendored files live in [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and `contracts/ferrum-contracts/` (35 pinned files).
 See the [contracts guide](contracts/README.md) for details.
