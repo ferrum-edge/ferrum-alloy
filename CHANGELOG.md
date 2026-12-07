@@ -6,6 +6,20 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.1.0` and, for the first time, on crates.io (the five library and
+CLI crates; `v1.0.0` stayed Git-only). Release notes:
+[docs/releases/v1.1.0.md](docs/releases/v1.1.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.1.0` supports Ferrum Edge `v1.1.0`
+  (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`, the new contract baseline) and
+  `v1.0.1` (`a2974b9f1594de32fec3722612f899946486a8ab`, the previous release),
+  with the `contracts-edge-1.1.0` pin. Ferrum Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI, configuration key or
+  wire contract is removed or deprecated in this release.
+
 ### Added
 
 - crates.io publishing (owner decision 2026-12-05, recorded in
@@ -41,6 +55,35 @@ under the [stability policy](docs/release.md#stability-policy).
   downgrades exactly as `parse_offline` does; only the provenance note and
   the verification warning name the source. The two notes are public as
   `parse::OFFLINE_LIVE_EXPORT_NOTE` and `parse::FETCHED_LIVE_EXPORT_NOTE`.
+- Release notes record `docs/releases/v1.1.0.md`.
+
+### Changed
+
+- Bumped workspace and internal crate versions to `1.1.0` (`Cargo.toml`,
+  `Cargo.lock`, `fuzz/Cargo.lock`).
+- Moved the Ferrum Edge support window to `v1.1.0` (baseline) and `v1.0.1`
+  (previous) in `docs/compatibility.json` (`edge` and `edge_support.tested`,
+  CI's Edge matrix), `docs/compatibility.md`,
+  `examples/edge-observability/Dockerfile`,
+  `contract::{EDGE_RELEASE, EDGE_SOURCE_COMMIT}`, the CLI `version` test, and
+  the manifest export snapshot headers. A static re-audit of
+  `v1.0.1..v1.1.0` found no change to any `X-Gateway-Error` token or meaning,
+  gateway header, span attribute, rejection phase, `x-ferrum-mcp` admission
+  rule or exported field Alloy relies on. Edge's single-slash `backend_path`
+  join (ferrum-edge/ferrum-edge#7567) does not change exported
+  configurations, because `edge export` never writes a trailing `/`
+  ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Adopted `contracts-edge-1.1.0` across the same 35 pinned files in
+  `contracts/ferrum-contracts/PIN`, and moved the local diagnostic-report
+  schema's `contracts_tag`/`contracts_commit` and the pairing test's pinned
+  tag and commit with it. Only the `gateway-errors`, `gateway-headers` and
+  `mcp-openapi-bridge` vocabularies change, in their Edge provenance,
+  `edge_release`, `main_branch_delta` and note text, and in the
+  `X-Gateway-Upstream-Status` `edge_behavior` text, which now also names
+  strict locality keeping an unhealthy local target (the
+  `contract::GATEWAY_UPSTREAM_STATUS` documentation says the same; Alloy
+  still does not interpret the header). No token, token meaning, header
+  name or role, schema or fixture changes.
 
 ### Fixed
 
@@ -133,7 +176,7 @@ under the [stability policy](docs/release.md#stability-policy).
   mentioned the grace period for HTTP/2 only; it applies on HTTP/1.1 too
   (#364).
 
-### Fixed
+### Security
 
 - Configuration syntax errors for integers outside the supported range that
   previously included the supplied value now use the same redacted

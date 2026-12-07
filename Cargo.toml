@@ -17,7 +17,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.94"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -30,10 +30,10 @@ publish = false
 # Internal crates. The version lets `cargo package` write a registry
 # dependency into each packaged manifest; builds here still use the path.
 # Published in lockstep to crates.io from release.yml (docs/release.md).
-ferrum-alloy = { path = "crates/ferrum-alloy", version = "1.0.0", default-features = false }
-ferrum-alloy-telemetry = { path = "crates/ferrum-alloy-telemetry", version = "1.0.0", default-features = false }
-ferrum-alloy-edge = { path = "crates/ferrum-alloy-edge", version = "1.0.0", default-features = false }
-ferrum-alloy-diagnostics = { path = "crates/ferrum-alloy-diagnostics", version = "1.0.0" }
+ferrum-alloy = { path = "crates/ferrum-alloy", version = "1.1.0", default-features = false }
+ferrum-alloy-telemetry = { path = "crates/ferrum-alloy-telemetry", version = "1.1.0", default-features = false }
+ferrum-alloy-edge = { path = "crates/ferrum-alloy-edge", version = "1.1.0", default-features = false }
+ferrum-alloy-diagnostics = { path = "crates/ferrum-alloy-diagnostics", version = "1.1.0" }
 
 # HTTP stack
 axum = { version = "0.8.9", default-features = false }

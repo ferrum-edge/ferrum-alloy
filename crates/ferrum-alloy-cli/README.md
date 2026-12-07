@@ -13,7 +13,7 @@ See [getting started](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs
 
 ## Status
 
-Published to [crates.io](https://crates.io/crates/ferrum-alloy-cli) from the first release after `v1.0.0`, which was released from Git only: install the `ferrum-alloy` command with `cargo install --locked ferrum-alloy-cli`, or from Git with `cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.0.0 ferrum-alloy-cli`, as [getting started](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/getting-started.md) describes. [Release readiness](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/release.md) lists what every release must satisfy.
+Published to [crates.io](https://crates.io/crates/ferrum-alloy-cli) from `v1.1.0` (`v1.0.0` was released from Git only): install the `ferrum-alloy` command with `cargo install --locked ferrum-alloy-cli`, or from Git with `cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.1.0 ferrum-alloy-cli`, as [getting started](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/getting-started.md) describes. [Release readiness](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/release.md) lists what every release must satisfy.
 
 ## License
 

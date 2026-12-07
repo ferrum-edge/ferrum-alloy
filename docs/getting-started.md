@@ -1,11 +1,11 @@
 # Getting started
 
-From the first release after `v1.0.0`, Ferrum Alloy is published to crates.io (`cargo add ferrum-alloy`); `v1.0.0` itself is on Git only. You can also depend on it by release tag or git revision, or by path from a checkout. Pin a commit for reproducible builds. Rust 1.94 or newer is required.
+From `v1.1.0`, Ferrum Alloy is published to crates.io (`cargo add ferrum-alloy`); `v1.0.0` itself is on Git only. You can also depend on it by release tag or git revision, or by path from a checkout. Pin a commit for reproducible builds. Rust 1.94 or newer is required.
 
 ```toml
 [dependencies]
 # A release tag (1.0.0+) ...
-ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
+ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.1.0" }
 # ... or a commit.
 # ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", rev = "<commit>" }
 # Alloy does not re-export Axum or Tokio. Handlers and `main` use them directly.
@@ -20,8 +20,8 @@ Alloy 1.x is built on Axum 0.8, so keep `axum` on the `0.8` line. Cargo resolves
 ### With the CLI
 
 ```bash
-cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.0.0 ferrum-alloy-cli
-ferrum-alloy new orders-api --with openapi --alloy-tag v1.0.0
+cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.1.0 ferrum-alloy-cli
+ferrum-alloy new orders-api --with openapi --alloy-tag v1.1.0
 cd orders-api
 cargo test
 cargo run
@@ -128,7 +128,7 @@ Add only the telemetry crate and keep your runtime, subscriber, state, middlewar
 
 ```toml
 [dependencies]
-ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.0.0" }
+ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.1.0" }
 ```
 
 ```rust
@@ -241,7 +241,7 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
 
    Build with `features = ["tls", "edge"]`, and add `"otel"` for trace export. Handlers can take `Option<ferrum_alloy::edge::GatewayContext>` for Edge's authenticated consumer.
 
-3. `examples/edge-observability` runs Edge v1.0.1 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
+3. `examples/edge-observability` runs Edge v1.1.0 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
 
    ```bash
    docker compose -f examples/edge-observability/compose.yaml up -d --build
