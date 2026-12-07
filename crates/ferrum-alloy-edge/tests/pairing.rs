@@ -232,7 +232,7 @@ const LOCAL_SCHEMA: &str = "contracts/diagnostics/diagnostic-report.v1.schema.js
 const FINDING_FIXTURES: &str = "contracts/ferrum-contracts/fixtures/diagnostic-finding/valid/";
 
 /// The release-specific `X-Gateway-Error` meanings pinned in
-/// `contracts-edge-1.0.1`. They are
+/// `contracts-edge-1.1.0`. They are
 /// recorded here only to detect drift and are never rendered: rule
 /// `alloy.r007` renders the version-neutral explanations in
 /// `catalog::EDGE_GATEWAY_ERROR_TOKENS`, which must never narrow a token's
@@ -472,8 +472,8 @@ fn finding_fixtures() -> Vec<String> {
 fn ferrum_contracts_pin_matches_the_vendored_files() {
     let root = repo_root();
     let pin = pin();
-    assert_eq!(pin.tag, "contracts-edge-1.0.1");
-    assert_eq!(pin.commit, "fe3d0661d5262fb920fe44c481b73f1bd1c5df7d");
+    assert_eq!(pin.tag, "contracts-edge-1.1.0");
+    assert_eq!(pin.commit, "d773575ae688a5c66f5a0b36949c52700d8a871c");
     // The Edge release this pin targets is the contract baseline.
     assert_eq!(
         pin.edge_version.as_deref(),
@@ -527,14 +527,14 @@ fn ferrum_contracts_pin_matches_the_vendored_files() {
 fn pin_parser_refuses_every_malformed_line() {
     const A: &str = "a5c04514fa38df6b27182c142fcd7abcf9f0c8829a9f0a0b49e5cab80240e410";
     const B: &str = "05dfe77ea86095ac2478eae53a8c7d06b0c0b15d63d964fc4dfa206a6983b310";
-    const COMMIT: &str = "fe3d0661d5262fb920fe44c481b73f1bd1c5df7d";
-    const TAG: &str = "tag contracts-edge-1.0.1\n";
-    let header = format!("{TAG}commit {COMMIT}\nedge_version v1.0.1\n");
+    const COMMIT: &str = "d773575ae688a5c66f5a0b36949c52700d8a871c";
+    const TAG: &str = "tag contracts-edge-1.1.0\n";
+    let header = format!("{TAG}commit {COMMIT}\nedge_version v1.1.0\n");
     let valid = format!("{header}{A}  a-b/x.json\n{B}  a/x.json\n");
     let parsed = parse_pin(valid.as_bytes()).unwrap();
-    assert_eq!(parsed.edge_version.as_deref(), Some("v1.0.1"));
+    assert_eq!(parsed.edge_version.as_deref(), Some("v1.1.0"));
     assert_eq!(parsed.rows.len(), 2);
-    let without_edge = format!("tag contracts-edge-1.0.1-r2\ncommit {COMMIT}\n{A}  x.json\n");
+    let without_edge = format!("tag contracts-edge-1.1.0-r2\ncommit {COMMIT}\n{A}  x.json\n");
     assert_eq!(
         parse_pin(without_edge.as_bytes()).unwrap().edge_version,
         None
@@ -562,7 +562,7 @@ fn pin_parser_refuses_every_malformed_line() {
         ),
         (
             "blank line",
-            valid.replace("v1.0.1\n", "v1.0.1\n\n"),
+            valid.replace("v1.1.0\n", "v1.1.0\n\n"),
             PinError::RowHash,
         ),
         ("comment", format!("{valid}# note\n"), PinError::RowHash),
@@ -579,12 +579,12 @@ fn pin_parser_refuses_every_malformed_line() {
         ),
         (
             "edge_version after a row",
-            format!("{valid}edge_version v1.0.1\n"),
+            format!("{valid}edge_version v1.1.0\n"),
             PinError::RowHash,
         ),
         (
             "revision 1",
-            valid.replacen(TAG, "tag contracts-edge-1.0.1-r1\n", 1),
+            valid.replacen(TAG, "tag contracts-edge-1.1.0-r1\n", 1),
             PinError::Tag,
         ),
         (
@@ -594,7 +594,7 @@ fn pin_parser_refuses_every_malformed_line() {
         ),
         (
             "bad edge_version",
-            valid.replace("v1.0.1", "v1.0.1-rc.1"),
+            valid.replace("v1.1.0", "v1.1.0-rc.1"),
             PinError::EdgeVersion,
         ),
         (

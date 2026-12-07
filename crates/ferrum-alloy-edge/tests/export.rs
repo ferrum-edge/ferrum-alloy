@@ -848,7 +848,7 @@ fn cleartext_otel_endpoints_are_limited_to_loopback_ip_literals() {
 }
 
 /// The two `gateway.otel_endpoint` patterns of the vendored
-/// `schemas/service-manifest/v1.schema.json` (`contracts-edge-1.0.1`). The
+/// `schemas/service-manifest/v1.schema.json` (`contracts-edge-1.1.0`). The
 /// matchers below implement exactly these; the test fails if the vendored
 /// schema's patterns change.
 const V1_OTEL_ENDPOINT_PATTERN: &str = "^https?://[^/@]+(/.*)?$";

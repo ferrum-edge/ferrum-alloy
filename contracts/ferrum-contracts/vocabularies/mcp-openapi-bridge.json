@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-mcp-openapi-bridge/v1.schema.json",
   "vocabulary": "mcp-openapi-bridge",
   "version": 1,
-  "edge_release": "v1.0.1",
+  "edge_release": "v1.1.0",
   "description": "Admission rules Ferrum Edge applies to the x-ferrum-mcp OpenAPI extension (POST/PUT /api-specs) and to the OpenAPI bridge it generates (mcp_openapi_bridge): the closed key sets, the bounds, the bridged methods, the request header names a tool argument or forward_request_headers may not name, and the client headers a bridged call forwards by default. A product that writes x-ferrum-mcp (Alloy's agent-tool export) uses them to refuse what Edge refuses before submitting a spec.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/admin/api_specs/extractor.rs",
       "symbols": [
         "X_FERRUM_MCP_KEYS",
@@ -24,8 +24,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/plugins/mcp_openapi_bridge.rs",
       "symbols": [
         "MAX_BRIDGE_OPERATIONS",
@@ -45,8 +45,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.0.1",
-      "commit": "a2974b9f1594de32fec3722612f899946486a8ab",
+      "ref": "v1.1.0",
+      "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
       "path": "src/proxy/headers.rs",
       "symbols": [
         "is_backend_request_strip_header",

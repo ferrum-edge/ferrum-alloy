@@ -7,9 +7,9 @@
 //! id, attempt number, or diagnostics header to backends.
 
 /// The Ferrum Edge release these contracts were verified against.
-pub const EDGE_RELEASE: &str = "v1.0.1";
+pub const EDGE_RELEASE: &str = "v1.1.0";
 /// Source commit of [`EDGE_RELEASE`].
-pub const EDGE_SOURCE_COMMIT: &str = "a2974b9f1594de32fec3722612f899946486a8ab";
+pub const EDGE_SOURCE_COMMIT: &str = "2835498fa6b0f270ea3e1110553fed55e2fc3c0c";
 
 /// Authenticated consumer username injected by Edge after authentication.
 /// Edge strips client-supplied copies at admission: v0.9.9 drops the whole
@@ -23,7 +23,8 @@ pub const CONSUMER_CUSTOM_ID: &str = "x-consumer-custom-id";
 pub const CORRELATION_ID: &str = "x-request-id";
 /// Coarse gateway error token on gateway-generated 5xx responses.
 pub const GATEWAY_ERROR: &str = "x-gateway-error";
-/// `degraded` when Edge used its all-unhealthy fallback target.
+/// `degraded` when Edge's initial target selection was degraded: the
+/// all-unhealthy fallback, or strict locality keeping an unhealthy local target.
 pub const GATEWAY_UPSTREAM_STATUS: &str = "x-gateway-upstream-status";
 /// Opaque gateway diagnostic reference (Edge v0.9.9, off by default with
 /// `FERRUM_DIAGNOSTIC_REFS`), resolved through Edge's admin API. Edge strips a
