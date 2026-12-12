@@ -41,7 +41,7 @@ Local cargo runs are permitted in this repository; hosted CI remains the source 
 
 | Skill | Worker model | CLI |
 | --- | --- | --- |
-| `astra-agents`, `sol-agents` | `gpt-6.2-astra`, `gpt-6.2-sol` | `codex` |
+| `astra-agents`, `sol-agents` | `gpt-6.3-astra`, `gpt-6.2-sol` | `codex` |
 | `opus-agents` | `claude-opus-5-5[1m]` | `claude` |
 | `muse-agents` | `muse-wonder-full-1.0` | `muse` |
 | `antigravity-neon-agents` | `gemini-4-neon` | `agy` |
