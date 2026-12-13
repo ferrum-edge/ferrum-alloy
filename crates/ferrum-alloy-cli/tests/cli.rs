@@ -2239,6 +2239,29 @@ fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
                 ),
             ),
         ),
+        // A Path Item `$ref` that is not a local pointer, to another
+        // document or to this one by its `$self` URI, cannot be checked.
+        (
+            "external-ref",
+            document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "./items.json" }),
+            ),
+        ),
+        ("self-uri-ref", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({
+                    "$ref": "https://example.com/api.json#/components/pathItems/Items"
+                }),
+            );
+            input["openapi"] = serde_json::json!("3.2.0");
+            input["$self"] = serde_json::json!("https://example.com/api.json");
+            input["components"] = serde_json::json!({
+                "pathItems": { "Items": with("get", slash.clone()) }
+            });
+            input
+        }),
         // OpenAPI 3.2 `additionalOperations` in a Path Item reached through
         // a `$ref` outside `paths` and `components.pathItems`.
         ("other-additional-operation", {

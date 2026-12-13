@@ -380,6 +380,8 @@ fn server_base(servers: &[Value]) -> Vec<Value> {
 /// Paths key, while a client would use the override alone), so the export
 /// fails and names it. Path Items reached through local `$ref`s from
 /// `paths` are checked along the whole chain; each object is visited once.
+/// A Path Item `$ref` that is not a local `#/...` pointer cannot be checked
+/// and fails the export too.
 fn drop_redundant_server_overrides(
     document: &mut Value,
     public_path: &str,
@@ -430,17 +432,25 @@ fn drop_redundant_server_overrides(
                     }
                 }
             }
+            let Some(reference) = item.get("$ref").and_then(Value::as_str) else {
+                break;
+            };
             // A URI fragment is percent-encoded (RFC 6901 §6), so
-            // `#/components/pathItems/%49tems` names `Items`.
-            match item
-                .get("$ref")
-                .and_then(Value::as_str)
-                .and_then(|reference| reference.strip_prefix('#'))
+            // `#/components/pathItems/%49tems` names `Items`. Any other
+            // reference (another document, or this one by its `$self` URI)
+            // names a Path Item whose `servers` cannot be checked here, so
+            // it fails closed.
+            match reference
+                .strip_prefix('#')
                 .map(percent_decode)
                 .filter(|next| next.starts_with('/'))
             {
                 Some(next) => pointer = next,
-                None => break,
+                None => {
+                    return Err(CliError::Invalid(format!(
+                        "OpenAPI Path Item {key:?} uses the $ref {reference:?}, which is not a local JSON Pointer (#/...), so export cannot check that its `servers` stay under api.public_path {public_path:?}. Inline the Path Item or reference it with a local #/... pointer"
+                    )));
+                }
             }
         }
     }

@@ -15,8 +15,10 @@ under the [stability policy](docs/release.md#stability-policy).
   instead of `/orders/items` and missed the route, in export and `--check`
   alike. An override that restates the document's root `servers` (or the
   default `/`), ignoring descriptions and a trailing `/`, is now removed,
-  including on Path Items reached through a local `$ref`; any other override
-  fails the export and `--check` with exit 3 and names the path (#384).
+  including on Path Items reached through a local `$ref`; any other override,
+  and a Path Item `$ref` that is not a local `#/...` pointer (which export
+  cannot check), fails the export and `--check` with exit 3 and names the
+  path (#384).
 
 ## [1.1.0] - 2026-12-07
 

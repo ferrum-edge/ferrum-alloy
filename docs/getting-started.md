@@ -222,7 +222,8 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    the document has none), ignoring descriptions and a trailing `/`, is removed, so the
    operation inherits the public path; this includes Path Items reached through a local `$ref`.
    Any other override fails the export and `--check` (exit 3) and is named in the error; remove
-   it, or move its prefix into the operation's path.
+   it, or move its prefix into the operation's path. A Path Item `$ref` that is not a local
+   `#/...` pointer cannot be checked and fails the export too; inline that Path Item.
 
    To let AI agents call selected operations through Edge's OpenAPI to MCP bridge (supported Edge
    `1.x` releases), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
