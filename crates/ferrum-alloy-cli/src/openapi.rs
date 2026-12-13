@@ -416,13 +416,30 @@ fn drop_redundant_server_overrides(
                     drop_redundant_servers(operation, &source, &at, public_path)?;
                 }
             }
+            // OpenAPI 3.2 operations with other methods. `validate` refuses
+            // them under `paths` and `components.pathItems`, but a `$ref`
+            // can reach a Path Item elsewhere.
+            if let Some(additional) = item
+                .get_mut("additionalOperations")
+                .and_then(Value::as_object_mut)
+            {
+                for (method, operation) in additional.iter_mut() {
+                    if let Some(operation) = operation.as_object_mut() {
+                        let at = format!("operation {method} {key:?}");
+                        drop_redundant_servers(operation, &source, &at, public_path)?;
+                    }
+                }
+            }
+            // A URI fragment is percent-encoded (RFC 6901 §6), so
+            // `#/components/pathItems/%49tems` names `Items`.
             match item
                 .get("$ref")
                 .and_then(Value::as_str)
                 .and_then(|reference| reference.strip_prefix('#'))
+                .map(percent_decode)
                 .filter(|next| next.starts_with('/'))
             {
-                Some(next) => pointer = next.to_owned(),
+                Some(next) => pointer = next,
                 None => break,
             }
         }

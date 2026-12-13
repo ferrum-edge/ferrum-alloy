@@ -2070,9 +2070,9 @@ fn effective_url(document: &serde_json::Value, path: &str, method: &str) -> Stri
     let mut item = &document["paths"][path];
     let mut servers = item.get("servers");
     while let Some(reference) = item.get("$ref").and_then(|r| r.as_str()) {
-        item = document
-            .pointer(reference.strip_prefix('#').unwrap())
-            .unwrap();
+        // The only percent-encoding the cases use (RFC 6901 §6).
+        let pointer = reference.strip_prefix('#').unwrap().replace("%49", "I");
+        item = document.pointer(&pointer).unwrap();
         servers = servers.or_else(|| item.get("servers"));
     }
     let servers = item[method]
@@ -2178,6 +2178,17 @@ fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
             "empty",
             document(Some(slash.clone()), with("get", serde_json::json!([]))),
         ),
+        // A percent-encoded `$ref` fragment names the same Path Item.
+        ("percent-encoded-ref", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "#/components/pathItems/%49tems" }),
+            );
+            input["components"] = serde_json::json!({
+                "pathItems": { "Items": with("get", slash.clone()) }
+            });
+            input
+        }),
     ];
     for (name, input) in cases {
         let input_path = write(dir.path(), &format!("{name}.json"), &input.to_string());
@@ -2199,6 +2210,12 @@ fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
         assert_eq!(code(&check), 0, "{name}: {}", stderr(&check));
         let written: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+        assert!(
+            !written
+                .to_string()
+                .contains("\"servers\":[{\"url\":\"/\"}]"),
+            "{name}: {written}"
+        );
         assert_eq!(effective_url(&written, "/items", "get"), expected, "{name}");
     }
 
@@ -2222,6 +2239,21 @@ fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
                 ),
             ),
         ),
+        // OpenAPI 3.2 `additionalOperations` in a Path Item reached through
+        // a `$ref` outside `paths` and `components.pathItems`.
+        ("other-additional-operation", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "#/x-items" }),
+            );
+            input["openapi"] = serde_json::json!("3.2.0");
+            input["x-items"] = serde_json::json!({
+                "additionalOperations": {
+                    "COPY": { "servers": [{ "url": "/v2" }], "responses": {} }
+                }
+            });
+            input
+        }),
         ("other-referenced", {
             let mut input = document(
                 Some(slash.clone()),
