@@ -2239,6 +2239,14 @@ fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
                 ),
             ),
         ),
+        // An empty URL resolves relative to the document, not to `/`.
+        (
+            "empty-url",
+            document(
+                Some(slash.clone()),
+                with("get", serde_json::json!([{ "url": "" }])),
+            ),
+        ),
         // A Path Item `$ref` that is not a local pointer, to another
         // document or to this one by its `$self` URI, cannot be checked.
         (

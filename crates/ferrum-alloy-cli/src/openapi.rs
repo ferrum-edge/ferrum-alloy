@@ -347,8 +347,9 @@ const OPERATION_METHODS: &[&str] = &[
 ];
 
 /// A `servers` list compared as a base: `description` is documentation, and
-/// a trailing `/` on `url` names the same base (`/` and an empty URL are the
-/// document root).
+/// a trailing `/` on `url` names the same base. A `url` of only slashes stays
+/// `/` (the host root), distinct from an empty `url`, which resolves
+/// relative to the document's own location.
 fn server_base(servers: &[Value]) -> Vec<Value> {
     servers
         .iter()
@@ -357,8 +358,12 @@ fn server_base(servers: &[Value]) -> Vec<Value> {
             if let Some(object) = server.as_object_mut() {
                 object.remove("description");
                 if let Some(Value::String(url)) = object.get_mut("url") {
-                    let trimmed = url.trim_end_matches('/').to_owned();
-                    *url = trimmed;
+                    let trimmed = url.trim_end_matches('/');
+                    *url = if trimmed.is_empty() && !url.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        trimmed.to_owned()
+                    };
                 }
             }
             server
@@ -388,7 +393,7 @@ fn drop_redundant_server_overrides(
 ) -> Result<(), CliError> {
     let source = match document.get("servers").and_then(Value::as_array) {
         Some(servers) if !servers.is_empty() => server_base(servers),
-        _ => vec![serde_json::json!({ "url": "" })],
+        _ => vec![serde_json::json!({ "url": "/" })],
     };
     let keys: Vec<String> = document
         .get("paths")
