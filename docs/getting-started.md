@@ -185,6 +185,9 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `tracestate` to the service, which trusts Edge's identity.
 
    Or write a GitForgeOps tree with `--format gitforgeops --output DIR`. Nothing is applied to a gateway.
+   Each resource is written to `resources/<namespace>/<kind>/<id>.yaml`. When that file name would exceed
+   255 bytes (a derived ID such as `<proxy_id>-otel-tracing` can be 254 characters), it is shortened to the
+   ID's leading part and a digest of the whole ID; the resource keeps its full ID.
    GitForgeOps keeps endpoints and secrets in its credential broker, never in the repository: it refuses to
    `plan` or `apply` a literal at a plugin-config field that the shared `plugin-config-sensitivity`
    vocabulary classifies as an endpoint or secret, and its broker never generates an endpoint. So when the

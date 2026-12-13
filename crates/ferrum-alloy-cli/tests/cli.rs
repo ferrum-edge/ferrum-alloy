@@ -1530,6 +1530,82 @@ fn edge_export_writes_reviewable_artifacts_without_overwriting() {
     assert_eq!(code(&run(&["edge", "export", "--manifest", &bad])), 3);
 }
 
+/// A 241-character proxy ID is valid (its `-otel-tracing` plugin ID is 254
+/// characters, Edge's limit), but `<plugin id>.yaml` is 259 bytes, over
+/// `NAME_MAX`. The tree must still be written whole, with and without an
+/// exporter, as the Edge file-mode export is (#385).
+#[test]
+fn edge_export_gitforgeops_writes_a_241_character_proxy_id_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = std::fs::read_to_string(fixture("manifests/plain-http.toml")).unwrap();
+    let proxy_id = "a".repeat(241);
+    let plugin_id = format!("{proxy_id}-otel-tracing");
+    for with_exporter in [true, false] {
+        let mut text = original
+            .replace(
+                "proxy_id = \"catalog\"",
+                &format!("proxy_id = \"{proxy_id}\""),
+            )
+            .replace("correlation_id = true", "correlation_id = false");
+        if !with_exporter {
+            text = text
+                .lines()
+                .filter(|line| !line.starts_with("otel_"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let manifest = write(dir.path(), &format!("{with_exporter}.toml"), &text);
+        let tree = dir.path().join(format!("tree-{with_exporter}"));
+        let output = run(&[
+            "edge",
+            "export",
+            "--manifest",
+            &manifest,
+            "--format",
+            "gitforgeops",
+            "--output",
+            tree.to_str().unwrap(),
+        ]);
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+
+        let proxies = tree.join("resources/retail/proxies");
+        let plugins = tree.join("resources/retail/plugins");
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&proxies), vec![format!("{proxy_id}.yaml")]);
+        let plugin_files = names(&plugins);
+        assert_eq!(plugin_files.len(), 1, "{plugin_files:?}");
+        let plugin_file = &plugin_files[0];
+        assert!(plugin_file.len() <= 255, "{plugin_file}");
+        assert!(plugin_file.ends_with(".yaml"), "{plugin_file}");
+        // The file keeps the full ID the proxy's plugin reference names.
+        let plugin = std::fs::read_to_string(plugins.join(plugin_file)).unwrap();
+        assert!(
+            plugin.contains(&format!("  id: \"{plugin_id}\"\n")),
+            "{plugin}"
+        );
+        let proxy = std::fs::read_to_string(proxies.join(format!("{proxy_id}.yaml"))).unwrap();
+        assert!(proxy.contains(&format!("\"{plugin_id}\"")), "{proxy}");
+        let message = stderr(&output);
+        assert!(
+            message.contains(&format!("resources/retail/plugins/{plugin_file}")),
+            "{message}"
+        );
+        // A slot names the file actually written.
+        assert_eq!(
+            message.contains(&format!("(resources/retail/plugins/{plugin_file} holds")),
+            with_exporter,
+            "{message}"
+        );
+    }
+}
+
 /// Export cannot generate Edge authentication yet, so `auth.mode =
 /// "gateway"` is refused before anything is written: no stdout document, no
 /// new or replaced file, and no GitForgeOps directory.
