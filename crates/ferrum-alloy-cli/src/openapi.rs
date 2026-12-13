@@ -9,7 +9,9 @@
 //! the exported proxy puts in front of every forwarded path (the service
 //! base path, plus the public path when Edge does not strip it) is removed,
 //! and an operation outside that prefix, which Edge can never reach, fails
-//! the export.
+//! the export. Path Item and operation `servers` that restate the root are
+//! removed so the public path applies to every operation; any other
+//! override fails the export.
 //!
 //! The written document is held to `MAX_OUTPUT_BYTES`: pretty-printing can
 //! make it several times larger than its compact input, but not without
@@ -339,6 +341,118 @@ fn normalize_paths(
     refuse_stripped_references(document, &renamed)
 }
 
+/// Path Item fields that hold an operation (OpenAPI 3.0 to 3.2).
+const OPERATION_METHODS: &[&str] = &[
+    "get", "put", "post", "delete", "options", "head", "patch", "trace", "query",
+];
+
+/// A `servers` list compared as a base: `description` is documentation, and
+/// a trailing `/` on `url` names the same base (`/` and an empty URL are the
+/// document root).
+fn server_base(servers: &[Value]) -> Vec<Value> {
+    servers
+        .iter()
+        .map(|server| {
+            let mut server = server.clone();
+            if let Some(object) = server.as_object_mut() {
+                object.remove("description");
+                if let Some(Value::String(url)) = object.get_mut("url") {
+                    let trimmed = url.trim_end_matches('/').to_owned();
+                    *url = trimmed;
+                }
+            }
+            server
+        })
+        .collect()
+}
+
+/// Path Item and operation `servers` replace the root `servers` (OpenAPI
+/// 3.x), so once the export sets the root to `api.public_path`, an override
+/// would send clients to a URL outside the generated proxy: the reported
+/// case is an operation `servers: [{"url": "/"}]` that turned
+/// `/orders/items` back into `/items` (#384).
+///
+/// An override that names the document's own root `servers` (or the
+/// default `/` when there are none), ignoring descriptions and a trailing
+/// `/`, only restates the source base, so it is removed and the operation
+/// inherits the public path. Any other override cannot be mapped onto the
+/// proxy (Edge composes the listen path, then the server base, then the
+/// Paths key, while a client would use the override alone), so the export
+/// fails and names it. Path Items reached through local `$ref`s from
+/// `paths` are checked along the whole chain; each object is visited once.
+fn drop_redundant_server_overrides(
+    document: &mut Value,
+    public_path: &str,
+) -> Result<(), CliError> {
+    let source = match document.get("servers").and_then(Value::as_array) {
+        Some(servers) if !servers.is_empty() => server_base(servers),
+        _ => vec![serde_json::json!({ "url": "" })],
+    };
+    let keys: Vec<String> = document
+        .get("paths")
+        .and_then(Value::as_object)
+        .map(|paths| {
+            paths
+                .keys()
+                .filter(|key| key.starts_with('/'))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut visited = std::collections::HashSet::new();
+    for key in keys {
+        let mut pointer = format!("/paths/{}", pointer_escape(&key));
+        while visited.insert(pointer.clone()) {
+            let Some(item) = document
+                .pointer_mut(&pointer)
+                .and_then(Value::as_object_mut)
+            else {
+                break;
+            };
+            drop_redundant_servers(item, &source, &format!("Path Item {key:?}"), public_path)?;
+            for method in OPERATION_METHODS {
+                if let Some(operation) = item.get_mut(*method).and_then(Value::as_object_mut) {
+                    let at = format!("operation {} {key:?}", method.to_ascii_uppercase());
+                    drop_redundant_servers(operation, &source, &at, public_path)?;
+                }
+            }
+            match item
+                .get("$ref")
+                .and_then(Value::as_str)
+                .and_then(|reference| reference.strip_prefix('#'))
+                .filter(|next| next.starts_with('/'))
+            {
+                Some(next) => pointer = next.to_owned(),
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes `object`'s `servers` when it restates `source`, and refuses it
+/// otherwise. An empty list overrides nothing and is removed too.
+fn drop_redundant_servers(
+    object: &mut serde_json::Map<String, Value>,
+    source: &[Value],
+    at: &str,
+    public_path: &str,
+) -> Result<(), CliError> {
+    let Some(servers) = object.get("servers") else {
+        return Ok(());
+    };
+    let redundant = servers
+        .as_array()
+        .is_some_and(|servers| servers.is_empty() || server_base(servers) == source);
+    if redundant {
+        object.remove("servers");
+        return Ok(());
+    }
+    Err(CliError::Invalid(format!(
+        "OpenAPI {at} declares `servers` that differ from the document's root `servers`. The export sets the root `servers` to api.public_path {public_path:?}, where the exported proxy listens, and an override replaces it, so clients would call the operation outside the proxy. Remove the override, or make it the same as the root `servers` so the export can drop it"
+    )))
+}
+
 /// The first pointer segment of a local `#/paths/...` reference and the
 /// remainder after it (including its leading `/`, or empty).
 fn paths_reference(text: &str) -> Option<(&str, &str)> {
@@ -476,6 +590,7 @@ pub(crate) fn run(command: OpenapiCommand) -> Result<ExitCode, CliError> {
         None => None,
     };
     if let Some(manifest) = &manifest {
+        drop_redundant_server_overrides(&mut document, &manifest.api.public_path)?;
         normalize_paths(&mut document, manifest)?;
         if let Some(map) = document.as_object_mut() {
             map.insert(

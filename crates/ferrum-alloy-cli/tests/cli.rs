@@ -2063,6 +2063,204 @@ fn openapi_export_sets_the_gateway_path_and_detects_drift() {
     );
 }
 
+/// The URL a client resolves for `method path` in an exported document:
+/// operation `servers`, else Path Item `servers` (through a local `$ref`),
+/// else the root `servers`, followed by the path.
+fn effective_url(document: &serde_json::Value, path: &str, method: &str) -> String {
+    let mut item = &document["paths"][path];
+    let mut servers = item.get("servers");
+    while let Some(reference) = item.get("$ref").and_then(|r| r.as_str()) {
+        item = document
+            .pointer(reference.strip_prefix('#').unwrap())
+            .unwrap();
+        servers = servers.or_else(|| item.get("servers"));
+    }
+    let servers = item[method]
+        .get("servers")
+        .or(servers)
+        .unwrap_or(&document["servers"]);
+    format!(
+        "{}{path}",
+        servers[0]["url"].as_str().unwrap().trim_end_matches('/')
+    )
+}
+
+/// Path Item and operation `servers` replace the root `servers`, so an
+/// override left in place sent clients outside the generated proxy: with
+/// `listen_path: "/orders"`, an operation `servers: [{"url": "/"}]` gave
+/// `/items` instead of `/orders/items` (#384). Overrides that restate the
+/// document's root are removed; other overrides fail export and `--check`.
+#[test]
+fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = repo()
+        .join("examples/edge-observability/ferrum-service.toml")
+        .to_string_lossy()
+        .into_owned();
+    let edge = run(&["edge", "export", "--manifest", &manifest]);
+    assert_eq!(code(&edge), 0, "{}", stderr(&edge));
+    let listen_path = stdout(&edge)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("listen_path: "))
+        .map(|value| serde_json::from_str::<String>(value).unwrap())
+        .unwrap();
+    assert_eq!(listen_path, "/orders");
+    let expected = format!("{listen_path}/items");
+
+    let operation = serde_json::json!({
+        "operationId": "items",
+        "responses": { "200": { "description": "OK" } },
+    });
+    let document = |root: Option<serde_json::Value>, item: serde_json::Value| {
+        let mut document = serde_json::json!({
+            "openapi": "3.1.0",
+            "info": { "title": "Orders", "version": "1" },
+            "paths": { "/items": item },
+        });
+        if let Some(root) = root {
+            document["servers"] = root;
+        }
+        document
+    };
+    let with = |key: &str, value: serde_json::Value| {
+        let mut object = serde_json::json!({ "get": operation.clone() });
+        if key == "get" {
+            object["get"]["servers"] = value;
+        } else {
+            object[key] = value;
+        }
+        object
+    };
+    let slash = serde_json::json!([{ "url": "/" }]);
+    let mut referenced = document(
+        Some(slash.clone()),
+        serde_json::json!({ "$ref": "#/components/pathItems/Items" }),
+    );
+    referenced["components"] = serde_json::json!({
+        "pathItems": { "Items": with("servers", slash.clone()) }
+    });
+    let mut referenced_operation = referenced.clone();
+    referenced_operation["components"]["pathItems"]["Items"] = with("get", slash.clone());
+    let cases = [
+        (
+            "root",
+            document(
+                Some(slash.clone()),
+                with("parameters", serde_json::json!([])),
+            ),
+        ),
+        (
+            "path-item",
+            document(Some(slash.clone()), with("servers", slash.clone())),
+        ),
+        (
+            "operation",
+            document(Some(slash.clone()), with("get", slash.clone())),
+        ),
+        ("referenced-path-item", referenced),
+        ("referenced-operation", referenced_operation),
+        // No root `servers` means `/`; descriptions and a trailing `/` do
+        // not change the base, and an empty list overrides nothing.
+        ("default-root", document(None, with("get", slash.clone()))),
+        (
+            "described",
+            document(
+                Some(
+                    serde_json::json!([{ "url": "https://orders.internal/", "description": "a" }]),
+                ),
+                with(
+                    "get",
+                    serde_json::json!([{ "url": "https://orders.internal" }]),
+                ),
+            ),
+        ),
+        (
+            "empty",
+            document(Some(slash.clone()), with("get", serde_json::json!([]))),
+        ),
+    ];
+    for (name, input) in cases {
+        let input_path = write(dir.path(), &format!("{name}.json"), &input.to_string());
+        let output = dir.path().join(format!("{name}.out.json"));
+        let output_str = output.to_str().unwrap();
+        let args = [
+            "openapi",
+            "export",
+            "--manifest",
+            &manifest,
+            "--input",
+            &input_path,
+            "--output",
+            output_str,
+        ];
+        let exported = run(&args);
+        assert_eq!(code(&exported), 0, "{name}: {}", stderr(&exported));
+        let check = run(&[&args[..], &["--check"]].concat());
+        assert_eq!(code(&check), 0, "{name}: {}", stderr(&check));
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+        assert_eq!(effective_url(&written, "/items", "get"), expected, "{name}");
+    }
+
+    // An override that is not the document's root cannot be mapped onto the
+    // proxy: export and --check fail and name it, and nothing is written.
+    for (name, input) in [
+        (
+            "other-operation",
+            document(
+                Some(slash.clone()),
+                with("get", serde_json::json!([{ "url": "/v2" }])),
+            ),
+        ),
+        (
+            "other-path-item",
+            document(
+                Some(slash.clone()),
+                with(
+                    "servers",
+                    serde_json::json!([{ "url": "https://uploads.example" }]),
+                ),
+            ),
+        ),
+        ("other-referenced", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "#/components/pathItems/Items" }),
+            );
+            input["components"] = serde_json::json!({
+                "pathItems": { "Items": with("get", serde_json::json!([{ "url": "/v2" }])) }
+            });
+            input
+        }),
+    ] {
+        let input_path = write(dir.path(), &format!("{name}.json"), &input.to_string());
+        let output = dir.path().join(format!("{name}.out.json"));
+        let output_str = output.to_str().unwrap();
+        let args = [
+            "openapi",
+            "export",
+            "--manifest",
+            &manifest,
+            "--input",
+            &input_path,
+            "--output",
+            output_str,
+        ];
+        for check in [false, true] {
+            let result = if check {
+                run(&[&args[..], &["--check"]].concat())
+            } else {
+                run(&args)
+            };
+            assert_eq!(code(&result), 3, "{name}: {}", stderr(&result));
+            let message = stderr(&result);
+            assert!(message.contains("\"/items\""), "{name}: {message}");
+            assert!(message.contains("`servers`"), "{name}: {message}");
+        }
+        assert!(!output.exists(), "{name}");
+    }
+}
+
 /// The path Edge forwards to the service for a document key, mirroring
 /// Edge: the spec import composes listen path + key (the listen path alone
 /// for `/`, `extractor.rs`), and the proxy forwards `backend_path` plus the
