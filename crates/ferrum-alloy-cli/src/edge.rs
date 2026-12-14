@@ -112,9 +112,22 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
             let root = args.output.ok_or_else(|| {
                 CliError::Invalid("--output DIR is required for --format gitforgeops".into())
             })?;
+            // Plan every path before the tree is created, so a clash fails
+            // without leaving a partial tree. Compared case-insensitively,
+            // as on the default macOS and Windows filesystems.
+            let files = export::gitforgeops_files(&resources, &manifest.gateway.namespace);
+            let mut planned = std::collections::HashSet::new();
+            for file in &files {
+                if !planned.insert(file.path.to_ascii_lowercase()) {
+                    return Err(CliError::Invalid(format!(
+                        "two generated resources would be written to {}; nothing was written",
+                        file.path
+                    )));
+                }
+            }
             let mut output = crate::fsout::OutputDir::empty_tree(&root, true)?;
             let root = output.path().to_path_buf();
-            for file in export::gitforgeops_files(&resources, &manifest.gateway.namespace) {
+            for file in files {
                 let path = root.join(&file.path);
                 output
                     .write_new(Path::new(&file.path), file.content.as_bytes())

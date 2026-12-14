@@ -8,6 +8,17 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Fixed
 
+- `ferrum-alloy edge export --format gitforgeops` writes the whole tree for a
+  proxy ID of up to 241 characters. Edge accepts derived resource IDs of 254
+  characters, but `<id>.yaml` then exceeds the 255-byte file-name limit of
+  Linux and macOS, so the command wrote the proxy and failed on the
+  `otel_tracing` plugin, leaving a partial tree that assembled into an
+  invalid configuration. A file name over 255 bytes is now shortened
+  deterministically to the ID's leading part and a digest of the whole ID;
+  the resource keeps its full ID, so references are unchanged, and the
+  broker slot instruction names the shortened file. Every path is planned
+  and checked for clashes before anything is written. Names that fit are
+  unchanged (#385).
 - `ferrum-alloy openapi export --manifest` no longer leaves Path Item or
   operation `servers` that bypass the generated proxy. The export sets the
   root `servers` to `api.public_path`, but an override replaces the root, so
