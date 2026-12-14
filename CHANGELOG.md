@@ -28,6 +28,13 @@ under the [stability policy](docs/release.md#stability-policy).
   broker slot instruction names the shortened file. Every path is planned
   and checked for clashes before anything is written. Names that fit are
   unchanged (#385).
+- `ferrum-alloy openapi export --manifest` exports a Path Item `$ref` alias
+  whose rewritten target is spelled like another original key. With
+  `service_base_path = "/api/"` and stripping on, `/api/api/items` becomes
+  `/api/items`, and the export refused the correctly rewritten alias
+  `#/paths/~1api~1items` as a stale reference to the original `/api/items`.
+  Only the references the export rewrote are exempt from that check, so other
+  references to a renamed key still fail with exit 3 (#391).
 - `ferrum-alloy openapi export --manifest` no longer leaves Path Item or
   operation `servers` that bypass the generated proxy. The export sets the
   root `servers` to `api.public_path`, but an override replaces the root, so

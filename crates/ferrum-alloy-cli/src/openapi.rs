@@ -24,7 +24,7 @@
 //! could not use fails the export and `--check` with exit 3. A hand-written
 //! selection that publishes every `GET` operation is a warning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -318,6 +318,7 @@ fn normalize_paths(
     // other `$ref`/`$dynamicRef`/`operationRef` still names a stripped
     // key, rather than writing a broken document. A false positive (a
     // `$ref`-shaped string that is data) only refuses the export.
+    let mut rewritten = BTreeSet::new();
     for (key, item) in paths.iter_mut() {
         // Extension data under `paths` is not a Path Item; a `$ref`-shaped
         // string there is refused below, never rewritten.
@@ -334,11 +335,27 @@ fn normalize_paths(
             && let Some(new) = renamed.get(pointer_unescape(segment).as_str())
         {
             *reference = Value::String(format!("#/paths/{}{rest}", pointer_escape(new)));
+            rewritten.insert(key.clone());
         }
     }
+    // A rewritten reference names a new key, which can be spelled like
+    // another original key (`/api/api/items` becomes `/api/items`), so the
+    // refusal skips exactly the references rewritten above, found by
+    // identity; every other reference is still checked (#391).
+    let skip: HashSet<*const Value> = document
+        .get("paths")
+        .and_then(Value::as_object)
+        .map(|paths| {
+            rewritten
+                .iter()
+                .filter_map(|key| paths.get(key)?.get("$ref"))
+                .map(std::ptr::from_ref)
+                .collect()
+        })
+        .unwrap_or_default();
     // Reuse the rename index for the whole-document walk: each reference
     // decodes its key once and does one lookup, never a scan of every rename.
-    refuse_stripped_references(document, &renamed)
+    refuse_stripped_references(document, &renamed, &skip)
 }
 
 /// Path Item fields that hold an operation (OpenAPI 3.0 to 3.2).
@@ -540,11 +557,14 @@ fn percent_decode(segment: &str) -> String {
 }
 
 /// Refuses when any `$ref`/`$dynamicRef`/`operationRef` string in the
-/// document still names one of the stripped `paths` keys (the rewritten
-/// Path Item references no longer do).
+/// document still names one of the stripped `paths` keys. The Path Item
+/// references `normalize_paths` rewrote (by address in `rewritten`) are
+/// skipped: they already name the renamed keys, even when a new key is
+/// spelled like an original one.
 fn refuse_stripped_references(
     document: &Value,
     stripped: &BTreeMap<String, String>,
+    rewritten: &HashSet<*const Value>,
 ) -> Result<(), CliError> {
     let mut stack = vec![document];
     while let Some(value) = stack.pop() {
@@ -552,6 +572,7 @@ fn refuse_stripped_references(
             Value::Object(object) => {
                 for (key, child) in object {
                     if matches!(key.as_str(), "$ref" | "$dynamicRef" | "operationRef")
+                        && !rewritten.contains(&std::ptr::from_ref(child))
                         && let Some(text) = child.as_str()
                         && names_stripped_key(text, stripped)
                     {
