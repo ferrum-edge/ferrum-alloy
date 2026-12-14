@@ -16,6 +16,13 @@ under the [stability policy](docs/release.md#stability-policy).
   never to a backend; on other requests those values come from the client.
   The `GATEWAY_ASSERTION_HEADERS` doc comment says the same. Behaviour is
   unchanged: an Alloy ext-authz provider still receives Edge's principals.
+- The four library crates set `[package.metadata.docs.rs]` with
+  `all-features = true`, so docs.rs documents the optional integrations
+  (`jwt`, `postgres`, `http_client`, `tls`, `diagnostics`, `agents`, the
+  `edge` re-export, telemetry's `otel`, and feature-gated items in the other
+  modules). The `1.1.0` pages were built with default features, which for
+  `ferrum-alloy` means none. This takes effect from the next published
+  version (#394).
 
 - `ferrum-alloy edge export --format gitforgeops` writes the whole tree for a
   proxy ID of up to 241 characters. Edge accepts derived resource IDs of 254
