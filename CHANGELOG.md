@@ -8,6 +8,15 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Fixed
 
+- `docs/security.md` no longer implies that every gateway-asserted header
+  kept from a verified gateway carries Edge's value (#388). Edge owns
+  `x-ferrum-peer-spiffe-id` only on routes whose `spiffe_identity` sets
+  `forward_identity: true`, and sends the four ext-authz principals
+  (`x-ferrum-source-*`, `x-ferrum-request-principal`) only on check requests,
+  never to a backend; on other requests those values come from the client.
+  The `GATEWAY_ASSERTION_HEADERS` doc comment says the same. Behaviour is
+  unchanged: an Alloy ext-authz provider still receives Edge's principals.
+
 - `ferrum-alloy edge export --format gitforgeops` writes the whole tree for a
   proxy ID of up to 241 characters. Edge accepts derived resource IDs of 254
   characters, but `<id>.yaml` then exceeds the 255-byte file-name limit of
