@@ -45,6 +45,14 @@ under the [stability policy](docs/release.md#stability-policy).
   `ferrum-alloy` means none. This takes effect from the next published
   version (#394).
 
+- `ferrum-alloy openapi export --manifest` refuses both root routes when
+  `api.public_path` ends in `/` (for example `/api/`) and
+  `api.strip_public_path = false`. Edge routes only `/api/` and below and
+  answers 404 for `/api`, yet the export accepted `GET /api` as the key `/`
+  and, for `GET /api/`, advised serving the operation at `/api`, the route
+  the generated proxy never forwards. No key composes `/api/`, so both now
+  fail with exit 3 and advice to remove the trailing `/` from the public path
+  or to serve the operation below it. Nested operations are unchanged (#389).
 - `ferrum-alloy edge export --format gitforgeops` writes the whole tree for a
   proxy ID of up to 241 characters. Edge accepts derived resource IDs of 254
   characters, but `<id>.yaml` then exceeds the 255-byte file-name limit of

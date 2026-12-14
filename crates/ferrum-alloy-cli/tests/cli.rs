@@ -2805,6 +2805,97 @@ fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
     }
 }
 
+/// The public path Edge's spec import composes for an exported key, and
+/// whether Edge's prefix router (`find_prefix_match_indexed`) routes it to
+/// the proxy at all: a listen path ending in `/` is a literal prefix, so
+/// `/api/` routes `/api/` and below but never the bare `/api`.
+fn edge_composed_and_routed(public_path: &str, key: &str) -> (String, bool) {
+    let listen = public_path.trim_end_matches('/');
+    let composed = if key == "/" && !listen.is_empty() {
+        listen.to_owned()
+    } else {
+        format!("{listen}{key}")
+    };
+    let routed = if public_path.ends_with('/') {
+        composed.starts_with(public_path)
+    } else {
+        composed == public_path || composed.starts_with(&format!("{public_path}/"))
+    };
+    (composed, routed)
+}
+
+/// With a slash-suffixed `public_path` and stripping disabled, Edge
+/// answers 404 for the bare public path and forwards the slash-suffixed one
+/// whole, which no key composes. Both root routes are refused, with advice
+/// that does not point at the 404 route; nested operations still export
+/// and round-trip, for a root and a non-root service base path (#389).
+#[test]
+fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
+    let dir = tempfile::tempdir().unwrap();
+    for (label, base, prefix) in [
+        ("root-base", "/", "/api"),
+        ("base", "/internal/", "/internal/api"),
+    ] {
+        for (case, path) in [("bare", prefix.to_owned()), ("slash", format!("{prefix}/"))] {
+            let name = format!("slash-public-{label}-{case}");
+            let (output, out) =
+                export_paths(dir.path(), &name, "/api/", base, false, &[path.as_str()]);
+            assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
+            let message = stderr(&output);
+            assert!(
+                message.contains(&format!("{path:?} cannot be exported"))
+                    && message.contains("Remove the trailing '/' from api.public_path")
+                    && !message.contains("Serve the operation at that path instead"),
+                "{name}: {message}"
+            );
+            assert!(!out.exists(), "{name}: nothing is written");
+        }
+
+        // Nested control: exported relative to the public path, routed by
+        // Edge, and forwarded to the documented path.
+        let nested = format!("{prefix}/summary");
+        let name = format!("slash-public-{label}-nested");
+        let (output, out) =
+            export_paths(dir.path(), &name, "/api/", base, false, &[nested.as_str()]);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        let written = read_json(&out);
+        assert_eq!(written["servers"][0]["url"], "/api/", "{name}");
+        let keys: Vec<&str> = written["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["/summary"], "{name}");
+        let (composed, routed) = edge_composed_and_routed("/api/", "/summary");
+        assert_eq!(composed, "/api/summary", "{name}");
+        assert!(routed, "{name}");
+        assert_eq!(
+            edge_forwarded_path("/api/", base, false, "/summary"),
+            nested,
+            "{name}"
+        );
+
+        // Without the trailing slash the bare root is routed and exports as
+        // `/`, which is the manifest the refusal recommends.
+        let name = format!("slashless-public-{label}-root");
+        let (output, out) = export_paths(dir.path(), &name, "/api", base, false, &[prefix]);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        assert!(read_json(&out)["paths"].get("/").is_some(), "{name}");
+        let (composed, routed) = edge_composed_and_routed("/api", "/");
+        assert_eq!(composed, "/api", "{name}");
+        assert!(routed, "{name}");
+        assert_eq!(
+            edge_forwarded_path("/api", base, false, "/"),
+            prefix,
+            "{name}"
+        );
+    }
+    // The router model agrees with the reported proxy: `/api/` never
+    // routes the bare `/api`.
+    assert!(!edge_composed_and_routed("/api/", "/").1);
+}
+
 #[test]
 fn openapi_export_rewrites_path_item_refs_when_stripping_and_refuses_other_stripped_refs() {
     let dir = tempfile::tempdir().unwrap();
