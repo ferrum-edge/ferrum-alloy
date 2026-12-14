@@ -2786,7 +2786,7 @@ fn edge_composed_and_routed(public_path: &str, key: &str) -> (String, bool) {
 #[test]
 fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, base, prefix) in [
+    for (label, base, prefix) in [
         ("root-base", "/", "/api"),
         ("base", "/internal/", "/internal/api"),
     ] {
