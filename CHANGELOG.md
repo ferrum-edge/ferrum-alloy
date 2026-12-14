@@ -40,6 +40,18 @@ under the [stability policy](docs/release.md#stability-policy).
   cannot check), fails the export and `--check` with exit 3 and names the
   path (#384).
 
+### Security
+
+- **Scheduled fuzzing restores only its own corpus artifacts.** When the
+  Actions cache missed, `fuzz-scheduled.yml` restored the newest
+  `fuzz-corpus-<target>` artifact of any run whose branch was named like the
+  default branch, which includes a fork's pull request from a branch named
+  `main`, and unpacked it with `unzip`, which recreates symlinks. It now takes
+  the artifact only from a scheduled or dispatched run of that workflow in
+  this repository whose commit is on the default branch, and unpacks it only
+  when it holds nothing but plain files (`ci/fuzz_corpus.py`). CI integrity
+  only: the job holds no secrets and no write permission.
+
 ## [1.1.0] - 2026-12-07
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
