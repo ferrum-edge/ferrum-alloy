@@ -218,7 +218,10 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
    Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`
    (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
-   fails).
+   fails). A non-root `public_path` that ends in `/`, such as `/api/`, with stripping disabled
+   has no exportable root route at all: Edge routes only `/api/` and below, answering 404 for
+   `/api`, and no key composes `/api/`, so both `/api` and `/api/` fail the export. Remove the
+   trailing `/` from `public_path`, or give the operation a path below it.
 
    Path Item and operation `servers` replace the root `servers`, so they would send clients
    around the public path. An override that restates the document's root `servers` (or `/` when
