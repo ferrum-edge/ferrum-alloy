@@ -6,6 +6,18 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Changed
+
+- `database.migrate_on_startup` and `database.readiness_check` are documented
+  as settings the application applies. Alloy parses and validates them but
+  never acted on them, while `docs/configuration.md` described them as
+  Alloy behaviour, and the `migrate_on_startup` warning said migrations run.
+  The configuration reference, the field docs and the getting-started
+  snippet now show the two-line pattern the `--with postgres` starter uses.
+  The warning now says the key asks the application to migrate.
+  `examples/postgres-api` applies both keys through
+  `apply_database_settings` (#393).
+
 ### Fixed
 
 - `docs/security.md` no longer implies that every gateway-asserted header

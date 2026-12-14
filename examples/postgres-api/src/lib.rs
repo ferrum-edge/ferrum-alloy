@@ -3,16 +3,18 @@
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
+use ferrum_alloy::config::DatabaseSettings;
 use ferrum_alloy::extract::{Json, Path, Query, ValidJson, Validate, ValidationErrors};
 use ferrum_alloy::postgres;
-use ferrum_alloy::{Problem, ProblemKind};
+use ferrum_alloy::{AlloyApp, AlloyError, Problem, ProblemKind};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-/// Embedded migrations, applied only by `example-postgres-api migrate`.
+/// Embedded migrations, applied by `example-postgres-api migrate`, or at
+/// startup when `database.migrate_on_startup` is set.
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// OpenAPI metadata; paths are registered with the routes.
@@ -163,4 +165,24 @@ pub fn api(pool: PgPool) -> (Router, utoipa::openapi::OpenApi) {
         .routes(routes!(fetch, remove))
         .split_for_parts();
     (router.with_state(pool), document)
+}
+
+/// Applies the `[database]` startup settings, which Alloy parses but leaves
+/// to the application: `migrate_on_startup` runs the embedded migrations
+/// now, and `readiness_check` registers the cached `SELECT 1` readiness
+/// check. The starter `ferrum-alloy new --with postgres` generates does the
+/// same.
+pub async fn apply_database_settings(
+    app: AlloyApp,
+    pool: &PgPool,
+    database: &DatabaseSettings,
+) -> Result<AlloyApp, AlloyError> {
+    if database.migrate_on_startup {
+        postgres::migrate(pool, &MIGRATOR).await?;
+    }
+    Ok(if database.readiness_check {
+        app.readiness_check("postgres", postgres::readiness(pool.clone()))
+    } else {
+        app
+    })
 }
