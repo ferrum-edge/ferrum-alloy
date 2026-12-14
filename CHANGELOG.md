@@ -67,6 +67,13 @@ under the [stability policy](docs/release.md#stability-policy).
   and a Path Item `$ref` that is not a local `#/...` pointer (which export
   cannot check), fails the export and `--check` with exit 3 and names the
   path (#384).
+- `ferrum-alloy new` refuses project names Cargo cannot load, before
+  creating anything. The main binary takes the project name, and Cargo
+  refuses a binary named `deps`, `examples` or `incremental` (its build
+  directory names, like the already-refused `build`), and a project named
+  `openapi` with `--with openapi`, whose `src/bin/openapi.rs` is a second
+  binary with that name. These names were written successfully and then
+  failed at `cargo test`; they now exit 3 with the reason (#390).
 
 ### Security
 

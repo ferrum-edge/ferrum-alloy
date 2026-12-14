@@ -3403,6 +3403,55 @@ fn new_rejects_unsafe_names_and_targets() {
     }
 }
 
+/// Names Cargo cannot load as the generated project's targets fail before
+/// anything is written, and the accepted controls load with
+/// `cargo metadata` (#390).
+#[test]
+fn new_refuses_names_cargo_cannot_load() {
+    for (name, with) in [
+        ("deps", None),
+        ("examples", None),
+        ("incremental", None),
+        ("build", None),
+        ("openapi", Some("openapi")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec!["new", name];
+        if let Some(with) = with {
+            args.extend(["--with", with]);
+        }
+        let output = bin().current_dir(dir.path()).args(&args).output().unwrap();
+        assert_eq!(code(&output), 3, "{name} {with:?}: {}", stderr(&output));
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "{name} {with:?}: nothing is created"
+        );
+    }
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let dir = tempfile::tempdir().unwrap();
+    for (name, with) in [("orders-api", &["openapi"][..]), ("openapi", &[][..])] {
+        let target = generate(dir.path(), name, with);
+        let loaded = Command::new(&cargo)
+            .args([
+                "metadata",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                target.join("Cargo.toml").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            loaded.status.success(),
+            "{name} {with:?}: {}",
+            String::from_utf8_lossy(&loaded.stderr)
+        );
+    }
+}
+
 fn generate(dir: &Path, name: &str, with: &[&str]) -> PathBuf {
     let target = dir.join(name);
     let alloy = repo().join("crates/ferrum-alloy");
