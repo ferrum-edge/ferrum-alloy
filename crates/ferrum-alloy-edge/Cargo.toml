@@ -15,6 +15,12 @@ publish = true
 # unit tests read are packaged.
 include = ["/src/**", "/fixtures/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]
 
+# docs.rs builds the API reference with every optional integration; with
+# default features it would omit the feature-gated modules (#394).
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = ["axum"]
 # Body and extractor integration for axum routers.
