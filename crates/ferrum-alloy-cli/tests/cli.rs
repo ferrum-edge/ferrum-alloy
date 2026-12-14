@@ -2869,6 +2869,89 @@ fn openapi_export_rewrites_path_item_refs_when_stripping_and_refuses_other_strip
     }
 }
 
+/// A rewritten Path Item `$ref` can name a new key that is spelled like
+/// another original key (`/api/api/items` becomes `/api/items`). It is
+/// exported and still selects the operation it selected in the input;
+/// stale references elsewhere are still refused (#391).
+#[test]
+fn openapi_export_keeps_a_rewritten_alias_whose_new_key_matches_an_original_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write(
+        dir.path(),
+        "nested.toml",
+        "schema = \"ferrum.service_manifest\"\nschema_version = \"1.0\"\n[service]\nname = \"orders-api\"\nversion = \"0.1.0\"\n[api]\npublic_path = \"/orders-api\"\nservice_base_path = \"/api/\"\nstrip_public_path = true\n[upstream]\nhost = \"127.0.0.1\"\nport = 8080\nscheme = \"http\"\n[health]\npath = \"/readyz\"\n[gateway]\nnamespace = \"ferrum\"\ncorrelation_id = true\n",
+    );
+    let export = |name: &str, document: &str| {
+        let input = write(dir.path(), &format!("{name}.json"), document);
+        let out = dir.path().join(format!("{name}.out.json"));
+        let output = run(&[
+            "openapi",
+            "export",
+            "--input",
+            &input,
+            "--manifest",
+            &manifest,
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        (output, out)
+    };
+    // The alias resolves to the "Nested OK" operation both when the plain
+    // key is `/api/items` (whose new key `/items` frees `/api/items`) and in
+    // the control, where it is `/api/normal`.
+    for (name, plain, plain_key) in [
+        ("issue", "/api/items", "/items"),
+        ("control", "/api/normal", "/normal"),
+    ] {
+        let document = format!(
+            r##"{{"openapi":"3.1.0","info":{{"title":"Orders","version":"1"}},"paths":{{"{plain}":{{"get":{{"responses":{{"200":{{"description":"OK"}}}}}}}},"/api/api/items":{{"get":{{"responses":{{"200":{{"description":"Nested OK"}}}}}}}},"/api/alias":{{"$ref":"#/paths/~1api~1api~1items"}}}}}}"##
+        );
+        let (output, out) = export(name, &document);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        let written = read_json(&out);
+        assert_eq!(
+            written["paths"]["/alias"]["$ref"], "#/paths/~1api~1items",
+            "{name}"
+        );
+        let target = written
+            .pointer("/paths/~1api~1items/get/responses/200/description")
+            .unwrap();
+        assert_eq!(target, "Nested OK", "{name}");
+        assert_eq!(
+            written["paths"][plain_key]["get"]["responses"]["200"]["description"], "OK",
+            "{name}"
+        );
+    }
+
+    // A reference elsewhere that names the original `/api/items` is stale,
+    // even though the alias above was rewritten to the same spelling.
+    let (output, out) = export(
+        "stale",
+        r##"{"openapi":"3.1.0","info":{"title":"Orders","version":"1"},"paths":{"/api/items":{"get":{"responses":{"200":{"description":"OK"}}}},"/api/api/items":{"get":{"responses":{"200":{"description":"Nested OK","content":{"application/json":{"schema":{"$ref":"#/paths/~1api~1items"}}}}}}},"/api/alias":{"$ref":"#/paths/~1api~1api~1items"}}}"##,
+    );
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("#/paths/~1api~1items"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists(), "no document is written on refusal");
+
+    // A Path Item `$ref` the export does not rewrite (percent-encoded) and
+    // that names a stripped key is still refused.
+    let (output, out) = export(
+        "encoded-alias",
+        r##"{"openapi":"3.1.0","info":{"title":"Orders","version":"1"},"paths":{"/api/items":{"get":{"responses":{"200":{"description":"OK"}}}},"/api/api/items":{"get":{"responses":{"200":{"description":"Nested OK"}}}},"/api/alias":{"$ref":"#/%70aths/~1api~1api~1items"}}}"##,
+    );
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("#/%70aths/~1api~1api~1items"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists(), "no document is written on refusal");
+}
+
 /// A small valid artifact can contain many renamed paths and references to
 /// one unchanged path. Checking each reference must not scan all renames.
 #[test]
