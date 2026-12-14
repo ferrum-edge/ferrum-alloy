@@ -2316,6 +2316,20 @@ impl AlloyConfig {
             ));
         }
 
+        // Startup builds the telemetry layer and the log filter from these
+        // values and fails on either, so check them with the same
+        // constructors and the rules cannot drift (#392). An unset filter
+        // falls back to `RUST_LOG` in the process that starts the service,
+        // not the one running `check`, so only a configured filter is checked.
+        if let Err(e) = ferrum_alloy_telemetry::TelemetryLayer::new(self.telemetry.clone()) {
+            error(format!("telemetry.request_id.header: {e}"));
+        }
+        if self.logging.filter.is_some()
+            && let Err(e) = ferrum_alloy_telemetry::init::build_filter(&self.logging)
+        {
+            error(format!("logging.filter: {e}"));
+        }
+
         let mut warn = |message: String| {
             issues.push(ConfigIssue {
                 error: false,

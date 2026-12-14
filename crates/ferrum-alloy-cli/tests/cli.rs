@@ -1268,6 +1268,52 @@ fn check_refuses_cors_entries_startup_refuses() {
     }
 }
 
+/// `check` refuses the request id headers and log filters startup refuses,
+/// with exit 3 and the key named (#392).
+#[test]
+fn check_refuses_request_id_headers_and_log_filters_startup_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text, expect) in [
+        (
+            "reserved-header.toml",
+            "[telemetry.request_id]\nheader = \"authorization\"\n",
+            "telemetry.request_id.header: invalid request id header \"authorization\": reserved header name",
+        ),
+        (
+            "invalid-header.toml",
+            "[telemetry.request_id]\nheader = \"x request id\"\n",
+            "telemetry.request_id.header: invalid request id header \"x request id\": not a valid header name",
+        ),
+        (
+            "bad-filter.toml",
+            "[logging]\nfilter = \"info,ferrum_alloy=loud\"\n",
+            "logging.filter: invalid log filter \"info,ferrum_alloy=loud\"",
+        ),
+    ] {
+        let path = write(dir.path(), name, text);
+        let output = run(&["check", "--config", &path, "--no-env"]);
+        assert_eq!(code(&output), 3, "{name}: {}", stdout(&output));
+        assert!(
+            stdout(&output).contains(expect)
+                && stdout(&output).contains("configuration is invalid"),
+            "{name}: {}",
+            stdout(&output)
+        );
+    }
+    let valid = write(
+        dir.path(),
+        "valid.toml",
+        "[telemetry.request_id]\nheader = \"X-Correlation-Id\"\n[logging]\nfilter = \"debug,hyper=off\"\n",
+    );
+    let output = run(&["check", "--config", &valid, "--no-env"]);
+    assert_eq!(code(&output), 0, "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("configuration is valid"),
+        "{}",
+        stdout(&output)
+    );
+}
+
 #[test]
 fn check_never_prints_secrets() {
     let dir = tempfile::tempdir().unwrap();

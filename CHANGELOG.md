@@ -8,6 +8,15 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Fixed
 
+- `ferrum-alloy check`, `AlloyConfig::check` and `AlloyConfig::validate`
+  refuse a `telemetry.request_id.header` that is reserved (for example
+  `authorization`) or not a header name, and a `logging.filter` that
+  `EnvFilter` cannot parse. They reported such configurations as valid, and
+  the service then failed at startup. Both values are now checked with the
+  constructors startup uses, so `AlloyApp::prepare()` also fails with a
+  configuration error naming the key, instead of `into_parts()` / `run()`
+  failing later with `AlloyError::Internal`. An unset `logging.filter` is not
+  checked, because it falls back to `RUST_LOG` at startup (#392).
 - `docs/security.md` no longer implies that every gateway-asserted header
   kept from a verified gateway carries Edge's value (#388). Edge owns
   `x-ferrum-peer-spiffe-id` only on routes whose `spiffe_identity` sets
