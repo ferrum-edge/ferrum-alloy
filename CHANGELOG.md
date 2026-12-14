@@ -19,6 +19,17 @@ under the [stability policy](docs/release.md#stability-policy).
   broker slot instruction names the shortened file. Every path is planned
   and checked for clashes before anything is written. Names that fit are
   unchanged (#385).
+- `ferrum-alloy openapi export --manifest` no longer leaves Path Item or
+  operation `servers` that bypass the generated proxy. The export sets the
+  root `servers` to `api.public_path`, but an override replaces the root, so
+  an operation with `servers: [{"url": "/"}]` was published at `/items`
+  instead of `/orders/items` and missed the route, in export and `--check`
+  alike. An override that restates the document's root `servers` (or the
+  default `/`), ignoring descriptions and a trailing `/`, is now removed,
+  including on Path Items reached through a local `$ref`; any other override,
+  and a Path Item `$ref` that is not a local `#/...` pointer (which export
+  cannot check), fails the export and `--check` with exit 3 and names the
+  path (#384).
 
 ## [1.1.0] - 2026-12-07
 
