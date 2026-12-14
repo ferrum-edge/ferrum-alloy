@@ -96,13 +96,22 @@ Handlers stay plain Axum: `State<T>`, `FromRef`, `Json<T>`, `Path<T>`, `Query<T>
 let mut app = AlloyApp::new("orders-api")
     .version(env!("CARGO_PKG_VERSION"))
     .config_file("alloy.toml");
-let config = app.prepare()?; // validates config, initializes telemetry
-let pool = ferrum_alloy::postgres::connect(&config.database, "orders-api")?;
-app.router(routes(pool.clone()))
-    .readiness_check("postgres", ferrum_alloy::postgres::readiness(pool))
+// Validates config and initializes telemetry.
+let database = app.prepare()?.database.clone();
+let pool = ferrum_alloy::postgres::connect(&database, "orders-api")?;
+// `[database]` startup keys are applied by the application, not by Alloy.
+if database.migrate_on_startup {
+    ferrum_alloy::postgres::migrate(&pool, &MIGRATOR).await?;
+}
+if database.readiness_check {
+    app = app.readiness_check("postgres", ferrum_alloy::postgres::readiness(pool.clone()));
+}
+app.router(routes(pool))
     .run()
     .await?;
 ```
+
+`MIGRATOR` is the application's `sqlx::migrate!()` migrator. Alloy parses `database.migrate_on_startup` and `database.readiness_check` but leaves them to the application, as above (see [configuration.md](configuration.md#database-feature-postgres)).
 
 See [configuration.md](configuration.md) for precedence, every key, and every `FERRUM_ALLOY_*` variable. To validate without starting:
 

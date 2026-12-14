@@ -872,10 +872,16 @@ pub struct DatabaseSettings {
     pub max_lifetime_ms: Option<u64>,
     /// Server-side `statement_timeout` applied to every connection.
     pub statement_timeout_ms: Option<u64>,
-    /// Run embedded migrations at startup. Off by default; production
-    /// should run migrations as a deliberate, separate step.
+    /// Asks the application to run its embedded migrations at startup.
+    /// Alloy only parses this key: the application applies it, because
+    /// the migrations are its own (`postgres::migrate` with its
+    /// `Migrator`), as the `ferrum-alloy new --with postgres` starter does.
+    /// Off by default; production should run migrations as a deliberate,
+    /// separate step.
     pub migrate_on_startup: bool,
-    /// Register a cached readiness check.
+    /// Asks the application to register the cached `SELECT 1` readiness
+    /// check (`postgres::readiness`). Alloy only parses this key: the
+    /// application applies it, as the starter does.
     pub readiness_check: bool,
 }
 
@@ -2375,7 +2381,7 @@ impl AlloyConfig {
             warn("openapi.ui with openapi.public serves the documentation UI unauthenticated on the application listener; do not expose it publicly in production".into());
         }
         if self.database.migrate_on_startup {
-            warn("database.migrate_on_startup runs migrations from every replica at startup; prefer a separate migration step in production".into());
+            warn("database.migrate_on_startup asks the application to run migrations at every start, from every replica; prefer a separate migration step in production".into());
         }
         issues
     }

@@ -408,8 +408,23 @@ The management UI, its assets, and the document require `Authorization: Bearer <
 | `acquire_timeout_ms` | `5000` | Pool wait bound (measured as `alloy.db.pool_wait_ms`). Must be greater than zero. |
 | `idle_timeout_ms` / `max_lifetime_ms` | `600000` / `1800000` | Connection recycling |
 | `statement_timeout_ms` | none | Server-side `statement_timeout` per connection |
-| `migrate_on_startup` | `false` | Run embedded migrations at startup. Prefer a separate step in production. |
-| `readiness_check` | `true` | Register a cached `SELECT 1` readiness check |
+| `migrate_on_startup` | `false` | Run the application's embedded migrations at startup. Prefer a separate step in production. Applied by the application, see below. |
+| `readiness_check` | `true` | Register the cached `SELECT 1` readiness check. Applied by the application, see below. |
+
+Alloy parses and validates `migrate_on_startup` and `readiness_check` but does not act on them: the migrations belong to the application, and so does the choice of readiness checks. The application applies both, as the `ferrum-alloy new --with postgres` starter and `examples/postgres-api` do:
+
+```rust
+let database = app.prepare()?.database.clone();
+let pool = ferrum_alloy::postgres::connect(&database, "orders-api")?;
+if database.migrate_on_startup {
+    ferrum_alloy::postgres::migrate(&pool, &MIGRATOR).await?;
+}
+if database.readiness_check {
+    app = app.readiness_check("postgres", ferrum_alloy::postgres::readiness(pool.clone()));
+}
+```
+
+An application that ignores them gets neither behaviour, whatever the configuration says.
 
 ### `[auth.jwt]` (feature `jwt`)
 
