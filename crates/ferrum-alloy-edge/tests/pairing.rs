@@ -787,6 +787,42 @@ fn released_gateway_diagnostic_headers_match_the_pinned_vocabulary() {
     );
 }
 
+/// #388: `docs/security.md` must not present a verified gateway's copy of
+/// every assertion header as Edge's. Each `gateway_to_recipient` name (sent
+/// only on ext-authz check requests) and `x-ferrum-peer-spiffe-id` (owned only
+/// with `forward_identity`) is named in the paragraph that says so.
+#[test]
+fn security_doc_names_the_conditionally_owned_assertion_headers() {
+    let doc = repo("docs/security.md");
+    let caveat = doc
+        .lines()
+        .find(|line| line.contains("does not make a value trustworthy from a verified gateway"))
+        .expect("docs/security.md explains which assertion headers Edge owns");
+    let headers = pinned_json("vocabularies/gateway-headers.json");
+    let recipient_only: Vec<&str> = headers["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            entry["role"] == "gateway_assertion" && entry["direction"] == "gateway_to_recipient"
+        })
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert!(!recipient_only.is_empty());
+    for name in recipient_only {
+        let short = name
+            .strip_prefix("x-ferrum-source-")
+            .map_or(name, |_| "x-ferrum-source-*");
+        assert!(
+            caveat.contains(short),
+            "{name} is not described as recipient-only"
+        );
+    }
+    assert!(caveat.contains("`x-ferrum-peer-spiffe-id` only on routes"));
+    assert!(caveat.contains("forward_identity: true"));
+    assert!(!doc.contains("forward_identity=true`; client copies stripped)"));
+}
+
 /// Every request header the pinned vocabulary marks `gateway_assertion`
 /// (whatever its direction, so ext-authz recipient headers too) is one the
 /// Edge policy strips from unverified peers, and nothing else is: a
