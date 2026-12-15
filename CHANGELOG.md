@@ -13,7 +13,9 @@ Dependency updates in this release (`http` 1.6.0, `ipnet` 2.12.3, `rustls`
 that `1.1.x` accepted. Each refused value was invalid or unused: it is now
 reported by `ferrum-alloy check` and fails `AlloyApp::prepare()` (or loading
 the configuration) with the key named, instead of being silently ignored.
-Fix the value before upgrading (#404).
+Fix the value before upgrading. The workspace now requires these versions
+(`http` 1.6.0, `ipnet` 2.12.3, `rustls` 0.23.48), so an application's
+lockfile cannot keep the old behaviour by holding an older one (#404).
 
 - **`cors.allowed_origins` entries must be ASCII.** `http` 1.6.0 refuses
   every non-ASCII character in a header value built from a string, so an
@@ -35,6 +37,14 @@ Fix the value before upgrading (#404).
   (`10.0.0.0/8`) and write IPv6 in standard form. Ferrum Edge's
   `FERRUM_TRUSTED_PROXIES` already refuses both forms, so an
   `edge.trusted_proxies` written that way could not equal Edge's list.
+- **Non-ASCII OTLP header values are dropped.** The OpenTelemetry
+  exporter builds the headers from `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and
+  `OTEL_EXPORTER_OTLP_HEADERS` with `HeaderValue::from_str` and skips any it
+  cannot build, so with `http` 1.6.0 a value that is not ASCII after
+  percent-decoding (for example `x-tenant=caf%C3%A9`) is no longer sent.
+  Startup still succeeds, and a collector that requires the header rejects
+  the exports. Alloy does not read these variables itself; keep their
+  values ASCII.
 - **A set `logging.filter` is validated in every telemetry mode.** Since
   #392, `check` and `prepare()` refuse a `logging.filter` that `EnvFilter`
   cannot parse. Under `TelemetryInit::ApplicationOwned`, and under
