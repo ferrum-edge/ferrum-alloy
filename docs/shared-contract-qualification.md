@@ -56,7 +56,7 @@ and `vocabularies/mcp-openapi-bridge.json`, its v1 schema, and its four
 fixtures were added to `PIN` and verified against `crates/ferrum-alloy-edge/src/agents.rs`
 by `crates/ferrum-alloy-edge/tests/pairing.rs`.
 
-For Alloy `v1.1.0`, the repository adopts signed
+For Alloy `v1.1.0`, the repository adopted signed
 [`contracts-edge-1.1.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.1.0)
 at `d773575ae688a5c66f5a0b36949c52700d8a871c` (SSH-signed tag object `37ca1518e7c19a93bae4d25915c9cfcbf2f4c4a8`)
 paired with Ferrum Edge `v1.1.0` (`2835498fa6b0f270ea3e1110553fed55e2fc3c0c`,
@@ -72,6 +72,20 @@ gateway header name, role, or direction changed; the `diagnostic-report`,
 `diagnostic-ref`, `service-manifest` and `vocabulary-mcp-openapi-bridge`
 schemas and all 28 vendored fixtures are byte-identical, and the local report
 `x-contract` `contracts_tag`/`contracts_commit` name the new pin.
+
+After Alloy `v1.1.0`, the repository adopts signed
+[`contracts-edge-1.1.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.1.1)
+at `10dd907b8051372b69cac1e699ba6bada4ac8688` (SSH-signed tag object `711900cdedf00c5b8b5616d733854bf36f64ddc4`)
+paired with Ferrum Edge `v1.1.1` (`ff9cd8e0fc4a1456505d378d922773e9b3fbdb13`,
+baseline) and `v1.1.0` (previous), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(the same 35 pinned files). Relative to `contracts-edge-1.1.0`, only the three
+vocabularies change, in their Edge provenance, `edge_release`, the
+gateway-errors `v1.1.1` re-read note, and `main_branch_delta`. No
+`X-Gateway-Error` token, token meaning, `ErrorClass` value, `x-ferrum-mcp`
+admission constant, or gateway header entry changed; every vendored schema and
+fixture is byte-identical, and the local report `x-contract`
+`contracts_tag`/`contracts_commit` name the new pin.
 
 ## v0.9.12 adoption (2026-10-05, historical)
 
