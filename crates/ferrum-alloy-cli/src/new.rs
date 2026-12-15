@@ -335,6 +335,12 @@ const RESERVED: &[&str] = &[
     "super",
     "crate",
     "build",
+    // Cargo's build directory names: Cargo refuses a binary target named
+    // `build`, `deps`, `examples`, or `incremental`, and the generated main
+    // binary takes the project name, so the manifest would not load (#390).
+    "deps",
+    "examples",
+    "incremental",
     "ferrum-alloy",
     "axum",
     "tokio",
@@ -573,6 +579,18 @@ pub(crate) fn render(args: &NewArgs) -> Result<Vec<(String, String)>, CliError> 
     for starter in &chosen {
         sources.extend_from_slice(starter.files);
     }
+    // The main binary takes the project name, so a generated `src/bin/`
+    // binary with the same name is a duplicate target Cargo refuses (#390).
+    if let Some(path) = sources.iter().map(|(path, _)| *path).find(|path| {
+        path.strip_prefix("src/bin/")
+            .and_then(|file| file.strip_suffix(".rs"))
+            == Some(args.name.as_str())
+    }) {
+        return Err(CliError::Invalid(format!(
+            "project name {:?} is also the name of the {path} binary that the chosen integrations generate, and Cargo refuses two binaries with one name; choose another project name",
+            args.name
+        )));
+    }
     let mut files: Vec<(String, String)> = Vec::new();
     for (path, template) in &sources {
         let mut content = (*template).to_owned();
@@ -651,6 +669,27 @@ mod tests {
         }
         validate_name("console-api").unwrap();
         validate_name("com10").unwrap();
+    }
+
+    /// Names Cargo cannot load as the generated project's binary are
+    /// refused before anything is written (#390).
+    #[test]
+    fn names_cargo_refuses_as_targets_are_refused() {
+        for name in ["build", "deps", "examples", "incremental"] {
+            let error = validate_name(name).unwrap_err().to_string();
+            assert!(error.contains("is reserved"), "{name}: {error}");
+        }
+        let mut new = args();
+        new.name = "openapi".into();
+        render(&new).unwrap();
+        new.with = vec![Integration::Openapi];
+        let error = render(&new).unwrap_err().to_string();
+        assert!(
+            error.contains("src/bin/openapi.rs") && error.contains("choose another project name"),
+            "{error}"
+        );
+        new.name = "orders-api".into();
+        render(&new).unwrap();
     }
 
     #[test]

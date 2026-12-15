@@ -21,6 +21,57 @@ async fn documented_paths_match_routes() {
     assert_eq!(paths, vec!["/orders", "/orders/{id}"]);
 }
 
+/// `database.migrate_on_startup` and `database.readiness_check` take effect
+/// in this example, as documented, with no database: against an
+/// unreachable server, migrating fails (so it was attempted) and the
+/// readiness check makes `/readyz` 503, while the defaults leave the
+/// migrations alone and `readiness_check = false` leaves `/readyz` 200
+/// (#393).
+#[tokio::test]
+async fn database_settings_apply_at_startup() {
+    use ferrum_alloy::config::{AlloyConfig, DatabaseSettings};
+
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(300))
+        .connect_lazy("postgres://unused@127.0.0.1:1/x")
+        .unwrap();
+    let app = || {
+        ferrum_alloy::AlloyApp::new("orders-api")
+            .config(AlloyConfig::default())
+            .telemetry(ferrum_alloy::TelemetryInit::ApplicationOwned)
+    };
+
+    let mut migrate = DatabaseSettings::default();
+    migrate.migrate_on_startup = true;
+    assert!(
+        example_postgres_api::apply_database_settings(app(), &pool, &migrate)
+            .await
+            .is_err(),
+        "migrate_on_startup runs the migrations"
+    );
+
+    for (readiness_check, expected) in [
+        (true, StatusCode::SERVICE_UNAVAILABLE),
+        (false, StatusCode::OK),
+    ] {
+        let mut database = DatabaseSettings::default();
+        assert!(!database.migrate_on_startup, "the default never migrates");
+        database.readiness_check = readiness_check;
+        let parts = example_postgres_api::apply_database_settings(app(), &pool, &database)
+            .await
+            .unwrap()
+            .router(axum::Router::new())
+            .into_parts()
+            .unwrap();
+        let (status, _) = call(
+            &parts.router,
+            Request::get("/readyz").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, expected, "readiness_check = {readiness_check}");
+    }
+}
+
 /// Captures the last `alloy.db.pool_wait_ms` recorded on any span.
 #[derive(Clone, Default)]
 struct PoolWait(std::sync::Arc<std::sync::Mutex<Option<f64>>>);

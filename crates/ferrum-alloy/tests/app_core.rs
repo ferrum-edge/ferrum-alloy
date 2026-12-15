@@ -798,6 +798,38 @@ async fn cancelling_the_shutdown_token_reports_draining() {
     assert_eq!(json, serde_json::json!({ "status": "draining" }));
 }
 
+/// A request id header or log filter that startup cannot use fails
+/// `prepare()` as a configuration error naming the key, before resources
+/// are built, instead of failing later in `into_parts()` (#392).
+#[test]
+fn prepare_refuses_request_id_header_and_log_filter_startup_cannot_use() {
+    let mut header = config();
+    header.telemetry.request_id.header = "authorization".into();
+    let mut filter = config();
+    filter.logging.filter = Some("info,ferrum_alloy=loud".into());
+    for (cfg, key) in [
+        (header, "telemetry.request_id.header"),
+        (filter, "logging.filter"),
+    ] {
+        let mut app = AlloyApp::new("core-test")
+            .config(cfg.clone())
+            .telemetry(ferrum_alloy::TelemetryInit::ApplicationOwned);
+        let error = app.prepare().unwrap_err();
+        assert!(
+            matches!(error, ferrum_alloy::AlloyError::Config(_)) && error.to_string().contains(key),
+            "{key}: {error:?}"
+        );
+        let error = AlloyApp::new("core-test")
+            .router(Router::new())
+            .config(cfg)
+            .telemetry(ferrum_alloy::TelemetryInit::ApplicationOwned)
+            .into_parts()
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(key), "{key}: {error:?}");
+    }
+}
+
 /// A failed `prepare()` keeps the explicit configuration: retrying
 /// reports the same validation error instead of loading a file or the
 /// environment.
