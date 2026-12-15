@@ -350,6 +350,116 @@ fn gitforgeops_tree_without_an_otel_endpoint_needs_no_slot() {
     }
 }
 
+/// `NAME_MAX` on Linux and macOS.
+const NAME_MAX: usize = 255;
+
+/// Edge accepts 254-character resource IDs, but `<id>.yaml` must stay
+/// within `NAME_MAX`: a 241-character proxy ID gives a 254-character
+/// `-otel-tracing` plugin ID and a 259-byte `<id>.yaml`, which no Linux or
+/// macOS filesystem can create (#385). Oversized names are shortened
+/// deterministically; the resources keep their full IDs and references.
+#[test]
+fn gitforgeops_file_names_fit_name_max_for_every_valid_proxy_id() {
+    for with_exporter in [false, true] {
+        for length in 1..=EDGE_RESOURCE_ID_MAX_LENGTH - "-otel-tracing".len() {
+            let mut manifest = manifest();
+            manifest.health = None;
+            manifest.gateway.correlation_id = false;
+            if !with_exporter {
+                manifest.gateway.otel_endpoint = None;
+            }
+            manifest.gateway.proxy_id = Some("a".repeat(length));
+            manifest.validate().unwrap();
+            let resources = resources(&manifest).unwrap();
+            let files = gitforgeops_files(&resources, &manifest.gateway.namespace);
+            let mut seen = std::collections::HashSet::new();
+            for file in &files {
+                let name = file.path.rsplit('/').next().unwrap();
+                assert!(name.len() <= NAME_MAX, "{length}: {}", file.path);
+                assert!(name.ends_with(".yaml"), "{}", file.path);
+                assert!(seen.insert(file.path.to_ascii_lowercase()), "{}", file.path);
+            }
+            // Every resource is still written, with its full ID.
+            let mut expected = vec![resources.proxy["id"].as_str().unwrap()];
+            expected.extend(generated_ids(&resources));
+            let written: Vec<String> = files
+                .iter()
+                .map(|file| {
+                    let line = file
+                        .content
+                        .lines()
+                        .find(|line| line.starts_with("  id: "))
+                        .unwrap();
+                    serde_json::from_str(line.trim_start_matches("  id: ")).unwrap()
+                })
+                .collect();
+            assert_eq!(written, expected, "{length}");
+            for slot in gitforgeops_broker_slots(&resources, &manifest.gateway.namespace) {
+                assert!(
+                    files.iter().any(|file| file.path == slot.file),
+                    "{}",
+                    slot.file
+                );
+            }
+        }
+    }
+
+    // The published 241-character case: the plugin file name is shortened,
+    // stably, and keeps the ID's readable leading part.
+    let mut manifest = manifest();
+    manifest.health = None;
+    manifest.gateway.correlation_id = false;
+    manifest.gateway.proxy_id = Some("a".repeat(241));
+    let resources = resources(&manifest).unwrap();
+    let files = gitforgeops_files(&resources, "ferrum");
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let plugin = format!("{}-otel-tracing", "a".repeat(241));
+    let shortened = format!(
+        "resources/ferrum/plugins/{}-{:016x}.yaml",
+        &plugin[..NAME_MAX - ".yaml".len() - 17],
+        fnv1a_64(plugin.as_bytes())
+    );
+    assert_eq!(
+        paths,
+        vec![
+            format!("resources/ferrum/proxies/{}.yaml", "a".repeat(241)).as_str(),
+            shortened.as_str(),
+        ]
+    );
+    assert_eq!(gitforgeops_files(&resources, "ferrum"), files);
+    let slots = gitforgeops_broker_slots(&resources, "ferrum");
+    assert_eq!(slots[0].file, shortened);
+    assert_eq!(
+        slots[0].slot,
+        format!("ferrum/{plugin}/@plugin/otel_tracing/config/endpoint")
+    );
+    // A name that fits is unchanged: 250 + ".yaml" is exactly NAME_MAX.
+    manifest.gateway.proxy_id = Some("a".repeat(250 - "-otel-tracing".len()));
+    let files = gitforgeops_files(&resources_of(&manifest), "ferrum");
+    assert_eq!(
+        files[1].path,
+        format!(
+            "resources/ferrum/plugins/{}-otel-tracing.yaml",
+            "a".repeat(237)
+        )
+    );
+    assert_eq!(files[1].path.rsplit('/').next().unwrap().len(), NAME_MAX);
+}
+
+fn resources_of(manifest: &ServiceManifest) -> ferrum_alloy_edge::export::EdgeResources {
+    resources(manifest).unwrap()
+}
+
+/// FNV-1a 64-bit, written out independently of the implementation.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
 #[test]
 fn proxy_id_boundary_accounts_for_the_longest_generated_resource_id() {
     let mut manifest = manifest();

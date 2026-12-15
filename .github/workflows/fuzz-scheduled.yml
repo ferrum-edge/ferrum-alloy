@@ -97,26 +97,51 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Restore the corpus from the newest retained artifact
+        id: artifact
         # The cache missed (evicted, or never written): take the newest
         # unexpired corpus artifact of a default-branch run instead. A failed
         # lookup or download fails the job rather than starting over silently.
+        # Any run can upload an artifact of that name, and a fork's pull
+        # request reports its own branch name (which can be the default
+        # branch's), so the producing run must be a scheduled or dispatched
+        # run of this workflow in this repository whose commit is on the
+        # default branch. The archive is unpacked only if it holds nothing but
+        # plain files (no symlinks or directories); see ci/fuzz_corpus.py.
         if: steps.cache.outputs.cache-matched-key == ''
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
-          id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
-            -f name="fuzz-corpus-$TARGET" -f per_page=100 \
-            --jq "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == \"$DEFAULT_BRANCH\")]
-              | sort_by(.created_at) | last | .id // empty")
+          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/artifacts" \
+            -f name="fuzz-corpus-$TARGET" -f per_page=100 > "$RUNNER_TEMP/artifacts.json"
+          python3 -I ci/fuzz_corpus.py candidates --repository-id "$REPOSITORY_ID" \
+            --default-branch "$DEFAULT_BRANCH" < "$RUNNER_TEMP/artifacts.json" > "$RUNNER_TEMP/candidates.txt"
+          id=""
+          while read -r run artifact; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" < /dev/null > "$RUNNER_TEMP/run.json"
+            if ! why=$(python3 -I ci/fuzz_corpus.py verify-run --repository-id "$REPOSITORY_ID" \
+              --default-branch "$DEFAULT_BRANCH" < "$RUNNER_TEMP/run.json"); then
+              echo "::warning title=Fuzz $TARGET::skipping corpus artifact $artifact of run $run: $why"
+              continue
+            fi
+            sha=$(jq -r .head_sha "$RUNNER_TEMP/run.json")
+            # identical or ahead: the run's commit is on the default branch.
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$DEFAULT_BRANCH" --jq .status < /dev/null)
+            if [ "$status" != identical ] && [ "$status" != ahead ]; then
+              echo "::warning title=Fuzz $TARGET::skipping corpus artifact $artifact of run $run: $sha is not on $DEFAULT_BRANCH ($status)"
+              continue
+            fi
+            id=$artifact
+            break
+          done < "$RUNNER_TEMP/candidates.txt"
           if [ -z "$id" ]; then
             echo "::notice title=Fuzz $TARGET::no retained corpus artifact; starting from the seeds"
             exit 0
           fi
-          mkdir -p "fuzz/corpus/$TARGET"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/corpus.zip"
-          unzip -q -o "$RUNNER_TEMP/corpus.zip" -d "fuzz/corpus/$TARGET"
+          python3 -I ci/fuzz_corpus.py extract "$RUNNER_TEMP/corpus.zip" "fuzz/corpus/$TARGET"
           echo "Restored $(find "fuzz/corpus/$TARGET" -type f | wc -l) inputs from artifact $id"
       - name: Build ${{ matrix.target }}
         run: cargo "+$FUZZ_TOOLCHAIN" fuzz build "$TARGET"
@@ -137,14 +162,15 @@ jobs:
             -max_total_time="$FUZZ_SECONDS" -timeout=10 -rss_limit_mb=2048 "${dict[@]}"
       - name: Save the corpus for the next run
         # A rerun has its own key (run attempt), since cache entries are
-        # immutable.
-        if: ${{ !cancelled() && env.SAVES_CORPUS == 'true' }}
+        # immutable. A run whose artifact restore failed saves nothing, so it
+        # cannot replace the kept corpus with a partial one.
+        if: ${{ !cancelled() && env.SAVES_CORPUS == 'true' && steps.artifact.outcome != 'failure' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep the corpus as an artifact
-        if: ${{ !cancelled() && env.SAVES_CORPUS == 'true' }}
+        if: ${{ !cancelled() && env.SAVES_CORPUS == 'true' && steps.artifact.outcome != 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fuzz-corpus-${{ matrix.target }}
