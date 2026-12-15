@@ -57,8 +57,8 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
 - **Outbound TLS offers P-384 first.** `rustls` 0.23.48 reorders the `ring`
   provider's key-exchange groups to `secp384r1`, `x25519`, `secp256r1` (was
   `x25519`, `secp256r1`, `secp384r1`). Alloy's TLS clients (the
-  `http_client` feature, JWKS fetches, OTLP export, and the CLI's live and
-  Edge lookups)
+  `http_client` feature, JWKS fetches, OTLP export, PostgreSQL connections
+  through sqlx, and the CLI's live and Edge lookups)
   now send a P-384 key share first, so a server that follows the client's
   order negotiates P-384 instead of X25519, and one that insists on X25519
   answers with a HelloRetryRequest (one extra round trip). The TLS
