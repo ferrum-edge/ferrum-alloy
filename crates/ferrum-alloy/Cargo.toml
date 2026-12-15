@@ -29,7 +29,9 @@ default = []
 otel = ["ferrum-alloy-telemetry/otel"]
 edge = ["dep:ferrum-alloy-edge", "ferrum-alloy-edge/axum"]
 tls = ["dep:rustls", "dep:tokio-rustls", "dep:rustls-pki-types", "dep:x509-parser", "ferrum-alloy-telemetry/x509"]
-postgres = ["dep:sqlx", "dep:url"]
+# `rustls` is not used directly here: it holds the minimum `rustls` version
+# for sqlx's TLS, which uses the `ring` provider (CHANGELOG, #404).
+postgres = ["dep:sqlx", "dep:url", "dep:rustls"]
 openapi = ["dep:utoipa", "dep:utoipa-axum"]
 # The OpenAPI documentation UI: Swagger UI from embedded assets (Apache-2.0,
 # assets/swagger-ui/). No dependency beyond `openapi`.

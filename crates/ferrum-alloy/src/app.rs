@@ -46,7 +46,10 @@ pub enum TelemetryInit {
     Auto,
     /// The application owns its subscriber. Alloy never touches global
     /// state; compose `ferrum_alloy::telemetry::otel::OtelPipeline::layer`
-    /// yourself for export, and leave `otlp.enabled = false`.
+    /// yourself for export, and leave `otlp.enabled = false`. The whole
+    /// configuration is still validated, as `ferrum-alloy check` validates
+    /// it: a set `logging.filter` that `EnvFilter` cannot parse fails
+    /// `prepare()` although Alloy installs no filter in this mode.
     ApplicationOwned,
 }
 

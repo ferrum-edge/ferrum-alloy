@@ -1218,6 +1218,14 @@ fn cors_entries_are_checked_as_startup_parses_them() {
         &|c| c.cors.allowed_origins = vec!["*".into(), "bad\norigin".into()],
         "cors.allowed_origins[1] is not a valid header value",
     );
+    // `http` 1.6 refuses non-ASCII string header values; browsers send an
+    // internationalized host in punycode, which is accepted (#404).
+    check(
+        &|c| c.cors.allowed_origins = vec!["https://café.example".into()],
+        "cors.allowed_origins[0] is not ASCII; write an internationalized host in its punycode (xn--) form, as browsers send it",
+    );
+    let punycode = errors(&|c| c.cors.allowed_origins = vec!["https://xn--caf-dma.example".into()]);
+    assert!(punycode.is_empty(), "{punycode:?}");
     check(
         &|c| c.cors.allowed_methods = vec!["GE T".into()],
         "cors.allowed_methods[0] is not a valid HTTP method",
@@ -1252,6 +1260,76 @@ fn cors_entries_are_checked_as_startup_parses_them() {
     config.cors.enabled = true;
     config.cors.allowed_origins = vec!["*".into(), "bad\r\norigin".into()];
     assert!(config.validate(&["cors"]).is_err());
+    config.cors.allowed_origins = vec!["https://café.example".into()];
+    assert!(config.validate(&["cors"]).is_err());
+}
+
+/// `ipnet` 2.12.3 refuses an IPv4 octet with a leading zero and an IPv6
+/// `::` that stands for no group, as std and Ferrum Edge's
+/// `FERRUM_TRUSTED_PROXIES` parser do. Every CIDR key refuses them when the
+/// configuration loads, from a file or the environment, and the error names
+/// the key and the fix without quoting the value (#404).
+#[test]
+fn cidr_entries_with_leading_zero_octets_or_extra_ipv6_groups_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = [
+        ("trust", "networks", Some("FERRUM_ALLOY_TRUSTED_NETWORKS")),
+        (
+            "management.rate_limit",
+            "exempt_networks",
+            Some("FERRUM_ALLOY_MANAGEMENT_RATE_LIMIT_EXEMPT_NETWORKS"),
+        ),
+        ("edge", "trusted_proxies", None),
+    ];
+    for (section, key, var) in keys {
+        for bad in [
+            "010.0.0.0/8",
+            "10.0.0.01/32",
+            "::ffff:010.0.0.1/128",
+            "1:2:3:4::5:6:7:8/128",
+        ] {
+            let path = write(
+                &dir,
+                "cidr.toml",
+                &format!("[{section}]\n{key} = [\"{bad}\"]\n"),
+            );
+            let mut errors =
+                vec![load_from(Some(&path), env(&[]), &Overrides::default()).unwrap_err()];
+            if let Some(var) = var {
+                errors
+                    .push(load_from(None, env(&[(var, bad)]), &Overrides::default()).unwrap_err());
+            }
+            for error in errors {
+                let rendered = error.to_string();
+                assert!(matches!(error, ConfigError::Schema(_)), "{rendered}");
+                assert!(
+                    rendered.contains(
+                        "invalid IP address syntax (write IPv4 octets without leading zeros"
+                    ),
+                    "{section}.{key} = {bad:?}: {rendered}"
+                );
+                assert!(
+                    rendered.contains(&format!("(at `{section}.{key}`)")),
+                    "{rendered}"
+                );
+                assert!(!rendered.contains(bad), "{rendered}");
+            }
+        }
+        for good in [
+            "10.0.0.0/8",
+            "10.0.0.1/32",
+            "2001:db8::/32",
+            "1:2:3:4:5:6:7:8/128",
+        ] {
+            let path = write(
+                &dir,
+                "cidr.toml",
+                &format!("[{section}]\n{key} = [\"{good}\"]\n"),
+            );
+            load_from(Some(&path), env(&[]), &Overrides::default())
+                .unwrap_or_else(|e| panic!("{section}.{key} = {good:?}: {e}"));
+        }
+    }
 }
 
 /// `telemetry.request_id.header` and `logging.filter` are checked with the

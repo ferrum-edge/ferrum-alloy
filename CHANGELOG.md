@@ -6,6 +6,68 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Dependency updates in this release (`http` 1.6.0, `ipnet` 2.12.3, `rustls`
+0.23.48) and the #392 check refuse or read differently some configurations
+that `1.1.x` accepted. Each refused value was invalid or unused: it is now
+reported by `ferrum-alloy check` and fails `AlloyApp::prepare()` (or loading
+the configuration) with the key named, instead of being silently ignored.
+Fix the value before upgrading. The workspace now requires these versions
+(`http` 1.6.0, `ipnet` 2.12.3, `rustls` 0.23.48), so an application's
+lockfile cannot keep the old behaviour by holding an older one (#404).
+
+- **`cors.allowed_origins` entries must be ASCII.** `http` 1.6.0 refuses
+  every non-ASCII character in a header value built from a string, so an
+  entry such as `https://café.example` (also through
+  `FERRUM_ALLOY_CORS_ALLOWED_ORIGINS`) fails with `cors.allowed_origins[N] is
+  not ASCII`. `1.1.x` accepted it, but it never matched: browsers send an
+  internationalized host in `Origin` in its punycode form. Write it that way
+  (`https://xn--caf-dma.example`).
+- **CIDR entries take no leading-zero IPv4 octets and no IPv6 `::` that
+  stands for no group.** `ipnet` 2.12.3 refuses `010.0.0.0/8`, an embedded
+  `::ffff:010.0.0.1/128`, and an IPv6 network with eight groups besides `::`
+  (`1:2:3:4::5:6:7:8/128`) in `trust.networks`
+  (`FERRUM_ALLOY_TRUSTED_NETWORKS`),
+  `management.rate_limit.exempt_networks`
+  (`FERRUM_ALLOY_MANAGEMENT_RATE_LIMIT_EXEMPT_NETWORKS`) and
+  `edge.trusted_proxies`. The configuration fails to load with `invalid IP
+  address syntax` and the key. `1.1.x` read a leading-zero octet as decimal
+  (`010` as 10), which other tools read as octal. Drop the leading zeros
+  (`10.0.0.0/8`) and write IPv6 in standard form. Ferrum Edge's
+  `FERRUM_TRUSTED_PROXIES` already refuses both forms, so an
+  `edge.trusted_proxies` written that way could not equal Edge's list.
+- **Non-ASCII OTLP header values are dropped.** The OpenTelemetry
+  exporter builds the headers from `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and
+  `OTEL_EXPORTER_OTLP_HEADERS` with `HeaderValue::from_str` and skips any it
+  cannot build, so with `http` 1.6.0 a value that is not ASCII after
+  percent-decoding (for example `x-tenant=caf%C3%A9`) is no longer sent.
+  Startup still succeeds, and a collector that requires the header rejects
+  the exports. Alloy does not read these variables itself; keep their
+  values ASCII.
+- **A set `logging.filter` is validated in every telemetry mode.** Since
+  #392, `check` and `prepare()` refuse a `logging.filter` that `EnvFilter`
+  cannot parse. Under `TelemetryInit::ApplicationOwned`, and under
+  `TelemetryInit::Auto` when a subscriber is already installed, Alloy
+  installs no filter, so `1.1.x` started with such a value and ignored it;
+  those services now fail `prepare()` with a configuration error naming
+  `logging.filter`. Fix the directives or remove the key. The check stays in
+  every mode so that `ferrum-alloy check`, which cannot know the mode, and
+  startup refuse the same configurations.
+- **Outbound TLS offers P-384 first.** `rustls` 0.23.48 reorders the `ring`
+  provider's key-exchange groups to `secp384r1`, `x25519`, `secp256r1` (was
+  `x25519`, `secp256r1`, `secp384r1`). Alloy's TLS clients (the
+  `http_client` feature, JWKS fetches, OTLP export, PostgreSQL connections
+  through sqlx, and the CLI's live and Edge lookups)
+  now send a P-384 key share first, so a server that follows the client's
+  order negotiates P-384 instead of X25519, and one that insists on X25519
+  answers with a HelloRetryRequest (one extra round trip). The TLS
+  listeners follow the client's order, as before. No configuration changes.
+- Not changed: request ids and `tracestate` values are validated as ASCII
+  before Alloy echoes or forwards them, and the CLI's Edge diagnostics
+  credential was already limited to ASCII token characters, so `http`
+  1.6.0's stricter header values change neither.
+
 ### Changed
 
 - `database.migrate_on_startup` and `database.readiness_check` are documented
@@ -35,7 +97,9 @@ under the [stability policy](docs/release.md#stability-policy).
   refuse a `telemetry.request_id.header` that is reserved (for example
   `authorization`) or not a header name, and a `logging.filter` that
   `EnvFilter` cannot parse. They reported such configurations as valid, and
-  the service then failed at startup. Both values are now checked with the
+  the service then failed at startup; for `logging.filter`, only when Alloy
+  installed the subscriber, so services that own theirs now fail too (see
+  Upgrade notes, #404). Both values are now checked with the
   constructors startup uses, so `AlloyApp::prepare()` also fails with a
   configuration error naming the key, instead of `into_parts()` / `run()`
   failing later with `AlloyError::Internal`. An unset `logging.filter` is not

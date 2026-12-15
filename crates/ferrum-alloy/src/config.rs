@@ -758,7 +758,14 @@ pub struct CorsSettings {
 pub(crate) fn cors_entry_issues(settings: &CorsSettings) -> Vec<String> {
     let mut issues = Vec::new();
     for (index, origin) in settings.allowed_origins.iter().enumerate() {
-        if http::HeaderValue::from_str(origin).is_err() {
+        // `http` 1.6 refuses every non-ASCII character in a string header
+        // value. Browsers send an internationalized host in its ASCII
+        // (punycode) form, so such an entry could never match (#404).
+        if !origin.is_ascii() {
+            issues.push(format!(
+                "cors.allowed_origins[{index}] is not ASCII; write an internationalized host in its punycode (xn--) form, as browsers send it"
+            ));
+        } else if http::HeaderValue::from_str(origin).is_err() {
             issues.push(format!(
                 "cors.allowed_origins[{index}] is not a valid header value"
             ));
@@ -1508,6 +1515,9 @@ fn expectation(message: &str) -> &str {
         .unwrap_or_default()
 }
 
+/// Appended to an address parse error in a configuration value.
+const IP_SYNTAX_HINT: &str = " (write IPv4 octets without leading zeros, for example `10.0.0.0/8`, and IPv6 in standard form)";
+
 /// Stands in for a supplied variant or key when asking the schema what it
 /// expects. It holds no backtick and no `, expected `.
 const PROBE: &str = "?";
@@ -1567,6 +1577,13 @@ fn redact_schema_message(message: &str, path: &[&str]) -> String {
         if message.starts_with(kind) {
             return message.to_owned();
         }
+    }
+    // The fixed text of `ipnet`'s and std's address parse errors, which
+    // never holds the input. `ipnet` 2.12.3 refuses IPv4 octets with a
+    // leading zero and an IPv6 `::` that stands for no group, as std and
+    // Ferrum Edge do, so say what to change (#404).
+    if message == "invalid IP address syntax" {
+        return format!("{message}{IP_SYNTAX_HINT}");
     }
     "a value does not match the expected type or format".to_owned()
 }

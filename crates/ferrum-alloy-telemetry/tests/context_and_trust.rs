@@ -290,10 +290,10 @@ async fn invalid_or_oversized_request_ids_are_replaced() {
             "x-request-id",
             http::HeaderValue::from_bytes(value.as_bytes()).unwrap(),
         );
-        let (seen, _) = run(
+        let (seen, response) = run(
             TelemetryLayer::new(TelemetryConfig::default()).unwrap(),
             request,
-            &[],
+            NO_STORE,
         )
         .await;
         assert_ne!(seen.context.request_id.as_str(), value);
@@ -304,6 +304,12 @@ async fn invalid_or_oversized_request_ids_are_replaced() {
         );
         assert_eq!(
             seen.headers["x-request-id"],
+            seen.context.request_id.as_str()
+        );
+        // The replacement is echoed, so a non-ASCII incoming id never
+        // reaches the response header value (#404).
+        assert_eq!(
+            response.headers()["x-request-id"],
             seen.context.request_id.as_str()
         );
     }
