@@ -336,8 +336,50 @@ fn resource_id(value: &Value) -> String {
         .to_owned()
 }
 
+/// The longest file name [`gitforgeops_files`] writes, in bytes: `NAME_MAX`
+/// on Linux and macOS. Edge resource IDs may be 254 characters, so
+/// `<id>.yaml` can exceed it.
+const GITFORGEOPS_FILE_NAME_MAX_LENGTH: usize = 255;
+
+const RESOURCE_FILE_EXTENSION: &str = ".yaml";
+
+/// FNV-1a, 64-bit: a stable, dependency-free digest. It only shortens file
+/// names; GitForgeOps reads each resource's identity from its `spec.id`.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The file name for a resource: `<id>.yaml`, or, when that exceeds
+/// `GITFORGEOPS_FILE_NAME_MAX_LENGTH`, the ID's longest prefix that fits
+/// followed by `-<16 hex digits of a digest of the whole ID>.yaml`. The
+/// name is deterministic, and the resource keeps its full ID in `spec.id`.
+fn resource_file_name(id: &str) -> String {
+    let name = format!("{id}{RESOURCE_FILE_EXTENSION}");
+    if name.len() <= GITFORGEOPS_FILE_NAME_MAX_LENGTH {
+        return name;
+    }
+    let digest = format!("-{:016x}", fnv1a_64(id.as_bytes()));
+    let mut end = GITFORGEOPS_FILE_NAME_MAX_LENGTH - RESOURCE_FILE_EXTENSION.len() - digest.len();
+    while !id.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{digest}{RESOURCE_FILE_EXTENSION}", &id[..end])
+}
+
+/// The tree path of a resource of one kind: `resources/<namespace>/<kind
+/// directory>/<file name>`. Shared by [`gitforgeops_files`] and
+/// [`gitforgeops_broker_slots`], so a slot always names the written file.
+fn resource_file(namespace: &str, kind_directory: &str, resource: &Value) -> String {
+    format!(
+        "resources/{namespace}/{kind_directory}/{}",
+        resource_file_name(&resource_id(resource))
+    )
+}
+
 fn plugin_file(namespace: &str, plugin: &Value) -> String {
-    format!("resources/{namespace}/plugins/{}.yaml", resource_id(plugin))
+    resource_file(namespace, "plugins", plugin)
 }
 
 /// The broker slots a GitForgeOps tree from [`gitforgeops_files`] requires,
@@ -407,18 +449,19 @@ fn brokered_plugin(plugin: &Value) -> Value {
 /// [`GITFORGEOPS_REQUIRED_PLACEHOLDER`], never as literals, so the tree
 /// passes GitForgeOps's security gate; [`gitforgeops_broker_slots`] names
 /// the slots to seed. The Edge file-mode export keeps the literal values.
+///
+/// Each file is named after its resource ID, `<id>.yaml`, unless that name
+/// exceeds 255 bytes (`NAME_MAX` on Linux and macOS): then it is a
+/// deterministic shortened name (the ID's leading part and a digest of the
+/// whole ID). The resource keeps its full ID, so references are unchanged.
 pub fn gitforgeops_files(resources: &EdgeResources, namespace: &str) -> Vec<ResourceFile> {
-    let id = resource_id;
     let mut files = vec![ResourceFile {
-        path: format!(
-            "resources/{namespace}/proxies/{}.yaml",
-            id(&resources.proxy)
-        ),
+        path: resource_file(namespace, "proxies", &resources.proxy),
         content: yaml::to_string(&json!({ "kind": "Proxy", "spec": resources.proxy })),
     }];
     if let Some(upstream) = &resources.upstream {
         files.push(ResourceFile {
-            path: format!("resources/{namespace}/upstreams/{}.yaml", id(upstream)),
+            path: resource_file(namespace, "upstreams", upstream),
             content: yaml::to_string(&json!({ "kind": "Upstream", "spec": upstream })),
         });
     }

@@ -1268,6 +1268,52 @@ fn check_refuses_cors_entries_startup_refuses() {
     }
 }
 
+/// `check` refuses the request id headers and log filters startup refuses,
+/// with exit 3 and the key named (#392).
+#[test]
+fn check_refuses_request_id_headers_and_log_filters_startup_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text, expect) in [
+        (
+            "reserved-header.toml",
+            "[telemetry.request_id]\nheader = \"authorization\"\n",
+            "telemetry.request_id.header: invalid request id header \"authorization\": reserved header name",
+        ),
+        (
+            "invalid-header.toml",
+            "[telemetry.request_id]\nheader = \"x request id\"\n",
+            "telemetry.request_id.header: invalid request id header \"x request id\": not a valid header name",
+        ),
+        (
+            "bad-filter.toml",
+            "[logging]\nfilter = \"info,ferrum_alloy=loud\"\n",
+            "logging.filter: invalid log filter \"info,ferrum_alloy=loud\"",
+        ),
+    ] {
+        let path = write(dir.path(), name, text);
+        let output = run(&["check", "--config", &path, "--no-env"]);
+        assert_eq!(code(&output), 3, "{name}: {}", stdout(&output));
+        assert!(
+            stdout(&output).contains(expect)
+                && stdout(&output).contains("configuration is invalid"),
+            "{name}: {}",
+            stdout(&output)
+        );
+    }
+    let valid = write(
+        dir.path(),
+        "valid.toml",
+        "[telemetry.request_id]\nheader = \"X-Correlation-Id\"\n[logging]\nfilter = \"debug,hyper=off\"\n",
+    );
+    let output = run(&["check", "--config", &valid, "--no-env"]);
+    assert_eq!(code(&output), 0, "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("configuration is valid"),
+        "{}",
+        stdout(&output)
+    );
+}
+
 #[test]
 fn check_never_prints_secrets() {
     let dir = tempfile::tempdir().unwrap();
@@ -1528,6 +1574,82 @@ fn edge_export_writes_reviewable_artifacts_without_overwriting() {
         "schema = \"ferrum.service_manifest\"\n",
     );
     assert_eq!(code(&run(&["edge", "export", "--manifest", &bad])), 3);
+}
+
+/// A 241-character proxy ID is valid (its `-otel-tracing` plugin ID is 254
+/// characters, Edge's limit), but `<plugin id>.yaml` is 259 bytes, over
+/// `NAME_MAX`. The tree must still be written whole, with and without an
+/// exporter, as the Edge file-mode export is (#385).
+#[test]
+fn edge_export_gitforgeops_writes_a_241_character_proxy_id_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = std::fs::read_to_string(fixture("manifests/plain-http.toml")).unwrap();
+    let proxy_id = "a".repeat(241);
+    let plugin_id = format!("{proxy_id}-otel-tracing");
+    for with_exporter in [true, false] {
+        let mut text = original
+            .replace(
+                "proxy_id = \"catalog\"",
+                &format!("proxy_id = \"{proxy_id}\""),
+            )
+            .replace("correlation_id = true", "correlation_id = false");
+        if !with_exporter {
+            text = text
+                .lines()
+                .filter(|line| !line.starts_with("otel_"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let manifest = write(dir.path(), &format!("{with_exporter}.toml"), &text);
+        let tree = dir.path().join(format!("tree-{with_exporter}"));
+        let output = run(&[
+            "edge",
+            "export",
+            "--manifest",
+            &manifest,
+            "--format",
+            "gitforgeops",
+            "--output",
+            tree.to_str().unwrap(),
+        ]);
+        assert_eq!(code(&output), 0, "{}", stderr(&output));
+
+        let proxies = tree.join("resources/retail/proxies");
+        let plugins = tree.join("resources/retail/plugins");
+        let names = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&proxies), vec![format!("{proxy_id}.yaml")]);
+        let plugin_files = names(&plugins);
+        assert_eq!(plugin_files.len(), 1, "{plugin_files:?}");
+        let plugin_file = &plugin_files[0];
+        assert!(plugin_file.len() <= 255, "{plugin_file}");
+        assert!(plugin_file.ends_with(".yaml"), "{plugin_file}");
+        // The file keeps the full ID the proxy's plugin reference names.
+        let plugin = std::fs::read_to_string(plugins.join(plugin_file)).unwrap();
+        assert!(
+            plugin.contains(&format!("  id: \"{plugin_id}\"\n")),
+            "{plugin}"
+        );
+        let proxy = std::fs::read_to_string(proxies.join(format!("{proxy_id}.yaml"))).unwrap();
+        assert!(proxy.contains(&format!("\"{plugin_id}\"")), "{proxy}");
+        let message = stderr(&output);
+        assert!(
+            message.contains(&format!("resources/retail/plugins/{plugin_file}")),
+            "{message}"
+        );
+        // A slot names the file actually written.
+        assert_eq!(
+            message.contains(&format!("(resources/retail/plugins/{plugin_file} holds")),
+            with_exporter,
+            "{message}"
+        );
+    }
 }
 
 /// Export cannot generate Edge authentication yet, so `auth.mode =
@@ -2063,6 +2185,267 @@ fn openapi_export_sets_the_gateway_path_and_detects_drift() {
     );
 }
 
+/// The URL a client resolves for `method path` in an exported document:
+/// operation `servers`, else Path Item `servers` (through a local `$ref`),
+/// else the root `servers`, followed by the path.
+fn effective_url(document: &serde_json::Value, path: &str, method: &str) -> String {
+    let mut item = &document["paths"][path];
+    let mut servers = item.get("servers");
+    while let Some(reference) = item.get("$ref").and_then(|r| r.as_str()) {
+        // The only percent-encoding the cases use (RFC 6901 §6).
+        let pointer = reference.strip_prefix('#').unwrap().replace("%49", "I");
+        item = document.pointer(&pointer).unwrap();
+        servers = servers.or_else(|| item.get("servers"));
+    }
+    let servers = item[method]
+        .get("servers")
+        .or(servers)
+        .unwrap_or(&document["servers"]);
+    format!(
+        "{}{path}",
+        servers[0]["url"].as_str().unwrap().trim_end_matches('/')
+    )
+}
+
+/// Path Item and operation `servers` replace the root `servers`, so an
+/// override left in place sent clients outside the generated proxy: with
+/// `listen_path: "/orders"`, an operation `servers: [{"url": "/"}]` gave
+/// `/items` instead of `/orders/items` (#384). Overrides that restate the
+/// document's root are removed; other overrides fail export and `--check`.
+#[test]
+fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = repo()
+        .join("examples/edge-observability/ferrum-service.toml")
+        .to_string_lossy()
+        .into_owned();
+    let edge = run(&["edge", "export", "--manifest", &manifest]);
+    assert_eq!(code(&edge), 0, "{}", stderr(&edge));
+    let listen_path = stdout(&edge)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("listen_path: "))
+        .map(|value| serde_json::from_str::<String>(value).unwrap())
+        .unwrap();
+    assert_eq!(listen_path, "/orders");
+    let expected = format!("{listen_path}/items");
+
+    let operation = serde_json::json!({
+        "operationId": "items",
+        "responses": { "200": { "description": "OK" } },
+    });
+    let document = |root: Option<serde_json::Value>, item: serde_json::Value| {
+        let mut document = serde_json::json!({
+            "openapi": "3.1.0",
+            "info": { "title": "Orders", "version": "1" },
+            "paths": { "/items": item },
+        });
+        if let Some(root) = root {
+            document["servers"] = root;
+        }
+        document
+    };
+    let with = |key: &str, value: serde_json::Value| {
+        let mut object = serde_json::json!({ "get": operation.clone() });
+        if key == "get" {
+            object["get"]["servers"] = value;
+        } else {
+            object[key] = value;
+        }
+        object
+    };
+    let slash = serde_json::json!([{ "url": "/" }]);
+    let mut referenced = document(
+        Some(slash.clone()),
+        serde_json::json!({ "$ref": "#/components/pathItems/Items" }),
+    );
+    referenced["components"] = serde_json::json!({
+        "pathItems": { "Items": with("servers", slash.clone()) }
+    });
+    let mut referenced_operation = referenced.clone();
+    referenced_operation["components"]["pathItems"]["Items"] = with("get", slash.clone());
+    let cases = [
+        (
+            "root",
+            document(
+                Some(slash.clone()),
+                with("parameters", serde_json::json!([])),
+            ),
+        ),
+        (
+            "path-item",
+            document(Some(slash.clone()), with("servers", slash.clone())),
+        ),
+        (
+            "operation",
+            document(Some(slash.clone()), with("get", slash.clone())),
+        ),
+        ("referenced-path-item", referenced),
+        ("referenced-operation", referenced_operation),
+        // No root `servers` means `/`; descriptions and a trailing `/` do
+        // not change the base, and an empty list overrides nothing.
+        ("default-root", document(None, with("get", slash.clone()))),
+        (
+            "described",
+            document(
+                Some(
+                    serde_json::json!([{ "url": "https://orders.internal/", "description": "a" }]),
+                ),
+                with(
+                    "get",
+                    serde_json::json!([{ "url": "https://orders.internal" }]),
+                ),
+            ),
+        ),
+        (
+            "empty",
+            document(Some(slash.clone()), with("get", serde_json::json!([]))),
+        ),
+        // A percent-encoded `$ref` fragment names the same Path Item.
+        ("percent-encoded-ref", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "#/components/pathItems/%49tems" }),
+            );
+            input["components"] = serde_json::json!({
+                "pathItems": { "Items": with("get", slash.clone()) }
+            });
+            input
+        }),
+    ];
+    for (name, input) in cases {
+        let input_path = write(dir.path(), &format!("{name}.json"), &input.to_string());
+        let output = dir.path().join(format!("{name}.out.json"));
+        let output_str = output.to_str().unwrap();
+        let args = [
+            "openapi",
+            "export",
+            "--manifest",
+            &manifest,
+            "--input",
+            &input_path,
+            "--output",
+            output_str,
+        ];
+        let exported = run(&args);
+        assert_eq!(code(&exported), 0, "{name}: {}", stderr(&exported));
+        let check = run(&[&args[..], &["--check"]].concat());
+        assert_eq!(code(&check), 0, "{name}: {}", stderr(&check));
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+        assert!(
+            !written
+                .to_string()
+                .contains("\"servers\":[{\"url\":\"/\"}]"),
+            "{name}: {written}"
+        );
+        assert_eq!(effective_url(&written, "/items", "get"), expected, "{name}");
+    }
+
+    // An override that is not the document's root cannot be mapped onto the
+    // proxy: export and --check fail and name it, and nothing is written.
+    for (name, input) in [
+        (
+            "other-operation",
+            document(
+                Some(slash.clone()),
+                with("get", serde_json::json!([{ "url": "/v2" }])),
+            ),
+        ),
+        (
+            "other-path-item",
+            document(
+                Some(slash.clone()),
+                with(
+                    "servers",
+                    serde_json::json!([{ "url": "https://uploads.example" }]),
+                ),
+            ),
+        ),
+        // An empty URL resolves relative to the document, not to `/`.
+        (
+            "empty-url",
+            document(
+                Some(slash.clone()),
+                with("get", serde_json::json!([{ "url": "" }])),
+            ),
+        ),
+        // A Path Item `$ref` that is not a local pointer, to another
+        // document or to this one by its `$self` URI, cannot be checked.
+        (
+            "external-ref",
+            document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "./items.json" }),
+            ),
+        ),
+        ("self-uri-ref", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({
+                    "$ref": "https://example.com/api.json#/components/pathItems/Items"
+                }),
+            );
+            input["openapi"] = serde_json::json!("3.2.0");
+            input["$self"] = serde_json::json!("https://example.com/api.json");
+            input["components"] = serde_json::json!({
+                "pathItems": { "Items": with("get", slash.clone()) }
+            });
+            input
+        }),
+        // OpenAPI 3.2 `additionalOperations` in a Path Item reached through
+        // a `$ref` outside `paths` and `components.pathItems`.
+        ("other-additional-operation", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "#/x-items" }),
+            );
+            input["openapi"] = serde_json::json!("3.2.0");
+            input["x-items"] = serde_json::json!({
+                "additionalOperations": {
+                    "COPY": { "servers": [{ "url": "/v2" }], "responses": {} }
+                }
+            });
+            input
+        }),
+        ("other-referenced", {
+            let mut input = document(
+                Some(slash.clone()),
+                serde_json::json!({ "$ref": "#/components/pathItems/Items" }),
+            );
+            input["components"] = serde_json::json!({
+                "pathItems": { "Items": with("get", serde_json::json!([{ "url": "/v2" }])) }
+            });
+            input
+        }),
+    ] {
+        let input_path = write(dir.path(), &format!("{name}.json"), &input.to_string());
+        let output = dir.path().join(format!("{name}.out.json"));
+        let output_str = output.to_str().unwrap();
+        let args = [
+            "openapi",
+            "export",
+            "--manifest",
+            &manifest,
+            "--input",
+            &input_path,
+            "--output",
+            output_str,
+        ];
+        for check in [false, true] {
+            let result = if check {
+                run(&[&args[..], &["--check"]].concat())
+            } else {
+                run(&args)
+            };
+            assert_eq!(code(&result), 3, "{name}: {}", stderr(&result));
+            let message = stderr(&result);
+            assert!(message.contains("\"/items\""), "{name}: {message}");
+            assert!(message.contains("`servers`"), "{name}: {message}");
+        }
+        assert!(!output.exists(), "{name}");
+    }
+}
+
 /// The path Edge forwards to the service for a document key, mirroring
 /// Edge: the spec import composes listen path + key (the listen path alone
 /// for `/`, `extractor.rs`), and the proxy forwards `backend_path` plus the
@@ -2422,6 +2805,97 @@ fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
     }
 }
 
+/// The public path Edge's spec import composes for an exported key, and
+/// whether Edge's prefix router (`find_prefix_match_indexed`) routes it to
+/// the proxy at all: a listen path ending in `/` is a literal prefix, so
+/// `/api/` routes `/api/` and below but never the bare `/api`.
+fn edge_composed_and_routed(public_path: &str, key: &str) -> (String, bool) {
+    let listen = public_path.trim_end_matches('/');
+    let composed = if key == "/" && !listen.is_empty() {
+        listen.to_owned()
+    } else {
+        format!("{listen}{key}")
+    };
+    let routed = if public_path.ends_with('/') {
+        composed.starts_with(public_path)
+    } else {
+        composed == public_path || composed.starts_with(&format!("{public_path}/"))
+    };
+    (composed, routed)
+}
+
+/// With a slash-suffixed `public_path` and stripping disabled, Edge
+/// answers 404 for the bare public path and forwards the slash-suffixed one
+/// whole, which no key composes. Both root routes are refused, with advice
+/// that does not point at the 404 route; nested operations still export
+/// and round-trip, for a root and a non-root service base path (#389).
+#[test]
+fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
+    let dir = tempfile::tempdir().unwrap();
+    for (label, base, prefix) in [
+        ("root-base", "/", "/api"),
+        ("base", "/internal/", "/internal/api"),
+    ] {
+        for (case, path) in [("bare", prefix.to_owned()), ("slash", format!("{prefix}/"))] {
+            let name = format!("slash-public-{label}-{case}");
+            let (output, out) =
+                export_paths(dir.path(), &name, "/api/", base, false, &[path.as_str()]);
+            assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
+            let message = stderr(&output);
+            assert!(
+                message.contains(&format!("{path:?} cannot be exported"))
+                    && message.contains("Remove the trailing '/' from api.public_path")
+                    && !message.contains("Serve the operation at that path instead"),
+                "{name}: {message}"
+            );
+            assert!(!out.exists(), "{name}: nothing is written");
+        }
+
+        // Nested control: exported relative to the public path, routed by
+        // Edge, and forwarded to the documented path.
+        let nested = format!("{prefix}/summary");
+        let name = format!("slash-public-{label}-nested");
+        let (output, out) =
+            export_paths(dir.path(), &name, "/api/", base, false, &[nested.as_str()]);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        let written = read_json(&out);
+        assert_eq!(written["servers"][0]["url"], "/api/", "{name}");
+        let keys: Vec<&str> = written["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["/summary"], "{name}");
+        let (composed, routed) = edge_composed_and_routed("/api/", "/summary");
+        assert_eq!(composed, "/api/summary", "{name}");
+        assert!(routed, "{name}");
+        assert_eq!(
+            edge_forwarded_path("/api/", base, false, "/summary"),
+            nested,
+            "{name}"
+        );
+
+        // Without the trailing slash the bare root is routed and exports as
+        // `/`, which is the manifest the refusal recommends.
+        let name = format!("slashless-public-{label}-root");
+        let (output, out) = export_paths(dir.path(), &name, "/api", base, false, &[prefix]);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        assert!(read_json(&out)["paths"].get("/").is_some(), "{name}");
+        let (composed, routed) = edge_composed_and_routed("/api", "/");
+        assert_eq!(composed, "/api", "{name}");
+        assert!(routed, "{name}");
+        assert_eq!(
+            edge_forwarded_path("/api", base, false, "/"),
+            prefix,
+            "{name}"
+        );
+    }
+    // The router model agrees with the reported proxy: `/api/` never
+    // routes the bare `/api`.
+    assert!(!edge_composed_and_routed("/api/", "/").1);
+}
+
 #[test]
 fn openapi_export_rewrites_path_item_refs_when_stripping_and_refuses_other_stripped_refs() {
     let dir = tempfile::tempdir().unwrap();
@@ -2484,6 +2958,89 @@ fn openapi_export_rewrites_path_item_refs_when_stripping_and_refuses_other_strip
         assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
         assert!(!out.exists(), "{name}: no document is written on refusal");
     }
+}
+
+/// A rewritten Path Item `$ref` can name a new key that is spelled like
+/// another original key (`/api/api/items` becomes `/api/items`). It is
+/// exported and still selects the operation it selected in the input;
+/// stale references elsewhere are still refused (#391).
+#[test]
+fn openapi_export_keeps_a_rewritten_alias_whose_new_key_matches_an_original_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write(
+        dir.path(),
+        "nested.toml",
+        "schema = \"ferrum.service_manifest\"\nschema_version = \"1.0\"\n[service]\nname = \"orders-api\"\nversion = \"0.1.0\"\n[api]\npublic_path = \"/orders-api\"\nservice_base_path = \"/api/\"\nstrip_public_path = true\n[upstream]\nhost = \"127.0.0.1\"\nport = 8080\nscheme = \"http\"\n[health]\npath = \"/readyz\"\n[gateway]\nnamespace = \"ferrum\"\ncorrelation_id = true\n",
+    );
+    let export = |name: &str, document: &str| {
+        let input = write(dir.path(), &format!("{name}.json"), document);
+        let out = dir.path().join(format!("{name}.out.json"));
+        let output = run(&[
+            "openapi",
+            "export",
+            "--input",
+            &input,
+            "--manifest",
+            &manifest,
+            "--output",
+            out.to_str().unwrap(),
+        ]);
+        (output, out)
+    };
+    // The alias resolves to the "Nested OK" operation both when the plain
+    // key is `/api/items` (whose new key `/items` frees `/api/items`) and in
+    // the control, where it is `/api/normal`.
+    for (name, plain, plain_key) in [
+        ("issue", "/api/items", "/items"),
+        ("control", "/api/normal", "/normal"),
+    ] {
+        let document = format!(
+            r##"{{"openapi":"3.1.0","info":{{"title":"Orders","version":"1"}},"paths":{{"{plain}":{{"get":{{"responses":{{"200":{{"description":"OK"}}}}}}}},"/api/api/items":{{"get":{{"responses":{{"200":{{"description":"Nested OK"}}}}}}}},"/api/alias":{{"$ref":"#/paths/~1api~1api~1items"}}}}}}"##
+        );
+        let (output, out) = export(name, &document);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        let written = read_json(&out);
+        assert_eq!(
+            written["paths"]["/alias"]["$ref"], "#/paths/~1api~1items",
+            "{name}"
+        );
+        let target = written
+            .pointer("/paths/~1api~1items/get/responses/200/description")
+            .unwrap();
+        assert_eq!(target, "Nested OK", "{name}");
+        assert_eq!(
+            written["paths"][plain_key]["get"]["responses"]["200"]["description"], "OK",
+            "{name}"
+        );
+    }
+
+    // A reference elsewhere that names the original `/api/items` is stale,
+    // even though the alias above was rewritten to the same spelling.
+    let (output, out) = export(
+        "stale",
+        r##"{"openapi":"3.1.0","info":{"title":"Orders","version":"1"},"paths":{"/api/items":{"get":{"responses":{"200":{"description":"OK"}}}},"/api/api/items":{"get":{"responses":{"200":{"description":"Nested OK","content":{"application/json":{"schema":{"$ref":"#/paths/~1api~1items"}}}}}}},"/api/alias":{"$ref":"#/paths/~1api~1api~1items"}}}"##,
+    );
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("#/paths/~1api~1items"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists(), "no document is written on refusal");
+
+    // A Path Item `$ref` the export does not rewrite (percent-encoded) and
+    // that names a stripped key is still refused.
+    let (output, out) = export(
+        "encoded-alias",
+        r##"{"openapi":"3.1.0","info":{"title":"Orders","version":"1"},"paths":{"/api/items":{"get":{"responses":{"200":{"description":"OK"}}}},"/api/api/items":{"get":{"responses":{"200":{"description":"Nested OK"}}}},"/api/alias":{"$ref":"#/%70aths/~1api~1api~1items"}}}"##,
+    );
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("#/%70aths/~1api~1api~1items"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!out.exists(), "no document is written on refusal");
 }
 
 /// A small valid artifact can contain many renamed paths and references to
@@ -3017,6 +3574,55 @@ fn new_rejects_unsafe_names_and_targets() {
         let output = run(&["new", "svc", "--path", link.to_str().unwrap()]);
         assert_eq!(code(&output), 3, "symlink targets are refused");
         assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+    }
+}
+
+/// Names Cargo cannot load as the generated project's targets fail before
+/// anything is written, and the accepted controls load with
+/// `cargo metadata` (#390).
+#[test]
+fn new_refuses_names_cargo_cannot_load() {
+    for (name, with) in [
+        ("deps", None),
+        ("examples", None),
+        ("incremental", None),
+        ("build", None),
+        ("openapi", Some("openapi")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec!["new", name];
+        if let Some(with) = with {
+            args.extend(["--with", with]);
+        }
+        let output = bin().current_dir(dir.path()).args(&args).output().unwrap();
+        assert_eq!(code(&output), 3, "{name} {with:?}: {}", stderr(&output));
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "{name} {with:?}: nothing is created"
+        );
+    }
+
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let dir = tempfile::tempdir().unwrap();
+    for (name, with) in [("orders-api", &["openapi"][..]), ("openapi", &[][..])] {
+        let target = generate(dir.path(), name, with);
+        let loaded = Command::new(&cargo)
+            .args([
+                "metadata",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                target.join("Cargo.toml").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            loaded.status.success(),
+            "{name} {with:?}: {}",
+            String::from_utf8_lossy(&loaded.stderr)
+        );
     }
 }
 

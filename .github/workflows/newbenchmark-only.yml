@@ -7,10 +7,11 @@ on:
     paths:
       - '.github/workflows/newbenchmark-only.yml'
       - 'examples/bench/hosted/**'
-  # The bounded preparation run, weekly on main (Mondays 04:17 UTC). It is
-  # experimental evidence, not a pull request gate.
+  # The bounded preparation run, monthly on main (the 1st, 04:17 UTC). It is
+  # diagnostic evidence only (nothing consumes or gates on it), so monthly
+  # matches the 30-day artifact retention.
   schedule:
-    - cron: '17 4 * * 1'
+    - cron: '17 4 1 * *'
   # The full matrix, on main only. No ref/URL inputs.
   workflow_dispatch:
 

@@ -85,10 +85,16 @@ pub const IDENTITY_HEADERS: &[&str] = &[CONSUMER_USERNAME, CONSUMER_CUSTOM_ID];
 
 /// Every exact request header name the pinned `gateway-headers` vocabulary
 /// (`contracts/ferrum-contracts/vocabularies/gateway-headers.json`) gives the
-/// role `gateway_assertion`, lowercase: values only Edge may write, which it
-/// strips from clients before writing its own. Direct callers can send them
-/// too, so Alloy removes every one unless the peer is a verified gateway
-/// identity and `accept_consumer_identity` is on. The pairing test
+/// role `gateway_assertion`, lowercase: names only Edge may write. Direct
+/// callers can send them too, so Alloy removes every one unless the peer is a
+/// verified gateway identity and `accept_consumer_identity` is on. Keeping a
+/// name from a verified gateway does not make its value Edge's: Edge strips
+/// client copies of the Consumer names, `x-authenticated-identity` and
+/// `x-geo-country` on every route, but owns `x-ferrum-peer-spiffe-id` only
+/// where `spiffe_identity` sets `forward_identity`, and sends the four
+/// ext-authz principals only on check requests, never to a backend
+/// (`docs/security.md`). Read identity from
+/// [`GatewayContext`](crate::GatewayContext), not from these headers. The pairing test
 /// `gateway_assertion_headers_match_the_pinned_vocabulary` fails when the
 /// vocabulary gains, drops, or renames one.
 pub const GATEWAY_ASSERTION_HEADERS: &[&str] = &[
