@@ -2,7 +2,7 @@
 
 Ferrum Edge `1.x` (`edge_support.tested` in [compatibility.json](compatibility.json), starting with `v1.0.1`) can publish the operations of an OpenAPI document as MCP tools. When `POST /api-specs` receives a document carrying the `x-ferrum-mcp` extension, it generates a proxy-scoped `mcp_gateway`. That gateway runs each `tools/call` as an ordinary HTTP request to the proxy's own backend. Ferrum Alloy lets you declare, next to each handler, which operations agents may call, and `ferrum-alloy openapi export` writes those declarations into the exported document.
 
-The contract is Edge's: `docs/api_specs.md` ("`x-ferrum-mcp` (optional)") and `docs/plugins/mcp_gateway.md` ("OpenAPI bridge (generated tools)"), implemented in `src/admin/api_specs/extractor.rs` and `src/plugins/mcp_openapi_bridge.rs` and mirrored in the pinned `vocabularies/mcp-openapi-bridge.json` vocabulary (`contracts-edge-1.1.0`). The manifest's `[agents]` section belongs to the EXISTING/implemented shared `ferrum.service_manifest` v1 freeze; Alloy is distributed from Git only (`v1.0.0`).
+The contract is Edge's: `docs/api_specs.md` ("`x-ferrum-mcp` (optional)") and `docs/plugins/mcp_gateway.md` ("OpenAPI bridge (generated tools)"), implemented in `src/admin/api_specs/extractor.rs` and `src/plugins/mcp_openapi_bridge.rs` and mirrored in the pinned `vocabularies/mcp-openapi-bridge.json` vocabulary (`contracts-edge-1.1.1`). The manifest's `[agents]` section belongs to the EXISTING/implemented shared `ferrum.service_manifest` v1 freeze; Alloy is distributed from Git only (`v1.0.0`).
 
 ## Safety guidance
 

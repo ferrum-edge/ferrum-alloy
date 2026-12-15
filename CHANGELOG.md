@@ -17,6 +17,17 @@ under the [stability policy](docs/release.md#stability-policy).
   The warning now says the key asks the application to migrate.
   `examples/postgres-api` applies both keys through
   `apply_database_settings` (#393).
+- Moved the Ferrum Edge support window to `v1.1.1`
+  (`ff9cd8e0fc4a1456505d378d922773e9b3fbdb13`, the contract baseline) and
+  `v1.1.0` (previous); `v1.0.1` leaves the window. The demo stack, the
+  generated configuration headers and `contract::EDGE_RELEASE` follow the new
+  baseline. A static re-audit of `v1.1.0..v1.1.1` found no change to any
+  `X-Gateway-Error` token or meaning, gateway header, span attribute,
+  request-ID grammar, rejection phase or exported field: the patch release
+  changes only native HTTP/3 backend `Host` handling and `ferrum-edge health`
+  targeting.
+- Adopted `contracts-edge-1.1.1` across the same 35 pinned files. Only the
+  three Edge vocabularies changed, in Edge provenance and descriptive text.
 
 ### Fixed
 
