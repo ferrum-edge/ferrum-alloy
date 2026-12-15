@@ -1254,6 +1254,65 @@ fn cors_entries_are_checked_as_startup_parses_them() {
     assert!(config.validate(&["cors"]).is_err());
 }
 
+/// `telemetry.request_id.header` and `logging.filter` are checked with the
+/// constructors startup uses, so `check` refuses what startup refuses
+/// (#392).
+#[test]
+fn request_id_header_and_log_filter_are_checked_as_startup_checks_them() {
+    let errors = |mutate: &dyn Fn(&mut AlloyConfig)| -> Vec<String> {
+        let mut config = AlloyConfig::default();
+        mutate(&mut config);
+        config
+            .check(NO_FEATURES)
+            .into_iter()
+            .filter(|issue| issue.error)
+            .map(|issue| issue.message)
+            .collect()
+    };
+    for header in [
+        "authorization",
+        "Authorization",
+        "set-cookie",
+        "cache-control",
+        "traceparent",
+        "x-consumer-username",
+        "server-timing",
+        "",
+        "x request id",
+        "x-request-id ",
+    ] {
+        let found = errors(&|c| c.telemetry.request_id.header = header.into());
+        assert!(
+            found.len() == 1
+                && found[0].starts_with("telemetry.request_id.header: invalid request id header"),
+            "{header:?}: {found:?}"
+        );
+        let startup = ferrum_alloy::telemetry::TelemetryLayer::new({
+            let mut config = AlloyConfig::default();
+            config.telemetry.request_id.header = header.into();
+            config.telemetry
+        });
+        assert!(startup.is_err(), "{header:?}: startup refuses it too");
+    }
+    for filter in ["info,ferrum_alloy=loud", "foo=bar"] {
+        let found = errors(&|c| c.logging.filter = Some(filter.into()));
+        assert!(
+            found.len() == 1 && found[0].starts_with("logging.filter: invalid log filter"),
+            "{filter:?}: {found:?}"
+        );
+    }
+    for valid in [
+        errors(&|_| {}),
+        errors(&|c| c.telemetry.request_id.header = "X-Correlation-Id".into()),
+        errors(&|c| c.logging.filter = Some("debug,hyper=off".into())),
+    ] {
+        assert!(valid.is_empty(), "{valid:?}");
+    }
+    let mut config = AlloyConfig::default();
+    config.telemetry.request_id.header = "authorization".into();
+    assert!(config.validate(NO_FEATURES).is_err());
+}
+
 #[test]
 fn enabled_otlp_export_is_checked_as_startup_checks_it() {
     let errors = |mutate: &dyn Fn(&mut AlloyConfig)| -> Vec<String> {

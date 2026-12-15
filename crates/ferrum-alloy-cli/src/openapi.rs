@@ -9,7 +9,9 @@
 //! the exported proxy puts in front of every forwarded path (the service
 //! base path, plus the public path when Edge does not strip it) is removed,
 //! and an operation outside that prefix, which Edge can never reach, fails
-//! the export.
+//! the export. Path Item and operation `servers` that restate the root are
+//! removed so the public path applies to every operation; any other
+//! override fails the export.
 //!
 //! The written document is held to `MAX_OUTPUT_BYTES`: pretty-printing can
 //! make it several times larger than its compact input, but not without
@@ -22,7 +24,7 @@
 //! could not use fails the export and `--check` with exit 3. A hand-written
 //! selection that publishes every `GET` operation is a warning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -262,11 +264,27 @@ fn normalize_paths(
     } else {
         slash_root.as_str()
     };
+    // A slash-suffixed listen path such as `/api/` is a literal route
+    // prefix: Edge routes `/api/` and below, and answers 404 for the bare
+    // `/api` without contacting the service (`find_prefix_match_indexed`).
+    // Without stripping, Edge forwards the whole request path, so the bare
+    // prefix is never reached, and the slash-suffixed one is reached only
+    // as `/api/`, which no key names: `/` composes as `/api`. Neither root
+    // route can be exported (#389).
+    let slash_listen = !listen.is_empty()
+        && manifest.api.public_path.ends_with('/')
+        && !manifest.api.strip_public_path;
     for (path, operations) in std::mem::take(paths) {
         // Keys that are not paths are specification extensions (`x-`).
         let normalized = if !path.starts_with('/') {
             path.clone()
         } else if path == prefix || path == slash_root {
+            if slash_listen {
+                return Err(CliError::Invalid(format!(
+                    "OpenAPI path {path:?} cannot be exported: api.public_path {public:?} ends with '/' and strip_public_path = false, so Ferrum Edge answers 404 for {listen:?} and forwards {public:?} itself to {slash_root:?}, but the key \"/\" composes as {listen:?}, so no key reaches the public path's root. Remove the trailing '/' from api.public_path (then {listen:?} is forwarded to {prefix:?}), or serve the operation at a path below {slash_root:?}",
+                    public = manifest.api.public_path,
+                )));
+            }
             if root_target != path {
                 return Err(CliError::Invalid(format!(
                     "OpenAPI path {path:?} cannot be exported: only the key \"/\" names the public path's root, and Ferrum Edge composes it as {:?} and forwards it to {root_target:?}. Serve the operation at that path instead",
@@ -316,6 +334,7 @@ fn normalize_paths(
     // other `$ref`/`$dynamicRef`/`operationRef` still names a stripped
     // key, rather than writing a broken document. A false positive (a
     // `$ref`-shaped string that is data) only refuses the export.
+    let mut rewritten = BTreeSet::new();
     for (key, item) in paths.iter_mut() {
         // Extension data under `paths` is not a Path Item; a `$ref`-shaped
         // string there is refused below, never rewritten.
@@ -332,11 +351,171 @@ fn normalize_paths(
             && let Some(new) = renamed.get(pointer_unescape(segment).as_str())
         {
             *reference = Value::String(format!("#/paths/{}{rest}", pointer_escape(new)));
+            rewritten.insert(key.clone());
         }
     }
+    // A rewritten reference names a new key, which can be spelled like
+    // another original key (`/api/api/items` becomes `/api/items`), so the
+    // refusal skips exactly the references rewritten above, found by
+    // identity; every other reference is still checked (#391).
+    let skip: HashSet<*const Value> = document
+        .get("paths")
+        .and_then(Value::as_object)
+        .map(|paths| {
+            rewritten
+                .iter()
+                .filter_map(|key| paths.get(key)?.get("$ref"))
+                .map(std::ptr::from_ref)
+                .collect()
+        })
+        .unwrap_or_default();
     // Reuse the rename index for the whole-document walk: each reference
     // decodes its key once and does one lookup, never a scan of every rename.
-    refuse_stripped_references(document, &renamed)
+    refuse_stripped_references(document, &renamed, &skip)
+}
+
+/// Path Item fields that hold an operation (OpenAPI 3.0 to 3.2).
+const OPERATION_METHODS: &[&str] = &[
+    "get", "put", "post", "delete", "options", "head", "patch", "trace", "query",
+];
+
+/// A `servers` list compared as a base: `description` is documentation, and
+/// a trailing `/` on `url` names the same base. A `url` of only slashes stays
+/// `/` (the host root), distinct from an empty `url`, which resolves
+/// relative to the document's own location.
+fn server_base(servers: &[Value]) -> Vec<Value> {
+    servers
+        .iter()
+        .map(|server| {
+            let mut server = server.clone();
+            if let Some(object) = server.as_object_mut() {
+                object.remove("description");
+                if let Some(Value::String(url)) = object.get_mut("url") {
+                    let trimmed = url.trim_end_matches('/');
+                    *url = if trimmed.is_empty() && !url.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        trimmed.to_owned()
+                    };
+                }
+            }
+            server
+        })
+        .collect()
+}
+
+/// Path Item and operation `servers` replace the root `servers` (OpenAPI
+/// 3.x), so once the export sets the root to `api.public_path`, an override
+/// would send clients to a URL outside the generated proxy: the reported
+/// case is an operation `servers: [{"url": "/"}]` that turned
+/// `/orders/items` back into `/items` (#384).
+///
+/// An override that names the document's own root `servers` (or the
+/// default `/` when there are none), ignoring descriptions and a trailing
+/// `/`, only restates the source base, so it is removed and the operation
+/// inherits the public path. Any other override cannot be mapped onto the
+/// proxy (Edge composes the listen path, then the server base, then the
+/// Paths key, while a client would use the override alone), so the export
+/// fails and names it. Path Items reached through local `$ref`s from
+/// `paths` are checked along the whole chain; each object is visited once.
+/// A Path Item `$ref` that is not a local `#/...` pointer cannot be checked
+/// and fails the export too.
+fn drop_redundant_server_overrides(
+    document: &mut Value,
+    public_path: &str,
+) -> Result<(), CliError> {
+    let source = match document.get("servers").and_then(Value::as_array) {
+        Some(servers) if !servers.is_empty() => server_base(servers),
+        _ => vec![serde_json::json!({ "url": "/" })],
+    };
+    let keys: Vec<String> = document
+        .get("paths")
+        .and_then(Value::as_object)
+        .map(|paths| {
+            paths
+                .keys()
+                .filter(|key| key.starts_with('/'))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut visited = std::collections::HashSet::new();
+    for key in keys {
+        let mut pointer = format!("/paths/{}", pointer_escape(&key));
+        while visited.insert(pointer.clone()) {
+            let Some(item) = document
+                .pointer_mut(&pointer)
+                .and_then(Value::as_object_mut)
+            else {
+                break;
+            };
+            drop_redundant_servers(item, &source, &format!("Path Item {key:?}"), public_path)?;
+            for method in OPERATION_METHODS {
+                if let Some(operation) = item.get_mut(*method).and_then(Value::as_object_mut) {
+                    let at = format!("operation {} {key:?}", method.to_ascii_uppercase());
+                    drop_redundant_servers(operation, &source, &at, public_path)?;
+                }
+            }
+            // OpenAPI 3.2 operations with other methods. `validate` refuses
+            // them under `paths` and `components.pathItems`, but a `$ref`
+            // can reach a Path Item elsewhere.
+            if let Some(additional) = item
+                .get_mut("additionalOperations")
+                .and_then(Value::as_object_mut)
+            {
+                for (method, operation) in additional.iter_mut() {
+                    if let Some(operation) = operation.as_object_mut() {
+                        let at = format!("operation {method} {key:?}");
+                        drop_redundant_servers(operation, &source, &at, public_path)?;
+                    }
+                }
+            }
+            let Some(reference) = item.get("$ref").and_then(Value::as_str) else {
+                break;
+            };
+            // A URI fragment is percent-encoded (RFC 6901 §6), so
+            // `#/components/pathItems/%49tems` names `Items`. Any other
+            // reference (another document, or this one by its `$self` URI)
+            // names a Path Item whose `servers` cannot be checked here, so
+            // it fails closed.
+            match reference
+                .strip_prefix('#')
+                .map(percent_decode)
+                .filter(|next| next.starts_with('/'))
+            {
+                Some(next) => pointer = next,
+                None => {
+                    return Err(CliError::Invalid(format!(
+                        "OpenAPI Path Item {key:?} uses the $ref {reference:?}, which is not a local JSON Pointer (#/...), so export cannot check that its `servers` stay under api.public_path {public_path:?}. Inline the Path Item or reference it with a local #/... pointer"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes `object`'s `servers` when it restates `source`, and refuses it
+/// otherwise. An empty list overrides nothing and is removed too.
+fn drop_redundant_servers(
+    object: &mut serde_json::Map<String, Value>,
+    source: &[Value],
+    at: &str,
+    public_path: &str,
+) -> Result<(), CliError> {
+    let Some(servers) = object.get("servers") else {
+        return Ok(());
+    };
+    let redundant = servers
+        .as_array()
+        .is_some_and(|servers| servers.is_empty() || server_base(servers) == source);
+    if redundant {
+        object.remove("servers");
+        return Ok(());
+    }
+    Err(CliError::Invalid(format!(
+        "OpenAPI {at} declares `servers` that differ from the document's root `servers`. The export sets the root `servers` to api.public_path {public_path:?}, where the exported proxy listens, and an override replaces it, so clients would call the operation outside the proxy. Remove the override, or make it the same as the root `servers` so the export can drop it"
+    )))
 }
 
 /// The first pointer segment of a local `#/paths/...` reference and the
@@ -394,11 +573,14 @@ fn percent_decode(segment: &str) -> String {
 }
 
 /// Refuses when any `$ref`/`$dynamicRef`/`operationRef` string in the
-/// document still names one of the stripped `paths` keys (the rewritten
-/// Path Item references no longer do).
+/// document still names one of the stripped `paths` keys. The Path Item
+/// references `normalize_paths` rewrote (by address in `rewritten`) are
+/// skipped: they already name the renamed keys, even when a new key is
+/// spelled like an original one.
 fn refuse_stripped_references(
     document: &Value,
     stripped: &BTreeMap<String, String>,
+    rewritten: &HashSet<*const Value>,
 ) -> Result<(), CliError> {
     let mut stack = vec![document];
     while let Some(value) = stack.pop() {
@@ -406,6 +588,7 @@ fn refuse_stripped_references(
             Value::Object(object) => {
                 for (key, child) in object {
                     if matches!(key.as_str(), "$ref" | "$dynamicRef" | "operationRef")
+                        && !rewritten.contains(&std::ptr::from_ref(child))
                         && let Some(text) = child.as_str()
                         && names_stripped_key(text, stripped)
                     {
@@ -476,6 +659,7 @@ pub(crate) fn run(command: OpenapiCommand) -> Result<ExitCode, CliError> {
         None => None,
     };
     if let Some(manifest) = &manifest {
+        drop_redundant_server_overrides(&mut document, &manifest.api.public_path)?;
         normalize_paths(&mut document, manifest)?;
         if let Some(map) = document.as_object_mut() {
             map.insert(
