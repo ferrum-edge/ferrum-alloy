@@ -165,6 +165,9 @@ pub fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
 pub fn client_config(ca: &Ca, identity: Option<&Leaf>) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(ca.cert_der.clone()).unwrap();
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -190,6 +193,9 @@ pub fn client_config_with_chain(
     roots.add(ca.cert_der.clone()).unwrap();
     let mut chain = vec![leaf.cert_der.clone()];
     chain.extend(intermediates.iter().map(|ca| ca.cert_der.clone()));
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

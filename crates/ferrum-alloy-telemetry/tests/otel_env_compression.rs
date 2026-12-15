@@ -33,13 +33,15 @@ const VARS: [&str; 2] = [
 /// explicit because reqwest's implicit one needs a process-wide rustls
 /// crypto provider.
 fn compiled_in(codec: Compression) -> bool {
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(rustls::RootCertStore::empty())
-    .with_no_client_auth();
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
     let client = reqwest::blocking::Client::builder()
         .tls_backend_preconfigured(tls)
         .build()
