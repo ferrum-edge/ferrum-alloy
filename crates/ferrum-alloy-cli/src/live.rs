@@ -124,6 +124,9 @@ pub(crate) fn report_url(base: &str, request_id: &str, has_token: bool) -> Resul
 /// platform trust store. Nothing is installed globally.
 pub(crate) fn tls(require_roots: bool) -> Result<rustls::ClientConfig, CliError> {
     use rustls_platform_verifier::BuilderVerifierExt;
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

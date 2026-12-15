@@ -92,7 +92,7 @@ skip = [
     { crate = "hashbrown:0.16", reason = "sqlx-core and its hashlink on hashbrown 0.16; indexmap on 0.17" },
     { crate = "tower-http:0.6", reason = "reqwest (also via opentelemetry-otlp) on tower-http 0.6; Alloy on 0.7" },
     { crate = "io-lifetimes:2", reason = "fs-set-times (via cap-primitives) on io-lifetimes 2; cap-std crates on 3" },
-    { crate = "windows-sys:0.52", reason = "errno, ring, rustix, tempfile and winx on windows-sys 0.52; tokio, mio, socket2 and cap-std on 0.61" },
+    { crate = "windows-sys:0.52", reason = "ring, winx, io-extras and fs-set-times on windows-sys 0.52; tokio, mio, socket2, cap-std, rustix and tempfile on 0.61" },
 ]
 wildcards = "deny"
 allow-wildcard-paths = true

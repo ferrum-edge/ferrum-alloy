@@ -96,6 +96,9 @@ impl Pki {
     /// Server TLS offering `h2` and `http/1.1`, requiring a client
     /// certificate when `mtls` is set.
     pub(crate) fn server(&self, mtls: bool) -> Result<ServerTls, Failure> {
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()?;
@@ -128,6 +131,9 @@ impl Pki {
     /// Client TLS for `transport`: trusts the generated CA, offers exactly
     /// one ALPN protocol, and presents the client certificate for mTLS.
     pub(crate) fn client(&self, transport: Transport) -> Result<Arc<ClientConfig>, Failure> {
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?

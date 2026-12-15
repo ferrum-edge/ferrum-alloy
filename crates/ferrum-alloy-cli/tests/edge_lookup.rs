@@ -561,6 +561,9 @@ fn https_never_sends_the_credential_to_an_unverified_server() {
     let key = KeyPair::generate().unwrap();
     let params = CertificateParams::new(vec!["localhost".into()]).unwrap();
     let certificate = params.self_signed(&key).unwrap();
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

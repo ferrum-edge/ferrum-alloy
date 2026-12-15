@@ -602,6 +602,9 @@ pub(crate) fn load_reporting_key(
 
 /// [`load_reporting_key`], with `now` deciding whether a CRL has expired.
 fn load_at(settings: &TlsSettings, now: UnixTime) -> Result<(TlsServer, Option<String>), TlsError> {
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let sources = Sources::read(settings)?;
     let current = build(settings, &sources, &provider, now)?;
@@ -995,6 +998,9 @@ mod tests {
             client_crl_expiration: CrlExpiration::Enforce,
             reload_interval_ms: 0,
         };
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         // Startup in September 2020, while the CRL is current.
         let startup = UnixTime::since_unix_epoch(Duration::from_secs(1_600_000_000));
@@ -1457,6 +1463,9 @@ mod tests {
         let mut roots = RootCertStore::empty();
         let ca = CertificateDer::from_pem_file(ca_path).unwrap();
         roots.add(ca).unwrap();
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ClientConfig::builder_with_details(provider, time)
             .with_safe_default_protocol_versions()
