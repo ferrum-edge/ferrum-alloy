@@ -18,6 +18,12 @@ publish = true
 # with its license and notice (feature `openapi-ui`).
 include = ["/src/**", "/assets/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]
 
+# docs.rs builds the API reference with every optional integration; with
+# default features it would omit the feature-gated modules (#394).
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = []
 otel = ["ferrum-alloy-telemetry/otel"]

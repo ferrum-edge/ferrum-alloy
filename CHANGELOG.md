@@ -6,6 +6,102 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Changed
+
+- `database.migrate_on_startup` and `database.readiness_check` are documented
+  as settings the application applies. Alloy parses and validates them but
+  never acted on them, while `docs/configuration.md` described them as
+  Alloy behaviour, and the `migrate_on_startup` warning said migrations run.
+  The configuration reference, the field docs and the getting-started
+  snippet now show the two-line pattern the `--with postgres` starter uses.
+  The warning now says the key asks the application to migrate.
+  `examples/postgres-api` applies both keys through
+  `apply_database_settings` (#393).
+
+### Fixed
+
+- `ferrum-alloy check`, `AlloyConfig::check` and `AlloyConfig::validate`
+  refuse a `telemetry.request_id.header` that is reserved (for example
+  `authorization`) or not a header name, and a `logging.filter` that
+  `EnvFilter` cannot parse. They reported such configurations as valid, and
+  the service then failed at startup. Both values are now checked with the
+  constructors startup uses, so `AlloyApp::prepare()` also fails with a
+  configuration error naming the key, instead of `into_parts()` / `run()`
+  failing later with `AlloyError::Internal`. An unset `logging.filter` is not
+  checked, because it falls back to `RUST_LOG` at startup (#392).
+- `docs/security.md` no longer implies that every gateway-asserted header
+  kept from a verified gateway carries Edge's value (#388). Edge owns
+  `x-ferrum-peer-spiffe-id` only on routes whose `spiffe_identity` sets
+  `forward_identity: true`, and sends the four ext-authz principals
+  (`x-ferrum-source-*`, `x-ferrum-request-principal`) only on check requests,
+  never to a backend; on other requests those values come from the client.
+  The `GATEWAY_ASSERTION_HEADERS` doc comment says the same. Behaviour is
+  unchanged: an Alloy ext-authz provider still receives Edge's principals.
+- The four library crates set `[package.metadata.docs.rs]` with
+  `all-features = true`, so docs.rs documents the optional integrations
+  (`jwt`, `postgres`, `http_client`, `tls`, `diagnostics`, `agents`, the
+  `edge` re-export, telemetry's `otel`, and feature-gated items in the other
+  modules). The `1.1.0` pages were built with default features, which for
+  `ferrum-alloy` means none. This takes effect from the next published
+  version (#394).
+
+- `ferrum-alloy openapi export --manifest` refuses both root routes when
+  `api.public_path` ends in `/` (for example `/api/`) and
+  `api.strip_public_path = false`. Edge routes only `/api/` and below and
+  answers 404 for `/api`, yet the export accepted `GET /api` as the key `/`
+  and, for `GET /api/`, advised serving the operation at `/api`, the route
+  the generated proxy never forwards. No key composes `/api/`, so both now
+  fail with exit 3 and advice to remove the trailing `/` from the public path
+  or to serve the operation below it. Nested operations are unchanged (#389).
+- `ferrum-alloy edge export --format gitforgeops` writes the whole tree for a
+  proxy ID of up to 241 characters. Edge accepts derived resource IDs of 254
+  characters, but `<id>.yaml` then exceeds the 255-byte file-name limit of
+  Linux and macOS, so the command wrote the proxy and failed on the
+  `otel_tracing` plugin, leaving a partial tree that assembled into an
+  invalid configuration. A file name over 255 bytes is now shortened
+  deterministically to the ID's leading part and a digest of the whole ID;
+  the resource keeps its full ID, so references are unchanged, and the
+  broker slot instruction names the shortened file. Every path is planned
+  and checked for clashes before anything is written. Names that fit are
+  unchanged (#385).
+- `ferrum-alloy openapi export --manifest` exports a Path Item `$ref` alias
+  whose rewritten target is spelled like another original key. With
+  `service_base_path = "/api/"` and stripping on, `/api/api/items` becomes
+  `/api/items`, and the export refused the correctly rewritten alias
+  `#/paths/~1api~1items` as a stale reference to the original `/api/items`.
+  Only the references the export rewrote are exempt from that check, so other
+  references to a renamed key still fail with exit 3 (#391).
+- `ferrum-alloy openapi export --manifest` no longer leaves Path Item or
+  operation `servers` that bypass the generated proxy. The export sets the
+  root `servers` to `api.public_path`, but an override replaces the root, so
+  an operation with `servers: [{"url": "/"}]` was published at `/items`
+  instead of `/orders/items` and missed the route, in export and `--check`
+  alike. An override that restates the document's root `servers` (or the
+  default `/`), ignoring descriptions and a trailing `/`, is now removed,
+  including on Path Items reached through a local `$ref`; any other override,
+  and a Path Item `$ref` that is not a local `#/...` pointer (which export
+  cannot check), fails the export and `--check` with exit 3 and names the
+  path (#384).
+- `ferrum-alloy new` refuses project names Cargo cannot load, before
+  creating anything. The main binary takes the project name, and Cargo
+  refuses a binary named `deps`, `examples` or `incremental` (its build
+  directory names, like the already-refused `build`), and a project named
+  `openapi` with `--with openapi`, whose `src/bin/openapi.rs` is a second
+  binary with that name. These names were written successfully and then
+  failed at `cargo test`; they now exit 3 with the reason (#390).
+
+### Security
+
+- **Scheduled fuzzing restores only its own corpus artifacts.** When the
+  Actions cache missed, `fuzz-scheduled.yml` restored the newest
+  `fuzz-corpus-<target>` artifact of any run whose branch was named like the
+  default branch, which includes a fork's pull request from a branch named
+  `main`, and unpacked it with `unzip`, which recreates symlinks. It now takes
+  the artifact only from a scheduled or dispatched run of that workflow in
+  this repository whose commit is on the default branch, and unpacks it only
+  when it holds nothing but plain files (`ci/fuzz_corpus.py`). CI integrity
+  only: the job holds no secrets and no write permission.
+
 ## [1.1.0] - 2026-12-07
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated

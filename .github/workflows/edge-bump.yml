@@ -11,7 +11,10 @@ name: Edge release bump
 
 on:
   schedule:
-    - cron: "23 6 * * *"
+    # Monday and Thursday. The bump PR is a draft that still needs a manual
+    # re-audit, so a few days' detection lag costs little; dispatch by hand
+    # right after an Edge release to pick it up immediately.
+    - cron: "23 6 * * 1,4"
   workflow_dispatch:
 
 permissions: {}

@@ -96,13 +96,22 @@ Handlers stay plain Axum: `State<T>`, `FromRef`, `Json<T>`, `Path<T>`, `Query<T>
 let mut app = AlloyApp::new("orders-api")
     .version(env!("CARGO_PKG_VERSION"))
     .config_file("alloy.toml");
-let config = app.prepare()?; // validates config, initializes telemetry
-let pool = ferrum_alloy::postgres::connect(&config.database, "orders-api")?;
-app.router(routes(pool.clone()))
-    .readiness_check("postgres", ferrum_alloy::postgres::readiness(pool))
+// Validates config and initializes telemetry.
+let database = app.prepare()?.database.clone();
+let pool = ferrum_alloy::postgres::connect(&database, "orders-api")?;
+// `[database]` startup keys are applied by the application, not by Alloy.
+if database.migrate_on_startup {
+    ferrum_alloy::postgres::migrate(&pool, &MIGRATOR).await?;
+}
+if database.readiness_check {
+    app = app.readiness_check("postgres", ferrum_alloy::postgres::readiness(pool.clone()));
+}
+app.router(routes(pool))
     .run()
     .await?;
 ```
+
+`MIGRATOR` is the application's `sqlx::migrate!()` migrator. Alloy parses `database.migrate_on_startup` and `database.readiness_check` but leaves them to the application, as above (see [configuration.md](configuration.md#database-feature-postgres)).
 
 See [configuration.md](configuration.md) for precedence, every key, and every `FERRUM_ALLOY_*` variable. To validate without starting:
 
@@ -185,6 +194,9 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `tracestate` to the service, which trusts Edge's identity.
 
    Or write a GitForgeOps tree with `--format gitforgeops --output DIR`. Nothing is applied to a gateway.
+   Each resource is written to `resources/<namespace>/<kind>/<id>.yaml`. When that file name would exceed
+   255 bytes (a derived ID such as `<proxy_id>-otel-tracing` can be 254 characters), it is shortened to the
+   ID's leading part and a digest of the whole ID; the resource keeps its full ID.
    GitForgeOps keeps endpoints and secrets in its credential broker, never in the repository: it refuses to
    `plan` or `apply` a literal at a plugin-config field that the shared `plugin-config-sensitivity`
    vocabulary classifies as an endpoint or secret, and its broker never generates an endpoint. So when the
@@ -215,7 +227,18 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
    Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`
    (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
-   fails).
+   fails). A non-root `public_path` that ends in `/`, such as `/api/`, with stripping disabled
+   has no exportable root route at all: Edge routes only `/api/` and below, answering 404 for
+   `/api`, and no key composes `/api/`, so both `/api` and `/api/` fail the export. Remove the
+   trailing `/` from `public_path`, or give the operation a path below it.
+
+   Path Item and operation `servers` replace the root `servers`, so they would send clients
+   around the public path. An override that restates the document's root `servers` (or `/` when
+   the document has none), ignoring descriptions and a trailing `/`, is removed, so the
+   operation inherits the public path; this includes Path Items reached through a local `$ref`.
+   Any other override fails the export and `--check` (exit 3) and is named in the error; remove
+   it, or move its prefix into the operation's path. A Path Item `$ref` that is not a local
+   `#/...` pointer cannot be checked and fails the export too; inline that Path Item.
 
    To let AI agents call selected operations through Edge's OpenAPI to MCP bridge (supported Edge
    `1.x` releases), declare them with `ferrum_alloy::agents::AgentTool` and enable `[agents]` in the
