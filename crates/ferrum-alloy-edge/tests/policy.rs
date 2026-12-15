@@ -35,7 +35,10 @@ fn policy(mode: DeploymentMode, accept: bool) -> EdgePolicy {
 fn request(path: &str, peer: PeerInfo, headers: &[(&str, &str)]) -> Request<Body> {
     let mut builder = Request::get(path);
     for (name, value) in headers {
-        builder = builder.header(*name, *value);
+        // From bytes, as hyper hands field values over: string conversions
+        // refuse obs-text since http 1.6, and some rows need it.
+        let value = http::HeaderValue::from_bytes(value.as_bytes()).unwrap();
+        builder = builder.header(*name, value);
     }
     let mut request = builder.body(Body::empty()).unwrap();
     request.extensions_mut().insert(peer);

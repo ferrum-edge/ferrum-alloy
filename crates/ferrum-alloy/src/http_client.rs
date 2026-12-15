@@ -89,10 +89,12 @@ pub(crate) enum PlatformTls {
 /// The error is a protocol-version configuration failure.
 pub(crate) fn platform_tls() -> Result<PlatformTls, rustls::Error> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?;
+    // rustls deprecated the ring provider (no post-quantum key exchange);
+    // the crypto stack stays on ring, see deny.toml.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?;
     let verified = builder.clone().with_platform_verifier();
     Ok(platform_or_empty_roots(builder, verified))
 }
@@ -347,11 +349,13 @@ pub(crate) mod tests {
     use super::*;
 
     fn ring_builder() -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
-        rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
     }
 
     /// What [`platform_tls`] returns on a host without a platform trust
@@ -366,6 +370,9 @@ pub(crate) mod tests {
     /// The configuration uses the `ring` provider passed explicitly,
     /// whichever trust store it has.
     fn assert_shared_core(config: &rustls::ClientConfig) {
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
         let ring = rustls::crypto::ring::default_provider();
         let suites = |provider: &rustls::crypto::CryptoProvider| {
             provider
@@ -384,14 +391,16 @@ pub(crate) mod tests {
         let key = rustls_pki_types::PrivateKeyDer::Pkcs8(
             rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()),
         );
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap()
+        // rustls deprecated the ring provider (no post-quantum key exchange);
+        // the crypto stack stays on ring, see deny.toml.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap()
     }
 
     /// A server presenting a self-signed certificate for `localhost`.
