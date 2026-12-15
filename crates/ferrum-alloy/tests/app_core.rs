@@ -800,7 +800,10 @@ async fn cancelling_the_shutdown_token_reports_draining() {
 
 /// A request id header or log filter that startup cannot use fails
 /// `prepare()` as a configuration error naming the key, before resources
-/// are built, instead of failing later in `into_parts()` (#392).
+/// are built, instead of failing later in `into_parts()` (#392). The log
+/// filter is checked under `TelemetryInit::ApplicationOwned` too, where
+/// Alloy installs no filter, so `prepare()` and `ferrum-alloy check` refuse
+/// the same configurations whatever the mode (#404).
 #[test]
 fn prepare_refuses_request_id_header_and_log_filter_startup_cannot_use() {
     let mut header = config();

@@ -240,7 +240,7 @@ Each client table holds at most `max_clients` clients. A client gets an entry on
 | `probe_burst` | `40` | Probe requests one client may send at once. |
 | `max_clients` | `1024` | Clients tracked individually per budget, `1` to `65536`, and at least `global_burst`. |
 | `ipv6_prefix_len` | `64` | Leading bits of an IPv6 address that identify one client, `48` to `128`. |
-| `exempt_networks` | `[]` | Peer networks that bypass rate limits. |
+| `exempt_networks` | `[]` | Peer networks that bypass rate limits. IPv4 octets take no leading zeros (`10.0.0.0/8`, not `010.0.0.0/8`) and an IPv6 `::` stands for at least one group, as in Ferrum Edge; other forms fail to load. |
 
 Every rate and burst must be greater than zero when `enabled` is `true`. Rejections are counted in `ferrum_alloy_management_rate_limited_total{budget,scope}` on `/metrics`, where `scope` names the empty bucket: `client` (the client's own), `shared` (the one for requests without a transport address and, for endpoints, for clients beyond `max_clients`), or `global` (the listener's, endpoints only). `ferrum_alloy_management_rate_limit_clients{budget}` is the number of clients currently tracked, and `ferrum_alloy_management_rate_limit_untracked_probes_total` counts probes served untracked because the probe table was full. Exempt requests are not counted. The application listener, including its own `/livez` and `/readyz`, is not affected.
 
@@ -291,7 +291,7 @@ axum cannot list a router's routes, so `AlloyApp` asks your router instead. At s
 | Key | Default | Meaning |
 |---|---|---|
 | `format` | `json` | `json`, `pretty`, or `compact` |
-| `filter` | `RUST_LOG`, else `info` | `EnvFilter` directives |
+| `filter` | `RUST_LOG`, else `info` | `EnvFilter` directives. A set value is validated in every telemetry mode, so `check` and startup refuse one `EnvFilter` cannot parse even when the application owns the subscriber (`TelemetryInit::ApplicationOwned`) or one is already installed and Alloy installs no filter. |
 | `ansi` | `false` | Colors for text formats |
 | `non_blocking_queue_lines` | `0` | When greater than zero (`json` only), lines are written by a dedicated thread through a queue of this many lines, so a slow stdout consumer never blocks request threads; lines beyond the queue are dropped (counted by `ferrum_alloy_telemetry::json::dropped_log_lines`). `0` writes synchronously. At most 1000000. |
 
@@ -343,7 +343,7 @@ With `enabled = true`, `timeout_ms`, `scheduled_delay_ms`, `max_queue_spans`, `m
 | Key | Default | Meaning |
 |---|---|---|
 | `identities` | `[]` | Verified client-certificate identities: `spiffe://…` ids or `dns:<name>`. |
-| `networks` | `[]` | Source CIDRs treated as a trusted termination boundary. `0.0.0.0/0` and `::/0` are rejected. |
+| `networks` | `[]` | Source CIDRs treated as a trusted termination boundary. `0.0.0.0/0` and `::/0` are rejected. IPv4 octets take no leading zeros (`10.0.0.0/8`, not `010.0.0.0/8`) and an IPv6 `::` stands for at least one group, as in Ferrum Edge; other forms fail to load. |
 
 Trust affects only propagation metadata and gateway-asserted headers. It never authenticates end users. See [security.md](security.md).
 
@@ -355,7 +355,7 @@ Without the `edge` feature, a non-`standalone` `mode`, `accept_consumer_identity
 |---|---|---|
 | `mode` | `standalone` | `standalone`, `gateway_preferred`, or `gateway_required`. `gateway_required` needs `trust.identities`. The health paths are exempt from it only when `health.app_endpoints = true`, where Alloy's status-only handlers serve them. With `app_endpoints = false`, probe the management listener, bound to an address the node can reach rather than loopback. |
 | `accept_consumer_identity` | `false` | Expose Edge's `X-Consumer-Username` / `X-Consumer-Custom-Id` / `X-Authenticated-Identity` as `GatewayContext`, and pass Edge's other gateway-written headers (`x-consumer-*`, `X-Geo-Country`, `X-Ferrum-Hops`, mesh principals, `x-path-param-*`) to handlers, only from a verified mTLS identity. Otherwise all of them are removed. |
-| `trusted_proxies` | `[]` | Edge's `FERRUM_TRUSTED_PROXIES`, as the same CIDRs. `GatewayContext.client_address` repeats Edge's `X-Forwarded-For` resolution with them: Edge appends the address it accepted the connection from (or forwards only its direct peer whenever it resolves that peer as the client, Edge #7547), and walking right to left the first address outside the list is the client (a malformed entry there, or only trusted entries, yields Edge's peer, as in Edge). As in Edge, entries are read one by one, so a non-ASCII or malformed entry further left does not hide the rest; an IPv4-mapped rule of `/96` or longer is the equivalent IPv4 network, a shorter one matches nothing, and addresses are reported in canonical form (`::ffff:203.0.113.7` as `203.0.113.7`). Keep it equal to Edge's list: an address Alloy trusts and Edge does not lets a caller-supplied entry through. Leave it empty when clients reach Edge directly. Edge `1.0`+ documents that when `FERRUM_REAL_IP_HEADER` resolves the client, its forwarded chain ends in `client, peer` whenever a walk of the inbound chain would not yield that client; Alloy's parity check does not cover `FERRUM_REAL_IP_HEADER` yet, so keep the list empty in that setup until it does. `/0` is refused. `GatewayContext.edge_peer_address` is always the last hop. |
+| `trusted_proxies` | `[]` | Edge's `FERRUM_TRUSTED_PROXIES`, as the same CIDRs. `GatewayContext.client_address` repeats Edge's `X-Forwarded-For` resolution with them: Edge appends the address it accepted the connection from (or forwards only its direct peer whenever it resolves that peer as the client, Edge #7547), and walking right to left the first address outside the list is the client (a malformed entry there, or only trusted entries, yields Edge's peer, as in Edge). As in Edge, entries are read one by one, so a non-ASCII or malformed entry further left does not hide the rest; an IPv4-mapped rule of `/96` or longer is the equivalent IPv4 network, a shorter one matches nothing, and addresses are reported in canonical form (`::ffff:203.0.113.7` as `203.0.113.7`). Keep it equal to Edge's list: an address Alloy trusts and Edge does not lets a caller-supplied entry through. Leave it empty when clients reach Edge directly. Edge `1.0`+ documents that when `FERRUM_REAL_IP_HEADER` resolves the client, its forwarded chain ends in `client, peer` whenever a walk of the inbound chain would not yield that client; Alloy's parity check does not cover `FERRUM_REAL_IP_HEADER` yet, so keep the list empty in that setup until it does. `/0` is refused. IPv4 octets take no leading zeros (`10.0.0.0/8`, not `010.0.0.0/8`) and an IPv6 `::` stands for at least one group, as in Ferrum Edge; other forms fail to load. `GatewayContext.edge_peer_address` is always the last hop. |
 
 ### `[cors]` (feature `cors`)
 
@@ -364,7 +364,7 @@ Disabled unless `enabled = true`, and nothing is allowed unless listed.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Enable CORS handling. |
-| `allowed_origins` | `[]` | Exact origins. `*` is rejected together with credentials. Every entry, including one next to `*`, must be a valid header value. |
+| `allowed_origins` | `[]` | Exact origins. `*` is rejected together with credentials. Every entry, including one next to `*`, must be a valid ASCII header value: write an internationalized host in its punycode form (`https://xn--caf-dma.example`, not `https://café.example`), which is what browsers send in `Origin`. |
 | `allowed_methods` | `[]` | Allowed methods, each a valid HTTP method token. `["*"]` is rejected together with credentials. |
 | `allowed_headers` | `[]` | Allowed request headers, each a valid header name. `["*"]` is rejected together with credentials. |
 | `allow_credentials` | `false` | Allow credentials. |
