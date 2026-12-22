@@ -70,6 +70,7 @@ use axum::extract::ConnectInfo;
 use bytes::Buf;
 use ferrum_alloy_telemetry::peer::SharedClassifier;
 use ferrum_alloy_telemetry::{ClassifiedPeer, PeerInfo};
+use http_body::Body as _;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
@@ -1785,8 +1786,15 @@ async fn serve_io<I>(
     let activity = Arc::new(Activity::default());
     let body_activity = Arc::clone(&activity);
     let service = app.map_request(move |request: http::Request<Incoming>| {
-        let mut request = request
-            .map(|body| Body::new(TrackedRequestBody::new(body, Arc::clone(&body_activity))));
+        // An ended body never waits for the peer, so there is nothing to
+        // track, and an empty `Body` allocates nothing.
+        let mut request = request.map(|body| {
+            if body.is_end_stream() {
+                Body::empty()
+            } else {
+                Body::new(TrackedRequestBody::new(body, Arc::clone(&body_activity)))
+            }
+        });
         request.extensions_mut().insert(peer.clone());
         if let Some(classified) = &classified {
             request.extensions_mut().insert(classified.clone());
@@ -1856,6 +1864,13 @@ async fn serve_io<I>(
     let mut idle_written = 0;
     let mut phase = Phase::Open;
     let mut draining = false;
+    // A connection's own child of the listener's drain signal, waited on once
+    // for the whole loop. Every pass of the loop polls this branch, and each
+    // poll locks the token it waits on, so waiting on the listener's token
+    // would make all its connections contend for one lock.
+    let drain = drain.child_token();
+    let drained = drain.cancelled();
+    tokio::pin!(drained);
     let result = loop {
         tokio::select! {
             result = connection.as_mut() => break result,
@@ -1989,7 +2004,7 @@ async fn serve_io<I>(
                     body_stall_timer.as_mut().reset(Instant::now() + body_stall_check);
                 }
             }
-            () = drain.cancelled(), if !draining => {
+            () = drained.as_mut(), if !draining => {
                 draining = true;
                 connection.as_mut().graceful_shutdown();
             }

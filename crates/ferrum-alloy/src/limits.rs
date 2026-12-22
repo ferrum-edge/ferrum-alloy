@@ -20,8 +20,10 @@
 //! included, by `server.max_connections`, and shutdown drain by
 //! `shutdown.drain_timeout_ms`.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -29,11 +31,15 @@ use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
 use http::Request;
 use http::header::CONTENT_LENGTH;
+use http_body::Body as _;
+use pin_project_lite::pin_project;
 use tokio::sync::Semaphore;
+use tokio::time::Timeout;
 use tower_layer::Layer;
 use tower_service::Service;
 
 use crate::problem::{Problem, ProblemKind};
+use crate::unboxed::CallUnboxed;
 
 /// Enforces the request body limit.
 #[derive(Debug, Clone, Copy)]
@@ -79,20 +85,74 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
+        Box::pin(self.call_unboxed(request))
+    }
+}
+
+impl<S> CallUnboxed for BodyLimit<S>
+where
+    S: Service<Request<Body>, Response = Response> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Unboxed = BodyLimitFuture<S::Future>;
+
+    fn call_unboxed(&mut self, request: Request<Body>) -> Self::Unboxed {
         let declared = request
             .headers()
             .get(CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok());
         if declared.is_some_and(|len| len > self.limit) {
-            let problem = Problem::new(ProblemKind::PayloadTooLarge)
-                .with_detail("The request body exceeds the configured limit.")
-                .with_extension("limit_bytes", self.limit);
-            return Box::pin(async move { Ok(problem.into_response()) });
+            return BodyLimitFuture::Refused { limit: self.limit };
         }
         let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
-        let request = request.map(|body| Body::new(http_body_util::Limited::new(body, limit)));
-        Box::pin(self.inner.call(request))
+        let request = request.map(|body| limit_body(body, limit));
+        BodyLimitFuture::Inner {
+            future: self.inner.call(request),
+        }
+    }
+}
+
+/// `body`, capped at `limit` bytes.
+///
+/// A body that reports its end is replaced with an empty one, which allocates
+/// nothing and, unlike passing `body` through, holds even if the report is
+/// wrong. Any other body is counted, also when its size hint is within the
+/// limit: hyper enforces the hints of its own bodies, but this layer accepts
+/// every `Body`, and one with a wrong hint must not pass the limit.
+fn limit_body(body: Body, limit: usize) -> Body {
+    if body.is_end_stream() {
+        Body::empty()
+    } else {
+        Body::new(http_body_util::Limited::new(body, limit))
+    }
+}
+
+pin_project! {
+    /// Response future of [`BodyLimit`].
+    #[project = BodyLimitProjection]
+    pub(crate) enum BodyLimitFuture<F> {
+        Refused { limit: u64 },
+        Inner { #[pin] future: F },
+    }
+}
+
+impl<F, E> Future for BodyLimitFuture<F>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Output = Result<Response, E>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.project() {
+            BodyLimitProjection::Refused { limit } => {
+                Poll::Ready(Ok(Problem::new(ProblemKind::PayloadTooLarge)
+                    .with_detail("The request body exceeds the configured limit.")
+                    .with_extension("limit_bytes", *limit)
+                    .into_response()))
+            }
+            BodyLimitProjection::Inner { future } => future.poll(cx),
+        }
     }
 }
 
@@ -146,15 +206,29 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
+        Box::pin(self.call_unboxed(request))
+    }
+}
+
+impl<S> CallUnboxed for Admission<S>
+where
+    S: Service<Request<Body>, Response = Response> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Unboxed = AdmissionFuture<S::Future, S::Error>;
+
+    fn call_unboxed(&mut self, request: Request<Body>) -> Self::Unboxed {
         let Some(permits) = self.permits.clone() else {
-            return Box::pin(self.inner.call(request));
+            return AdmissionFuture::Unlimited {
+                future: self.inner.call(request),
+            };
         };
         // The inner service was driven to readiness by `poll_ready`; take
         // that instance and leave a fresh clone behind (tower's contract).
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let wait = self.wait;
-        Box::pin(async move {
+        let future = Box::pin(async move {
             let started = Instant::now();
             let permit = match permits.clone().try_acquire_owned() {
                 Ok(permit) => Some(permit),
@@ -176,7 +250,32 @@ where
             let response = inner.call(request).await;
             drop(permit);
             response
-        })
+        });
+        AdmissionFuture::Limited { future }
+    }
+}
+
+pin_project! {
+    /// Response future of [`Admission`]: boxed only under a limit, where it
+    /// also waits for a permit.
+    #[project = AdmissionProjection]
+    pub(crate) enum AdmissionFuture<F, E> {
+        Unlimited { #[pin] future: F },
+        Limited { future: BoxFuture<'static, Result<Response, E>> },
+    }
+}
+
+impl<F, E> Future for AdmissionFuture<F, E>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Output = Result<Response, E>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.project() {
+            AdmissionProjection::Unlimited { future } => future.poll(cx),
+            AdmissionProjection::Limited { future } => future.as_mut().poll(cx),
+        }
     }
 }
 
@@ -226,19 +325,70 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
+        Box::pin(self.call_unboxed(request))
+    }
+}
+
+impl<S> CallUnboxed for HeadersDeadline<S>
+where
+    S: Service<Request<Body>, Response = Response> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Unboxed = HeadersDeadlineFuture<S::Future>;
+
+    fn call_unboxed(&mut self, request: Request<Body>) -> Self::Unboxed {
         let future = self.inner.call(request);
-        let Some(timeout) = self.timeout else {
-            return Box::pin(future);
-        };
-        Box::pin(async move {
-            match tokio::time::timeout(timeout, future).await {
-                Ok(result) => result,
-                // Dropping the handler future cancels cooperative work; it
-                // cannot guarantee that a remote side effect was undone.
-                Err(_) => Ok(Problem::new(ProblemKind::RequestTimeout)
-                    .with_detail("The service did not produce a response in time.")
-                    .into_response()),
+        match self.timeout {
+            Some(timeout) => HeadersDeadlineFuture::Unstarted {
+                future: Some(future),
+                timeout,
+            },
+            None => HeadersDeadlineFuture::Unbounded { future },
+        }
+    }
+}
+
+pin_project! {
+    /// Response future of [`HeadersDeadline`]. The deadline runs from the
+    /// first poll, and only that needs a Tokio timer, not the service call.
+    #[project = HeadersDeadlineProjection]
+    pub(crate) enum HeadersDeadlineFuture<F> {
+        Unbounded { #[pin] future: F },
+        // `None` only while the first poll moves the future out.
+        Unstarted { future: Option<F>, timeout: Duration },
+        Bounded { #[pin] future: Timeout<F> },
+    }
+}
+
+impl<F, E> Future for HeadersDeadlineFuture<F>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Output = Result<Response, E>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let HeadersDeadlineProjection::Unstarted { future, timeout } = self.as_mut().project()
+            && let Some(future) = future.take()
+        {
+            let future = tokio::time::timeout(*timeout, future);
+            self.set(Self::Bounded { future });
+        }
+        match self.project() {
+            HeadersDeadlineProjection::Unbounded { future } => future.poll(cx),
+            // Unreachable: the first poll left this state above.
+            HeadersDeadlineProjection::Unstarted { .. } => {
+                Poll::Ready(Ok(Problem::new(ProblemKind::Internal).into_response()))
             }
-        })
+            HeadersDeadlineProjection::Bounded { future } => {
+                Poll::Ready(match ready!(future.poll(cx)) {
+                    Ok(result) => result,
+                    // Dropping the handler future cancels cooperative work; it
+                    // cannot guarantee that a remote side effect was undone.
+                    Err(_) => Ok(Problem::new(ProblemKind::RequestTimeout)
+                        .with_detail("The service did not produce a response in time.")
+                        .into_response()),
+                })
+            }
+        }
     }
 }

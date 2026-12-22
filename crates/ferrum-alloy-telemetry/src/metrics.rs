@@ -5,6 +5,7 @@
 //! capped; requests beyond the cap are recorded in a single overflow series so
 //! hostile or unexpected input cannot grow memory without bound.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -104,9 +105,20 @@ type SeriesEntry = ((&'static str, Arc<str>, u16), Arc<Series>);
 pub(crate) struct Series {
     duration: Histogram,
     time_to_headers: Histogram,
+    /// `{method} {route}`, the span name of the series' requests; `None` for
+    /// the overflow series, which has no single one.
+    span_name: Option<Box<str>>,
 }
 
 impl Series {
+    /// The span name of a request of this series for `method` and `route`.
+    pub(crate) fn span_name(&self, method: &str, route: &str) -> Cow<'_, str> {
+        match &self.span_name {
+            Some(name) => Cow::Borrowed(name),
+            None => Cow::Owned(format!("{method} {route}")),
+        }
+    }
+
     pub(crate) fn record_time_to_headers(&self, elapsed: Duration) {
         self.time_to_headers.record(elapsed);
     }
@@ -274,7 +286,10 @@ impl Metrics {
         if self.series_len.load(Ordering::Relaxed) >= self.max_series {
             return Arc::clone(&self.overflow);
         }
-        let series = Arc::new(Series::default());
+        let series = Arc::new(Series {
+            span_name: Some(format!("{method} {route}").into()),
+            ..Series::default()
+        });
         map.entry(Arc::from(route))
             .or_default()
             .insert((method, status), Arc::clone(&series));

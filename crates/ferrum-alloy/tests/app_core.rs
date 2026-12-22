@@ -1102,6 +1102,36 @@ async fn graceful_shutdown_drains_in_flight_streams() {
         .unwrap();
 }
 
+/// The connection task waits for the drain signal once for its whole life, so
+/// the signal must still reach it after any number of requests.
+#[tokio::test]
+async fn an_idle_kept_alive_connection_closes_when_draining_starts() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut cfg = config();
+    cfg.shutdown.drain_timeout_ms = 30_000;
+    let server = start(AlloyApp::new("core-test").router(router()), cfg).await;
+    let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let mut buf = [0u8; 4096];
+    for _ in 0..5 {
+        stream
+            .write_all(b"GET /hello HTTP/1.1\r\nhost: t\r\n\r\n")
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        while !received.ends_with(b"Hello from Ferrum Alloy") {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert_ne!(n, 0, "the connection stays open between requests");
+            received.extend_from_slice(&buf[..n]);
+        }
+    }
+    server.lifecycle.trigger_shutdown();
+    let end = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .expect("the idle connection closed long before the drain budget");
+    assert_eq!(end.unwrap(), 0);
+    server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn the_drain_budget_force_closes_endless_streams() {
     let mut cfg = config();

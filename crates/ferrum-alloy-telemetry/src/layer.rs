@@ -450,10 +450,11 @@ where
         } else {
             request_id.clone()
         };
-        if let Ok(value) = HeaderValue::from_str(request_id.as_str()) {
+        let id_value = request_id.header_value();
+        if let Some(value) = &id_value {
             request
                 .headers_mut()
-                .insert(shared.request_id_header.clone(), value);
+                .insert(shared.request_id_header.clone(), value.clone());
         }
 
         let trace = decide_trace(&request, config.trace_context.accept_incoming, &peer_trust);
@@ -470,14 +471,13 @@ where
 
         let method = method_label(request.method());
         let route_slot = RouteSlot::default();
-        let early_route = matched_route(&request);
-        let initial_name = match &early_route {
-            Some(route) => format!("{method} {}", route.as_str()),
-            None => method.to_owned(),
-        };
-        if let Some(route) = early_route {
+        if let Some(route) = matched_route(&request) {
             route_slot.set(route);
         }
+        let initial_name = InitialName {
+            method,
+            route: route_slot.get(),
+        };
         request.extensions_mut().insert(route_slot.clone());
 
         // The bridge timestamps the span at creation, but every duration
@@ -519,11 +519,8 @@ where
         );
         // Fields are recorded in one batch per phase: a JSON `fmt` layer
         // re-serializes every span field on each `record` call.
-        let scheme = request.uri().scheme_str().map(str::to_owned);
-        let path = config
-            .record
-            .url_path
-            .then(|| request.uri().path().to_owned());
+        let scheme = request.uri().scheme_str();
+        let path = config.record.url_path.then(|| request.uri().path());
         let client_address = config
             .record
             .client_address
@@ -538,7 +535,6 @@ where
                     .headers()
                     .get(http::header::USER_AGENT)
                     .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned)
             })
             .flatten();
 
@@ -562,10 +558,10 @@ where
         };
         tracing::record_all!(
             span,
-            url.scheme = scheme.as_deref(),
-            url.path = path.as_deref(),
+            url.scheme = scheme,
+            url.path = path,
             client.address = client_address.map(tracing::field::display),
-            user_agent.original = user_agent.as_deref(),
+            user_agent.original = user_agent,
             trace_id = %trace_id,
             span_id = %span_id,
         );
@@ -575,11 +571,8 @@ where
             ServerTimingPolicy::Always => true,
             ServerTimingPolicy::TrustedPeers => peer_trust.is_trusted(),
         };
-        let echo = config
-            .request_id
-            .echo_in_response
-            .then(|| HeaderValue::from_str(request_id.as_str()).ok())
-            .flatten()
+        let echo = id_value
+            .filter(|_| config.request_id.echo_in_response)
             .map(|value| (shared.request_id_header.clone(), value));
 
         let evidence = shared.evidence.as_ref().map(|sink| {
@@ -653,6 +646,23 @@ where
                 echo,
                 server_timing,
             }),
+        }
+    }
+}
+
+/// The span's name before headers exist: the method, with the route when the
+/// layer runs after routing. Formatted only for a subscriber that records it.
+struct InitialName<'a> {
+    method: &'static str,
+    route: Option<&'a RouteLabel>,
+}
+
+impl std::fmt::Display for InitialName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.method)?;
+        match self.route {
+            Some(route) => write!(f, " {}", route.as_str()),
+            None => Ok(()),
         }
     }
 }
@@ -797,10 +807,9 @@ pub(crate) struct Finalizer {
     is_head: bool,
     route_slot: RouteSlot,
     route: Option<RouteLabel>,
-    /// The metrics series resolved at headers (with its route label), so
-    /// finalization records the duration without a second lookup or a
-    /// second route allocation.
-    series: Option<(Arc<crate::metrics::Series>, String)>,
+    /// The metrics series resolved at headers, with `route`, so finalization
+    /// records the duration without a second lookup.
+    series: Option<Arc<crate::metrics::Series>>,
     status: Option<StatusCode>,
     body_bytes: u64,
     trailers: bool,
@@ -837,12 +846,15 @@ impl Finalizer {
         self.headers_at = Some(now);
         self.status = Some(status);
         self.route = self.route_slot.get().cloned();
-        let route = self.route_label().to_owned();
+        let series =
+            self.shared
+                .metrics
+                .series_for(self.method, self.route_label(), status.as_u16());
         let template = match &self.route {
             Some(RouteLabel::Template(template)) => Some(&**template),
             _ => None,
         };
-        let name = template.map(|template| format!("{} {template}", self.method));
+        let name = template.map(|template| series.span_name(self.method, template));
         let server_error = status.is_server_error();
         tracing::record_all!(
             self.span,
@@ -854,15 +866,12 @@ impl Finalizer {
             error.type = server_error.then(|| status.as_str()),
             alloy.response.upgraded = (status == StatusCode::SWITCHING_PROTOCOLS).then_some(true),
         );
-        if let Some(name) = name {
+        if let Some(name) = &name {
             crate::otel_bridge::rename(&self.span, name);
         }
-        let series = self
-            .shared
-            .metrics
-            .series_for(self.method, &route, status.as_u16());
+        drop(name);
         series.record_time_to_headers(elapsed);
-        self.series = Some((series, route));
+        self.series = Some(series);
         elapsed
     }
 
@@ -901,10 +910,9 @@ impl Finalizer {
         let body = self.headers_at.map(|at| now.saturating_duration_since(at));
         let status = self.status.map_or(0, |s| s.as_u16());
         // Borrow the route label resolved at headers; only a request
-        // that never produced headers resolves it here. Either way this
-        // borrows instead of allocating.
+        // that never produced headers resolves it here.
         let route: &str = match &self.series {
-            Some((_, label)) => label.as_str(),
+            Some(_) => self.route.as_ref().map_or(NOT_ROUTED, RouteLabel::as_str),
             None => self.route_label(),
         };
 
@@ -921,7 +929,7 @@ impl Finalizer {
 
         let metrics = &self.shared.metrics;
         match &self.series {
-            Some((series, _)) => series.record_duration(total),
+            Some(series) => series.record_duration(total),
             None => metrics.record_duration(self.method, route, status, total),
         }
         metrics.body_outcomes.inc(outcome.as_str());

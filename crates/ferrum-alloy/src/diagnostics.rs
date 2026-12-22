@@ -1053,9 +1053,10 @@ impl EvidenceStore {
     }
 }
 
-/// Charge every allocated id copy, including local ownership in the record,
-/// primary index and alias owner map; remote correlation in record and alias
-/// key; and the tenant/route text. Shared entries are charged to every record.
+/// Charge every id copy, including local ownership in the record, primary
+/// index and alias owner map; remote correlation in record and alias key; and
+/// the tenant/route text. Copies of an id share its text and shared entries
+/// serve several records, but each is charged in full.
 fn estimate(
     tenant: &str,
     request_id: &RequestId,

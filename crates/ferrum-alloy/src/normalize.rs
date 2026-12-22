@@ -9,7 +9,9 @@
 //!
 //! Application responses with a body or content type are never touched.
 
-use std::task::{Context, Poll};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
 
 use axum::body::Body;
 use axum::response::{IntoResponse, Response};
@@ -18,10 +20,12 @@ use futures_util::future::BoxFuture;
 use http::header::{ALLOW, CONTENT_TYPE};
 use http::{Request, StatusCode};
 use http_body::Body as _;
+use pin_project_lite::pin_project;
 use tower_layer::Layer;
 use tower_service::Service;
 
 use crate::problem::{Problem, ProblemKind};
+use crate::unboxed::CallUnboxed;
 
 /// The Problem Details response used when a registered route rejects a method.
 pub(crate) fn method_not_allowed_response() -> Response {
@@ -65,12 +69,45 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
+        Box::pin(self.call_unboxed(request))
+    }
+}
+
+impl<S> CallUnboxed for Normalize<S>
+where
+    S: Service<Request<Body>, Response = Response> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Unboxed = NormalizeFuture<S::Future>;
+
+    fn call_unboxed(&mut self, request: Request<Body>) -> Self::Unboxed {
         let slot = request.extensions().get::<RouteSlot>().cloned();
-        let future = self.inner.call(request);
-        Box::pin(async move {
-            let response = future.await?;
-            Ok(normalize(response, slot.as_ref()))
-        })
+        NormalizeFuture {
+            inner: self.inner.call(request),
+            slot,
+        }
+    }
+}
+
+pin_project! {
+    /// Response future of [`Normalize`].
+    pub(crate) struct NormalizeFuture<F> {
+        #[pin]
+        inner: F,
+        slot: Option<RouteSlot>,
+    }
+}
+
+impl<F, E> Future for NormalizeFuture<F>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Output = Result<Response, E>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        let response = ready!(this.inner.poll(cx))?;
+        Poll::Ready(Ok(normalize(response, this.slot.as_ref())))
     }
 }
 

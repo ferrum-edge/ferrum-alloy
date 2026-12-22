@@ -83,16 +83,21 @@ pub(crate) fn attach(
 
 /// Renames the exported span once the route template is known. A started
 /// span ignores later `otel.name` field updates, so the OpenTelemetry span is
-/// renamed directly. The caller records the `otel.name` field itself.
+/// renamed directly. The caller records the `otel.name` field itself. A span
+/// that is not recorded has no name to change, so `name` is not copied.
 #[cfg(feature = "otel")]
-pub(crate) fn rename(span: &Span, name: String) {
+pub(crate) fn rename(span: &Span, name: &str) {
     use opentelemetry::trace::TraceContextExt;
     use tracing_opentelemetry::OpenTelemetrySpanExt;
-    span.context().span().update_name(name);
+    let cx = span.context();
+    let span_ref = cx.span();
+    if span_ref.is_recording() {
+        span_ref.update_name(name.to_owned());
+    }
 }
 
 #[cfg(not(feature = "otel"))]
-pub(crate) fn rename(_span: &Span, _name: String) {}
+pub(crate) fn rename(_span: &Span, _name: &str) {}
 
 /// Trace id, span id, and sampled flag of `span` as exported through
 /// OpenTelemetry, or `None` when the span is not bridged.

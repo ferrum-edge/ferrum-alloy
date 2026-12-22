@@ -34,6 +34,7 @@ mod rate_limit;
 
 mod server;
 mod shadow;
+mod unboxed;
 
 #[cfg(feature = "openapi")]
 pub mod agents;
