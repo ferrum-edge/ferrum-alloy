@@ -1222,22 +1222,29 @@ fn expanded_server_urls_are_bounded() {
         })
     };
     // `/`, the default and `/0`: exactly the limit, then one byte more.
-    assert_eq!(with_servers(json!([server(1, 8_189, 0)])), [""; 0]);
-    let problems = with_servers(json!([server(1, 8_190, 0)]));
+    assert_eq!(with_servers(json!([server(1, 2_045, 0)])), [""; 0]);
+    let problems = with_servers(json!([server(1, 2_046, 0)]));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_problem(
         &problems,
-        "paths./status.servers[0].url is longer than 8192 bytes",
+        "paths./status.servers[0].url is longer than 2048 bytes",
     );
     assert_problem(
-        &with_servers(json!([server(10_000, 100_000, 0)])),
-        "paths./status.servers[0].url is longer than 8192 bytes",
+        &with_servers(json!([server(600, 100_000, 0)])),
+        "paths./status.servers[0].url is longer than 2048 bytes",
+    );
+    // The URL as written counts too: 681 or 682 times `{a}` with `/` and `/0`
+    // around it are 2,046 and 2,049 bytes, and both expand to fewer.
+    assert_eq!(with_servers(json!([server(681, 1, 0)])), [""; 0]);
+    assert_problem(
+        &with_servers(json!([server(682, 1, 0)])),
+        "paths./status.servers[0].url is longer than 2048 bytes",
     );
 
-    // About 8,000 bytes each: 2,000 fit into the total, 2,200 do not.
-    let many = |count: usize| -> Value { (0..count).map(|i| server(80, 100, i)).collect() };
-    assert_eq!(with_servers(many(2_000)), [""; 0]);
-    let problems = with_servers(many(2_200));
+    // About 2,000 bytes each: 8,000 fit into the total, 8,800 do not.
+    let many = |count: usize| -> Value { (0..count).map(|i| server(20, 100, i)).collect() };
+    assert_eq!(with_servers(many(8_000)), [""; 0]);
+    let problems = with_servers(many(8_800));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_problem(
         &problems,
