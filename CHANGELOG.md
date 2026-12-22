@@ -6,6 +6,10 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+- **JSON logs scan for characters to escape a word at a time.** Field
+  names, values, targets, and span names are checked eight bytes at once
+  instead of one. The log lines are unchanged.
+
 ## [1.2.0] - 2026-12-22
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
