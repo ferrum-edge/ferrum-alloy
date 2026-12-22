@@ -23,6 +23,7 @@
 //! Nothing here contacts a gateway.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 
@@ -159,6 +160,19 @@ const MAX_REF_EXCERPT_CHARS: usize = 80;
 const MAX_TEXT_EXCERPT_CHARS: usize = 120;
 /// Most problems [`lint`] lists; the rest are counted in a final line.
 pub const MAX_PROBLEMS: usize = 100;
+/// Most bytes a `servers` URL may have once its variables are replaced.
+const MAX_SERVER_URL_BYTES: usize = 8 * 1024;
+/// Most bytes the `servers` URLs of one document may have together once their
+/// variables are replaced: the size of the largest document `openapi export`
+/// reads, so URLs written out in full always fit.
+const MAX_SERVER_URLS_BYTES: usize = 16 * 1024 * 1024;
+/// Most (operation, effective server base) paths compared with the MCP
+/// endpoint, and most bytes compared for them. Edge refuses a document past
+/// 65,536 paths or 16 MiB of them (`MAX_MCP_ENDPOINT_OVERLAP_CHECKS`,
+/// `MAX_MCP_ENDPOINT_OVERLAP_BYTES`); the limits here are twice that, because
+/// root `servers` count both as `/` and as written.
+const MAX_ENDPOINT_CHECKS: usize = 2 * 65_536;
+const MAX_ENDPOINT_CHECK_BYTES: usize = 2 * 16 * 1024 * 1024;
 /// Most paths one warning names.
 const MAX_WARNING_PATHS: usize = 20;
 
@@ -384,8 +398,10 @@ pub fn fill_default_annotations(document: &mut Value) {
     // references are left for [`lint`] to report.
     let targets = referenced_path_items(document);
     if let Some(paths) = document.get_mut("paths").and_then(Value::as_object_mut) {
-        for item in paths.values_mut() {
-            if let Some(item) = item.as_object_mut() {
+        for (path, item) in paths.iter_mut() {
+            if is_path_key(path)
+                && let Some(item) = item.as_object_mut()
+            {
                 fill_item_annotations(item);
             }
         }
@@ -413,12 +429,13 @@ fn referenced_path_items(document: &Value) -> Vec<String> {
     let mut resolver = Resolver::new(document);
     let mut seen = HashSet::new();
     let mut targets = Vec::new();
-    for item in paths.values() {
-        if let Ok(Resolved {
-            value,
-            pointer: Some(pointer),
-            ..
-        }) = resolver.resolve(item)
+    for (path, item) in paths {
+        if is_path_key(path)
+            && let Ok(Resolved {
+                value,
+                pointer: Some(pointer),
+                ..
+            }) = resolver.resolve(item)
             && seen.insert(std::ptr::from_ref(value))
         {
             targets.push(pointer.to_owned());
@@ -480,9 +497,15 @@ fn fill_item_annotations(item: &mut Map<String, Value>) {
 /// An operation reached through several paths (Path Item `$ref` aliases) is
 /// parsed and checked once, and its problems name the first such path; only
 /// the per-path checks (the selection count, tool-name uniqueness, and the
-/// endpoint overlap) run for every path. The work therefore grows with the
-/// document, not with the number of aliases times the size of what they
-/// share.
+/// endpoint overlap) run for every path. A `servers` list is read once too,
+/// each of its variables is replaced once, and the endpoint overlap has a
+/// limit of its own, because it compares every operation under every server
+/// base. The work therefore grows with the document, not with the number of
+/// aliases times the size of what they share.
+///
+/// A key under `paths` that does not start with `/` is not a path, so nothing
+/// under it is an operation. Edge refuses a document that keeps an operation
+/// there, and so does this check when the extension is enabled.
 pub fn lint(document: &Value, public_path: Option<&str>) -> Vec<String> {
     let mut problems = Problems::default();
     let extension = document_extension(document.get(X_FERRUM_MCP), &mut problems);
@@ -721,9 +744,16 @@ fn understated_risk(
     problems
 }
 
+/// Whether a key under `paths` names a path. Any other key is a specification
+/// extension or a mistake, never an operation's path.
+fn is_path_key(key: &str) -> bool {
+    key.starts_with('/')
+}
+
 /// Every `(path, method, operation)` of the document, with Path Item `$ref`s
 /// in the same document resolved. Paths that alias one Path Item yield the
-/// same operation objects.
+/// same operation objects. Keys that are not paths ([`is_path_key`]) are
+/// skipped.
 fn operations<'a>(
     resolver: &mut Resolver<'a>,
 ) -> Vec<(&'a str, &'static str, &'a Map<String, Value>)> {
@@ -733,6 +763,9 @@ fn operations<'a>(
         return found;
     };
     for (path, item) in paths {
+        if !is_path_key(path) {
+            continue;
+        }
         let Some(item) = resolver
             .resolve(item)
             .ok()
@@ -758,43 +791,58 @@ fn duplicate_operation_id_problems(
     found: &[(&str, &'static str, &Map<String, Value>)],
     problems: &mut Problems,
 ) {
-    let mut first: BTreeMap<&str, (*const Map<String, Value>, String)> = BTreeMap::new();
-    // One problem per (operationId, duplicate operation) pair: the same
-    // duplicate target reached through many aliased paths reports once,
-    // and the id is excerpted like every other echoed text.
-    type OperationKey = *const Map<String, Value>;
-    let mut reported: HashSet<(OperationKey, OperationKey)> = HashSet::new();
+    let mut first: BTreeMap<&str, String> = BTreeMap::new();
+    // Each operation is looked at once: one reached through many aliased
+    // paths reports once, and a long id is not compared again per alias.
+    let mut seen: HashSet<*const Map<String, Value>> = HashSet::new();
     for &(path, method, operation) in found {
+        if !seen.insert(std::ptr::from_ref(operation)) {
+            continue;
+        }
         let Some(id) = operation_id(operation) else {
             continue;
         };
-        let key = std::ptr::from_ref(operation);
         match first.get(id) {
             None => {
-                first.insert(id, (key, location(path, method)));
+                first.insert(id, location(path, method));
             }
-            Some(&(seen, ref other)) if seen != key && reported.insert((seen, key)) => {
-                let location = location(path, method);
-                let other = other.clone();
-                let id = excerpt_text(id).into_owned();
-                problems.push(format!(
-                    "{location} and {other} share operationId {id:?}; operationIds must be unique, because agent exposure is granted by operationId"
-                ));
-            }
-            Some(_) => {}
+            Some(other) => problems.push_with(|| {
+                format!(
+                    "{} and {other} share operationId {:?}; operationIds must be unique, because agent exposure is granted by operationId",
+                    location(path, method),
+                    excerpt_text(id)
+                )
+            }),
         }
     }
 }
 
-/// Path Items whose `$ref` cannot be followed.
+/// Path Items whose `$ref` cannot be followed, and operations under a key
+/// that is not a path, which Edge refuses (`join_server_base_and_path`).
 fn path_item_problems(resolver: &mut Resolver<'_>, problems: &mut Problems) {
     let document = resolver.document;
     let Some(paths) = document.get("paths").and_then(Value::as_object) else {
         return;
     };
     for (path, item) in paths {
-        if let Err(problem) = resolver.resolve(item) {
-            problems.push_with(|| format!("paths.{}: {problem}", excerpt_text(path)));
+        match resolver.resolve(item) {
+            Err(problem) => {
+                problems.push_with(|| format!("paths.{}: {problem}", excerpt_text(path)));
+            }
+            Ok(resolved)
+                if !is_path_key(path)
+                    && HTTP_METHODS.iter().any(|method| {
+                        resolved.value.get(*method).is_some_and(Value::is_object)
+                    }) =>
+            {
+                problems.push_with(|| {
+                    format!(
+                        "paths.{} holds an operation, but the key does not start with `/`, so it is not a path; Edge refuses such a document",
+                        excerpt_text(path)
+                    )
+                });
+            }
+            Ok(_) => {}
         }
     }
 }
@@ -1366,6 +1414,8 @@ fn operation_extension<'a>(
 /// overlaps `/mcp`.
 /// Root `servers` count as `/` (the publisher replaces the exported ones)
 /// and as written; Path Item and operation `servers` replace them.
+/// Like Edge, it refuses a document with more paths under more bases than its
+/// limits allow ([`MAX_ENDPOINT_CHECKS`], [`MAX_ENDPOINT_CHECK_BYTES`]).
 fn endpoint_problems<'a>(
     extension: &DocumentExtension,
     public_path: &str,
@@ -1385,31 +1435,54 @@ fn endpoint_problems<'a>(
             "`{X_FERRUM_MCP}.endpoint.path` {shown_endpoint:?} is not under api.public_path {shown_public_path:?}"
         ));
     }
-    let claim = ScopeClaim::new(endpoint.trim_end_matches('/'), prefix);
+    // Compared ASCII case-insensitively everywhere, so lower-cased once.
+    let scope = endpoint.trim_end_matches('/').to_ascii_lowercase();
+    let claim = ScopeClaim::new(&scope, prefix);
     let document = resolver.document;
+    let mut servers = ServerBases::new();
     let mut root_bases = vec![SERVER_BASE_ROOT.to_owned()];
-    for base in server_bases(document.get("servers")).unwrap_or_default() {
-        if !root_bases.contains(&base) {
-            root_bases.push(base);
-        }
+    if let Some(declared) =
+        servers.bases(document.get("servers"), || "servers".to_owned(), problems)
+    {
+        root_bases.extend(
+            declared
+                .iter()
+                .filter(|base| *base != SERVER_BASE_ROOT)
+                .cloned(),
+        );
     }
+    let root_bases: Rc<[String]> = root_bases.into();
     let path_items = document.get("paths").and_then(Value::as_object);
-    let mut item_bases: HashMap<&str, Option<Vec<String>>> = HashMap::new();
+    let mut checks = 0usize;
+    let mut checked_bytes = 0usize;
     for (path, location, operation_servers) in paths {
         let (path, operation_servers) = (*path, *operation_servers);
-        let bases = match server_bases(operation_servers) {
-            Some(bases) => bases,
-            None => item_bases
-                .entry(path)
-                .or_insert_with(|| {
-                    let item = path_items.and_then(|items| items.get(path))?;
-                    let item = resolver.resolve(item).ok()?.value;
-                    server_bases(item.get("servers"))
-                })
-                .clone()
-                .unwrap_or_else(|| root_bases.clone()),
-        };
-        for base in &bases {
+        let bases = servers
+            .bases(
+                operation_servers,
+                || format!("{location}.servers"),
+                problems,
+            )
+            .or_else(|| {
+                let item = path_items?.get(path)?;
+                let item = resolver.resolve(item).ok()?.value;
+                servers.bases(
+                    item.get("servers"),
+                    || format!("paths.{}.servers", excerpt_text(path)),
+                    problems,
+                )
+            })
+            .unwrap_or_else(|| Rc::clone(&root_bases));
+        for base in bases.iter() {
+            checks += 1;
+            checked_bytes =
+                checked_bytes.saturating_add(base.len() + path.len() + claim.compared_bytes);
+            if checks > MAX_ENDPOINT_CHECKS || checked_bytes > MAX_ENDPOINT_CHECK_BYTES {
+                problems.push_summary(format!(
+                    "every operation is compared with the MCP endpoint under every effective server base, and this document needs more than {MAX_ENDPOINT_CHECKS} comparisons or {MAX_ENDPOINT_CHECK_BYTES} bytes of them; reduce the operations, the `servers` entries, or the length of `{X_FERRUM_MCP}.endpoint.path`"
+                ));
+                return;
+            }
             let spec_path = join_server_base_and_path(base, path);
             // Edge composes the key `/` as the listen path alone.
             let rest = if !prefix.is_empty() && spec_path == "/" {
@@ -1469,29 +1542,128 @@ fn embedded_endpoint_problems(
 /// Edge's root server base.
 const SERVER_BASE_ROOT: &str = "/";
 
-/// Edge `openapi_server_bases`: the distinct pathnames of a `servers` array,
-/// variables replaced by their defaults; `None` when absent or empty, which
-/// inherits (Edge refuses an empty array outright).
-fn server_bases(servers: Option<&Value>) -> Option<Vec<String>> {
-    let mut bases = Vec::new();
-    for entry in servers?.as_array()? {
-        let Some(url) = entry.get("url").and_then(Value::as_str) else {
-            continue;
-        };
-        let mut url = url.to_owned();
-        if let Some(variables) = entry.get("variables").and_then(Value::as_object) {
-            for (name, variable) in variables {
-                if let Some(default) = variable.get("default").and_then(Value::as_str) {
-                    url = url.replace(&format!("{{{name}}}"), default);
-                }
-            }
-        }
-        let base = server_url_pathname(&url);
-        if !bases.contains(&base) {
-            bases.push(base);
+/// The server bases of every `servers` list the endpoint check reads.
+struct ServerBases {
+    /// Keyed by the list's address, so a list many paths share through one
+    /// Path Item is read once.
+    read: HashMap<*const Value, Option<Rc<[String]>>>,
+    /// What is left of [`MAX_SERVER_URLS_BYTES`]; `None` once a URL did not
+    /// fit, after which nothing more is read.
+    remaining: Option<usize>,
+}
+
+impl ServerBases {
+    fn new() -> Self {
+        Self {
+            read: HashMap::new(),
+            remaining: Some(MAX_SERVER_URLS_BYTES),
         }
     }
-    (!bases.is_empty()).then_some(bases)
+
+    /// Edge `openapi_server_bases`: the distinct pathnames of a `servers`
+    /// array, variables replaced by their defaults; `None` when absent or
+    /// empty, which inherits (Edge refuses an empty array outright). `at`
+    /// names the list in problems.
+    fn bases(
+        &mut self,
+        servers: Option<&Value>,
+        at: impl Fn() -> String,
+        problems: &mut Problems,
+    ) -> Option<Rc<[String]>> {
+        let servers = servers?;
+        let key = std::ptr::from_ref(servers);
+        if let Some(known) = self.read.get(&key) {
+            return known.clone();
+        }
+        let bases = self.read_list(servers, at, problems);
+        self.read.insert(key, bases.clone());
+        bases
+    }
+
+    fn read_list(
+        &mut self,
+        servers: &Value,
+        at: impl Fn() -> String,
+        problems: &mut Problems,
+    ) -> Option<Rc<[String]>> {
+        let mut bases = Vec::new();
+        let mut seen = HashSet::new();
+        for (index, entry) in servers.as_array()?.iter().enumerate() {
+            let Some(remaining) = self.remaining else {
+                break;
+            };
+            let Some(url) = entry.get("url").and_then(Value::as_str) else {
+                continue;
+            };
+            let variables = entry.get("variables").and_then(Value::as_object);
+            let url = match expand_server_url(url, variables) {
+                Ok(url) => url,
+                Err(problem) => {
+                    problems.push_with(|| format!("{}[{index}].{problem}", at()));
+                    continue;
+                }
+            };
+            self.remaining = remaining.checked_sub(url.len());
+            if self.remaining.is_none() {
+                problems.push_summary(format!(
+                    "the document's `servers` URLs are longer than {MAX_SERVER_URLS_BYTES} bytes together once their variables are replaced; reduce the entries"
+                ));
+                break;
+            }
+            let base = server_url_pathname(&url);
+            if seen.insert(base.clone()) {
+                bases.push(base);
+            }
+        }
+        (!bases.is_empty()).then(|| bases.into())
+    }
+}
+
+/// Edge `substitute_server_variables`: `url` with each `{name}` replaced by
+/// that variable's default, in one pass over `url`. A default is copied as it
+/// is, never searched for variables, and one that contains a brace, `?` or
+/// `#` is a problem, as in Edge. The result is held to
+/// [`MAX_SERVER_URL_BYTES`]. A name without a default stays as written, which
+/// the overlap check reads as any text.
+fn expand_server_url(url: &str, variables: Option<&Map<String, Value>>) -> Result<String, String> {
+    let mut expanded = String::new();
+    let mut append = |part: &str| {
+        if part.len() > MAX_SERVER_URL_BYTES - expanded.len() {
+            return Err(format!(
+                "url is longer than {MAX_SERVER_URL_BYTES} bytes once its variables are replaced"
+            ));
+        }
+        expanded.push_str(part);
+        Ok(())
+    };
+    let mut rest = url;
+    while let Some(open) = rest.find('{') {
+        let Some(length) = rest[open..].find('}') else {
+            break;
+        };
+        let close = open + length;
+        let name = &rest[open + 1..close];
+        append(&rest[..open])?;
+        match variables
+            .and_then(|variables| variables.get(name))
+            .and_then(|variable| variable.get("default"))
+            .and_then(Value::as_str)
+        {
+            Some(default) => {
+                append(default)?;
+                if default.contains(['{', '}', '?', '#']) {
+                    return Err(format!(
+                        "variables.{}.default contains `{{`, `}}`, `?`, or `#`, which Edge refuses in a server variable",
+                        excerpt_text(name)
+                    ));
+                }
+            }
+            None => append(&rest[open..=close])?,
+        }
+        rest = &rest[close + 1..];
+    }
+    append(rest)?;
+    Ok(expanded)
 }
 
 /// The pathname of a server URL (absolute, scheme-relative, or relative to
@@ -1537,10 +1709,14 @@ fn join_server_base_and_path(base: &str, path: &str) -> String {
 /// is compared as written and does not stop the other runs from being
 /// decoded, and when any run was kept as written the claim's `%`-suffix rule
 /// is also applied to the raw path. The shared prefix is split, decoded, and
-/// compared with the scope once, so each operation costs only its own path.
+/// compared with the scope once, so each operation costs only its own path
+/// and the scope segments after the prefix.
 struct ScopeClaim<'a> {
+    /// The scope, lower-cased by the caller.
     scope: &'a str,
     scope_segments: Vec<&'a str>,
+    /// Bytes of the scope segments each operation is compared with.
+    compared_bytes: usize,
     prefix: &'a str,
     prefix_match: PrefixMatch,
     /// Whether a literal run of the prefix had to be kept as written.
@@ -1567,9 +1743,16 @@ impl<'a> ScopeClaim<'a> {
             .map(|segment| SegmentPattern::new(segment, &mut prefix_raw))
             .collect();
         let prefix_match = prefix_match(&patterns, &scope_segments);
+        let compared_bytes: usize = match prefix_match {
+            PrefixMatch::Continue(matched) => {
+                scope_segments[matched..].iter().map(|s| s.len()).sum()
+            }
+            PrefixMatch::Inside | PrefixMatch::Outside => 0,
+        };
         Self {
             scope,
             scope_segments,
+            compared_bytes,
             prefix,
             prefix_match,
             prefix_raw,
@@ -1579,26 +1762,21 @@ impl<'a> ScopeClaim<'a> {
     /// Whether the public path `prefix + rest` can fall inside the claim.
     fn may_enter(&self, rest: &str) -> bool {
         let mut any_raw = self.prefix_raw;
-        let patterns: Vec<SegmentPattern> = if rest.is_empty() {
-            Vec::new()
-        } else {
-            rest.split('/')
-                .skip(1)
-                .map(|segment| SegmentPattern::new(segment, &mut any_raw))
-                .collect()
+        let (mut overlaps, matched) = match self.prefix_match {
+            PrefixMatch::Inside => (true, self.scope_segments.len()),
+            PrefixMatch::Outside => (false, self.scope_segments.len()),
+            PrefixMatch::Continue(matched) => (true, matched),
         };
-        let segment_overlap = match self.prefix_match {
-            PrefixMatch::Inside => true,
-            PrefixMatch::Outside => false,
-            PrefixMatch::Continue(matched) => {
-                let remaining = &self.scope_segments[matched..];
-                patterns.len() >= remaining.len()
-                    && remaining
-                        .iter()
-                        .zip(&patterns)
-                        .all(|(scope_segment, pattern)| pattern.matches(scope_segment))
+        let mut remaining = self.scope_segments[matched..].iter();
+        // Segments past the scope are decoded too: any of them may be raw.
+        for segment in rest.split('/').skip(1) {
+            let pattern = SegmentPattern::new(segment, &mut any_raw);
+            if let Some(scope_segment) = remaining.next() {
+                overlaps = overlaps && pattern.matches(scope_segment);
             }
-        };
+        }
+        // Every scope segment must be covered.
+        let segment_overlap = overlaps && remaining.next().is_none();
         segment_overlap || (any_raw && self.reserves_as_written(rest))
     }
 
@@ -1677,9 +1855,9 @@ impl SegmentPattern {
         }
     }
 
-    /// Glob match with the first and last literal runs anchoring the ends.
+    /// Glob match of a lower-cased scope segment, with the first and last
+    /// literal runs anchoring the ends.
     fn matches(&self, segment: &str) -> bool {
-        let segment = segment.to_ascii_lowercase();
         let Some((first, rest)) = self.literals.split_first() else {
             return segment.is_empty();
         };

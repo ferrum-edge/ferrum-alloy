@@ -112,6 +112,23 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   never to a backend; on other requests those values come from the client.
   The `GATEWAY_ASSERTION_HEADERS` doc comment says the same. Behaviour is
   unchanged: an Alloy ext-authz provider still receives Edge's principals.
+- `ferrum-alloy openapi export --manifest` and `agents::lint` replace each
+  server variable of an `x-ferrum-mcp` document once, by its default as
+  written, as Ferrum Edge does. A default that named another variable was
+  expanded again, and the length of the result had no limit. Such a default
+  (any with `{`, `}`, `?` or `#`) now fails with exit 3 and is named, as does
+  a server URL over 8 KiB, or over 16 MiB for all of them together, once
+  variables are replaced.
+- The same checks read a `servers` list once however many Path Item `$ref`
+  aliases share it, compare a shared `operationId` once, and stop with exit 3
+  when comparing every operation with the MCP endpoint under every server base
+  takes more than 131,072 comparisons or 32 MiB of compared text.
+- Only keys under `paths` that start with `/` are treated as paths. An
+  operation under another key (`x-note`, or a path missing its `/`) was
+  checked, counted and selected as a tool; it is now refused by name when the
+  document publishes tools, because Edge refuses such a document, and its
+  annotations are no longer filled in. Other extension data under `paths` is
+  unchanged.
 - The four library crates set `[package.metadata.docs.rs]` with
   `all-features = true`, so docs.rs documents the optional integrations
   (`jwt`, `postgres`, `http_client`, `tls`, `diagnostics`, `agents`, the

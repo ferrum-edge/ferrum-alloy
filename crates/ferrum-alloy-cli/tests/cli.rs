@@ -3399,6 +3399,52 @@ fn openapi_export_refuses_unsafe_agent_tool_metadata() {
     assert!(stderr(&output).contains(expected), "{}", stderr(&output));
 }
 
+/// A key under `paths` that does not start with `/` is not a path. An
+/// operation there is refused by name, in export and `--check`, and its
+/// `servers` are not read as an operation's.
+#[test]
+fn openapi_export_refuses_operations_under_keys_that_are_not_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = fixture("openapi/orders-api.toml");
+    let mut document = read_json(Path::new(&fixture("openapi/orders-api.input.json")));
+    let variables: serde_json::Map<String, serde_json::Value> = (0..12)
+        .map(|level| {
+            let default = format!("{{v{:02}}}", level + 1).repeat(10);
+            (
+                format!("v{level:02}"),
+                serde_json::json!({ "default": default }),
+            )
+        })
+        .collect();
+    document["paths"]["x-note"] = serde_json::json!({ "get": {
+        "operationId": "note",
+        "summary": "Not a path.",
+        "servers": [{ "url": "/{v00}", "variables": variables }],
+        "responses": { "200": { "description": "OK" } }
+    } });
+    let input = write(dir.path(), "input.json", &document.to_string());
+    let out = dir.path().join("openapi.json");
+    let args = [
+        "openapi",
+        "export",
+        "--input",
+        &input,
+        "--manifest",
+        &manifest,
+        "--output",
+        out.to_str().unwrap(),
+    ];
+    for output in [run(&args), run(&[&args[..], &["--check"]].concat())] {
+        assert_eq!(code(&output), 3, "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("paths.x-note holds an operation"),
+            "{}",
+            stderr(&output)
+        );
+    }
+    assert!(!out.exists(), "nothing is written");
+}
+
 /// `openapi export --check` reads the existing output only up to the
 /// output limit (64 MiB); a larger file is drift.
 #[test]
