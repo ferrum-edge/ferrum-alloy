@@ -277,7 +277,11 @@ pub fn is_known(name: &str) -> bool {
 /// pre-upstream. Its gateway-internal exits `invalid_backend_path`,
 /// `websocket_upgrade_unavailable` and `mesh_transport_dispatch_required`
 /// (Edge #7156, #7157) are not mapped, because not every site that logs them
-/// is shown to precede every upstream attempt.
+/// is shown to precede every upstream attempt. v1.2.0 answers `503` with
+/// `no_upstream_target` when a proxy's `upstream_id` resolves to no target,
+/// before the circuit breaker, admission and any dial (Edge #7778). Its
+/// `request_body_refused_during_dispatch` is not mapped, because it names an
+/// upload refused after dispatch began.
 pub const EDGE_PRE_UPSTREAM_PHASES: &[&str] = &[
     "allowed_methods",
     "on_request_received",
@@ -298,6 +302,7 @@ pub const EDGE_PRE_UPSTREAM_PHASES: &[&str] = &[
     "request_body_refused_before_authorize",
     "request_body_refused_before_before_proxy",
     "request_body_refused_before_dispatch",
+    "no_upstream_target",
     "backend_max_connections",
     "websocket_connection_limit",
     "adaptive_concurrency",
@@ -318,7 +323,7 @@ pub const EDGE_PRE_UPSTREAM_PHASES: &[&str] = &[
 pub const EDGE_GATEWAY_ERROR_TOKENS: &[(&str, &str)] = &[
     (
         "connection_failure",
-        "The gateway did not get a connection to the configured backend: DNS, TCP connect (refused or timed out), TLS, or pool failure, or the gateway's own per-destination connection limit refused a new one. The request did not reach the service.",
+        "The gateway did not get a connection to the configured backend: DNS, TCP connect (refused or timed out), TLS, or pool failure, or the gateway's own connection limit, pending-request limit or egress policy refused a new one. The request did not reach the service.",
     ),
     (
         "backend_timeout",

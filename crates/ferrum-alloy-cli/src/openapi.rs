@@ -269,7 +269,8 @@ fn normalize_paths(
     // `/api` without contacting the service (`find_prefix_match_indexed`).
     // Without stripping, Edge forwards the whole request path, so the bare
     // prefix is never reached, and the slash-suffixed one is reached only
-    // as `/api/`, which no key names: `/` composes as `/api`. Neither root
+    // as `/api/`, which no key names on every supported Edge release: v1.1.1
+    // composes `/` as `/api`, v1.2.0 as `/api/` (Edge #7683). Neither root
     // route can be exported (#389).
     let slash_listen = !listen.is_empty()
         && manifest.api.public_path.ends_with('/')
@@ -281,7 +282,7 @@ fn normalize_paths(
         } else if path == prefix || path == slash_root {
             if slash_listen {
                 return Err(CliError::Invalid(format!(
-                    "OpenAPI path {path:?} cannot be exported: api.public_path {public:?} ends with '/' and strip_public_path = false, so Ferrum Edge answers 404 for {listen:?} and forwards {public:?} itself to {slash_root:?}, but the key \"/\" composes as {listen:?}, so no key reaches the public path's root. Remove the trailing '/' from api.public_path (then {listen:?} is forwarded to {prefix:?}), or serve the operation at a path below {slash_root:?}",
+                    "OpenAPI path {path:?} cannot be exported: api.public_path {public:?} ends with '/' and strip_public_path = false, so Ferrum Edge answers 404 for {listen:?} and forwards {public:?} itself to {slash_root:?}, but Ferrum Edge before v1.2.0 composes the key \"/\" as {listen:?}, so no key reaches the public path's root on every supported release. Remove the trailing '/' from api.public_path (then {listen:?} is forwarded to {prefix:?}), or serve the operation at a path below {slash_root:?}",
                     public = manifest.api.public_path,
                 )));
             }

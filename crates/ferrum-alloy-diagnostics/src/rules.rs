@@ -750,7 +750,7 @@ fn rule_edge_rejection(index: &Index<'_>, out: &mut Vec<Finding>) {
 /// class), and the gateway diagnostic reference a client observed.
 fn rule_gateway_error(index: &Index<'_>, out: &mut Vec<Finding>) {
     const RULE: &str = "alloy.r007";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     let header_events = index.report.observations.iter().filter(|o| {
         o.name == catalog::CLIENT_RESPONSE_HEADER
             && o.attr("header")
@@ -908,7 +908,7 @@ fn does_not_prove_for_token(token: &str) -> &'static [&'static str] {
             "that DNS resolution failed",
             "that TLS failed",
             "that the service is down",
-            "that the backend refused or failed the connection: the gateway's own connection limit can refuse first",
+            "that the backend refused or failed the connection: the gateway's own limits or egress policy can refuse first",
         ],
         "backend_timeout" => &[
             "that the service received the request",

@@ -6,6 +6,20 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.2.0] - @@RELEASE_DATE@@
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.2.0` and on crates.io (the five library and CLI crates). Release
+notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.2.0` supports Ferrum Edge `v1.2.0`
+  (`@@EDGE_COMMIT@@`, the new contract baseline) and
+  `v1.1.1` (`ff9cd8e0fc4a1456505d378d922773e9b3fbdb13`, the previous release),
+  with the `contracts-edge-1.2.0` pin. `v1.1.0` and `v1.0.1` leave the window,
+  and Ferrum Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI option, configuration
+  key or wire contract is removed or deprecated in this release.
+
 ### Upgrade notes
 
 Dependency updates in this release (`http` 1.6.0, `ipnet` 2.12.3, `rustls`
@@ -63,6 +77,33 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   order negotiates P-384 instead of X25519, and one that insists on X25519
   answers with a HelloRetryRequest (one extra round trip). The TLS
   listeners follow the client's order, as before. No configuration changes.
+- **`openapi export --manifest` refuses more documents**, also with `--check`.
+  Each refusal exits with 3 and names the place. `1.1.x` accepted these
+  documents. The first group applies to every export with a manifest:
+  - A Path Item or operation `servers` override that is not the root `servers`
+    again, or a Path Item `$ref` that is not a local `#/...` pointer. Remove
+    the override, or move its prefix into the operation's path.
+  - The root route of an `api.public_path` that ends in `/` with
+    `api.strip_public_path = false`. Remove the trailing `/`, or serve the
+    operation below that path.
+
+  The second group applies to documents that publish agent tools
+  (`x-ferrum-mcp`), and `agents::lint` reports it too:
+  - A server URL over 2,048 bytes, as written or once its variables are
+    replaced (Edge has this limit from `v1.2.0`), or more than 16 MiB for all
+    server URLs together. Shorten the URL or its variable defaults.
+  - A server variable default with `{`, `}`, `?` or `#`. Write the final value.
+  - An operation under a `paths` key that does not start with `/`. Correct the
+    key.
+  - An operation beside a Path Item `$ref` that reuses an `operationId`,
+    understates what it does, or lies inside the MCP endpoint. Fields beside a
+    `$ref` were ignored. Fix the operation.
+  - A document that needs more than 131,072 comparisons, or 32 MiB of compared
+    text, to check its operations against the MCP endpoint. Reduce the
+    operations or the `servers` entries.
+- **`ferrum-alloy new` refuses the project names `deps`, `examples` and
+  `incremental`, and `openapi` with `--with openapi`.** Cargo cannot build a
+  project with these names. Choose another name.
 - Not changed: request ids and `tracestate` values are validated as ASCII
   before Alloy echoes or forwards them, and the CLI's Edge diagnostics
   credential was already limited to ASCII token characters, so `http`
@@ -79,17 +120,31 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   The warning now says the key asks the application to migrate.
   `examples/postgres-api` applies both keys through
   `apply_database_settings` (#393).
-- Moved the Ferrum Edge support window to `v1.1.1`
-  (`ff9cd8e0fc4a1456505d378d922773e9b3fbdb13`, the contract baseline) and
-  `v1.1.0` (previous); `v1.0.1` leaves the window. The demo stack, the
-  generated configuration headers and `contract::EDGE_RELEASE` follow the new
-  baseline. A static re-audit of `v1.1.0..v1.1.1` found no change to any
-  `X-Gateway-Error` token or meaning, gateway header, span attribute,
-  request-ID grammar, rejection phase or exported field: the patch release
-  changes only native HTTP/3 backend `Host` handling and `ferrum-edge health`
-  targeting.
-- Adopted `contracts-edge-1.1.1` across the same 35 pinned files. Only the
-  three Edge vocabularies changed, in Edge provenance and descriptive text.
+- Moved the Ferrum Edge support window to `v1.2.0` (the contract baseline) and
+  `v1.1.1` (previous). The demo stack, the generated configuration headers and
+  `contract::EDGE_RELEASE` follow the new baseline. A static re-audit of
+  `v1.1.0..v1.1.1` and `v1.1.1..v1.2.0` found no change to an
+  `X-Gateway-Error` token name, a gateway header name, a span attribute, the
+  request-ID grammar or an exported field. The changes it found are the
+  entries below
+  ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Diagnosis knows the two error classes Edge `v1.2.0` adds,
+  `request_header_too_large` and `backend_protocol_mismatch`
+  (`edge_record::ERROR_CLASSES`). A looked-up record that carries one is
+  interpreted instead of being cited as unknown.
+- The explanation of `X-Gateway-Error: connection_failure` also names the
+  gateway's own pending-request limit and egress policy, because Edge `v1.2.0`
+  sends the token for these refusals too (`v1.1.1` sent `backend_error`). The
+  finding still does not prove that the backend refused the connection. Rule
+  `alloy.r007` is now version 5.
+- The rejection phase `no_upstream_target`, new in Edge `v1.2.0`, counts as a
+  rejection before any upstream attempt (rule `alloy.r001`).
+- Adopted `contracts-edge-1.2.0` across the same 35 pinned files. The
+  `gateway-errors` vocabulary adds the two error classes and the wider
+  `connection_failure` meaning; the other changes are Edge provenance and
+  descriptive text.
+- Dependency updates: `http` 1.6.0, `ipnet` 2.12.3, `rustls` 0.23.48, `serde`
+  1.0.230 and `serde_json` 1.0.157.
 
 ### Fixed
 
@@ -117,8 +172,8 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   written, as Ferrum Edge does. A default that named another variable was
   expanded again, and the length of the result had no limit. Such a default
   (any with `{`, `}`, `?` or `#`) now fails with exit 3 and is named, as does
-  a server URL over 8 KiB, or over 16 MiB for all of them together, once
-  variables are replaced.
+  a server URL over 2,048 bytes as written or once its variables are replaced,
+  Edge `v1.2.0`'s limit, and more than 16 MiB for all of them together.
 - The same checks read a `servers` list once however many Path Item `$ref`
   aliases share it, compare a shared `operationId` once, and stop with exit 3
   when comparing every operation with the MCP endpoint under every server base
@@ -145,13 +200,13 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   modules). The `1.1.0` pages were built with default features, which for
   `ferrum-alloy` means none. This takes effect from the next published
   version (#394).
-
 - `ferrum-alloy openapi export --manifest` refuses both root routes when
   `api.public_path` ends in `/` (for example `/api/`) and
   `api.strip_public_path = false`. Edge routes only `/api/` and below and
   answers 404 for `/api`, yet the export accepted `GET /api` as the key `/`
   and, for `GET /api/`, advised serving the operation at `/api`, the route
-  the generated proxy never forwards. No key composes `/api/`, so both now
+  the generated proxy never forwards. No key composes `/api/` on every
+  supported Edge release (`v1.2.0` does, `v1.1.1` does not), so both now
   fail with exit 3 and advice to remove the trailing `/` from the public path
   or to serve the operation below it. Nested operations are unchanged (#389).
 - `ferrum-alloy edge export --format gitforgeops` writes the whole tree for a
@@ -194,13 +249,10 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
 ### Security
 
 - **Scheduled fuzzing restores only its own corpus artifacts.** When the
-  Actions cache missed, `fuzz-scheduled.yml` restored the newest
-  `fuzz-corpus-<target>` artifact of any run whose branch was named like the
-  default branch, which includes a fork's pull request from a branch named
-  `main`, and unpacked it with `unzip`, which recreates symlinks. It now takes
-  the artifact only from a scheduled or dispatched run of that workflow in
-  this repository whose commit is on the default branch, and unpacks it only
-  when it holds nothing but plain files (`ci/fuzz_corpus.py`). CI integrity
+  Actions cache misses, `fuzz-scheduled.yml` takes the `fuzz-corpus-<target>`
+  artifact only from a scheduled or dispatched run of that workflow in this
+  repository whose commit is on the default branch, and unpacks it only when it
+  holds nothing but plain files (`ci/fuzz_corpus.py`). CI integrity
   only: the job holds no secrets and no write permission.
 
 ## [1.1.0] - 2026-12-07

@@ -64,6 +64,39 @@ fn record_finding_has_its_own_rule_id() {
     assert_eq!(finding.rule_version, 1);
 }
 
+/// Edge v1.2.0 adds two error classes and writes record times with up to nine
+/// fractional digits instead of whole milliseconds.
+#[test]
+fn edge_1_2_error_classes_and_timestamps_are_read() {
+    for class in ["request_header_too_large", "backend_protocol_mismatch"] {
+        let mut record = fixture("valid/connection-failure.json");
+        record["created_at"] = json!("2026-09-27T10:15:02.114207391Z");
+        record["expires_at"] = json!("2026-09-27T10:30:02.114207391Z");
+        record["detail"]["error_class"] = json!(class);
+        record["detail"]["attempts"][0]["error_class"] = json!(class);
+        let observation = parse_observation(&observation(&record)).unwrap();
+        let bytes = serde_json::to_vec(&record).unwrap();
+        let finding = bind_record(&bytes, &observation).unwrap().finding();
+        assert_eq!(finding.confidence, Confidence::Likely);
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|e| e.key == "edge.record.detail.error_class" && e.value == class),
+            "{class}: {:?}",
+            finding.evidence
+        );
+    }
+
+    // One nanosecond outside the request window is still outside.
+    let record = fixture("valid/connection-failure.json");
+    let mut window: Value = serde_json::from_slice(&observation(&record)).unwrap();
+    window["request_started_at"] = json!("2026-09-27T10:15:02.114000001Z");
+    window["response_received_at"] = json!("2026-09-27T10:15:02.115Z");
+    let window = parse_observation(&serde_json::to_vec(&window).unwrap()).unwrap();
+    assert!(bind_record(&serde_json::to_vec(&record).unwrap(), &window).is_err());
+}
+
 #[test]
 fn every_released_invalid_fixture_is_refused() {
     let valid = fixture("valid/connection-failure.json");

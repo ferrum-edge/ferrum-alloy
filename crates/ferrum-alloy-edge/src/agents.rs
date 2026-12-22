@@ -160,8 +160,9 @@ const MAX_REF_EXCERPT_CHARS: usize = 80;
 const MAX_TEXT_EXCERPT_CHARS: usize = 120;
 /// Most problems [`lint`] lists; the rest are counted in a final line.
 pub const MAX_PROBLEMS: usize = 100;
-/// Most bytes a `servers` URL may have once its variables are replaced.
-const MAX_SERVER_URL_BYTES: usize = 8 * 1024;
+/// Most bytes a `servers` URL may have, as written and once its variables are
+/// replaced (Edge v1.2.0 `MAX_SPEC_SERVER_URL_BYTES`).
+const MAX_SERVER_URL_BYTES: usize = 2_048;
 /// Most bytes the `servers` URLs of one document may have together once their
 /// variables are replaced: the size of the largest document `openapi export`
 /// reads, so URLs written out in full always fit.
@@ -1555,7 +1556,8 @@ fn endpoint_problems<'a>(
                 return;
             }
             let spec_path = join_server_base_and_path(base, path);
-            // Edge composes the key `/` as the listen path alone.
+            // Edge composes the key `/` as the listen path alone; v1.2.0 keeps
+            // its trailing slash (Edge #7683), which claims the same scope.
             let rest = if !prefix.is_empty() && spec_path == "/" {
                 ""
             } else {
@@ -1693,16 +1695,22 @@ impl ServerBases {
 /// Edge `substitute_server_variables`: `url` with each `{name}` replaced by
 /// that variable's default, in one pass over `url`. A default is copied as it
 /// is, never searched for variables, and one that contains a brace, `?` or
-/// `#` is a problem, as in Edge. The result is held to
+/// `#` is a problem, as in Edge. `url` and the result are each held to
 /// [`MAX_SERVER_URL_BYTES`]. A name without a default stays as written, which
 /// the overlap check reads as any text.
 fn expand_server_url(url: &str, variables: Option<&Map<String, Value>>) -> Result<String, String> {
+    let too_long = || {
+        format!(
+            "url is longer than {MAX_SERVER_URL_BYTES} bytes, the most Edge accepts before and after its variables are replaced"
+        )
+    };
+    if url.len() > MAX_SERVER_URL_BYTES {
+        return Err(too_long());
+    }
     let mut expanded = String::new();
     let mut append = |part: &str| {
         if part.len() > MAX_SERVER_URL_BYTES - expanded.len() {
-            return Err(format!(
-                "url is longer than {MAX_SERVER_URL_BYTES} bytes once its variables are replaced"
-            ));
+            return Err(too_long());
         }
         expanded.push_str(part);
         Ok(())

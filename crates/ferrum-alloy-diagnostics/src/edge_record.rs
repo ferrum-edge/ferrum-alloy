@@ -67,12 +67,14 @@ pub const ERROR_CLASSES: &[&str] = &[
     "response_body_too_large",
     "gateway_buffer_capacity",
     "request_body_too_large",
+    "request_header_too_large",
     "connection_pool_error",
     "port_exhaustion",
     "graceful_remote_close",
     "dispatch_policy_rejected",
     "backend_connection_limit",
     "trust_withdrawn",
+    "backend_protocol_mismatch",
     "request_error",
 ];
 /// Schema vocabulary for admission fences.

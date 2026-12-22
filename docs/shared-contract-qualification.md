@@ -73,7 +73,7 @@ gateway header name, role, or direction changed; the `diagnostic-report`,
 schemas and all 28 vendored fixtures are byte-identical, and the local report
 `x-contract` `contracts_tag`/`contracts_commit` name the new pin.
 
-After Alloy `v1.1.0`, the repository adopts signed
+After Alloy `v1.1.0`, the repository adopted signed
 [`contracts-edge-1.1.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.1.1)
 at `10dd907b8051372b69cac1e699ba6bada4ac8688` (SSH-signed tag object `711900cdedf00c5b8b5616d733854bf36f64ddc4`)
 paired with Ferrum Edge `v1.1.1` (`ff9cd8e0fc4a1456505d378d922773e9b3fbdb13`,
@@ -86,6 +86,22 @@ gateway-errors `v1.1.1` re-read note, and `main_branch_delta`. No
 admission constant, or gateway header entry changed; every vendored schema and
 fixture is byte-identical, and the local report `x-contract`
 `contracts_tag`/`contracts_commit` name the new pin.
+
+For Alloy `v1.2.0`, the repository adopts signed
+[`contracts-edge-1.2.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.0)
+at `@@CONTRACTS_COMMIT@@` (SSH-signed tag object `@@CONTRACTS_TAG_OBJECT@@`)
+paired with Ferrum Edge `v1.2.0` (`@@EDGE_COMMIT@@`,
+baseline) and `v1.1.1` (previous), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(the same 35 pinned files). Relative to `contracts-edge-1.1.1`, the
+`gateway-errors` vocabulary adds the `ErrorClass` values
+`request_header_too_large` and `backend_protocol_mismatch` and widens the
+meaning of `connection_failure`, and the three vocabularies move their Edge
+provenance, `edge_release`, `main_branch_delta` and note text. No
+`X-Gateway-Error` token, `x-ferrum-mcp` admission constant, or gateway header
+name, role, or direction changed; every vendored fixture is byte-identical, and
+the local report `x-contract` `contracts_tag`/`contracts_commit` name the new
+pin.
 
 ## v0.9.12 adoption (2026-10-05, historical)
 
