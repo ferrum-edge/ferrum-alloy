@@ -6,7 +6,7 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
-## [1.2.0] - @@RELEASE_DATE@@
+## [1.2.0] - 2026-12-22
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
 Git tag `v1.2.0` and on crates.io (the five library and CLI crates). Release

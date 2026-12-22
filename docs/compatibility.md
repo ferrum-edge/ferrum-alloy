@@ -12,7 +12,7 @@ The same pairing in machine-readable form is in [compatibility.json](compatibili
 | Distribution | Git tags, and crates.io from `v1.1.0` (the five library and CLI crates; `v1.0.0` shipped from Git only; [distribution decision](release.md#distribution-decision)) |
 | MSRV | Rust 1.94 |
 | Edge support window at release | v1.2.0 (baseline) and v1.1.1 (previous); 1.0-only support floor |
-| Edge contract pin at release | `contracts-edge-1.2.0` at `119cafd9bb306fb0bad461cd97b5189134538935` (signed tag object `@@CONTRACTS_TAG_OBJECT@@`) |
+| Edge contract pin at release | `contracts-edge-1.2.0` at `119cafd9bb306fb0bad461cd97b5189134538935` (signed tag object `96e98bc5935049d0175bcb95838042c555bc9994`) |
 
 ## Ferrum Edge pairing
 

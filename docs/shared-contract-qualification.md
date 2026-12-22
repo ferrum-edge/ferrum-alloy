@@ -89,7 +89,7 @@ fixture is byte-identical, and the local report `x-contract`
 
 For Alloy `v1.2.0`, the repository adopts signed
 [`contracts-edge-1.2.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.0)
-at `119cafd9bb306fb0bad461cd97b5189134538935` (SSH-signed tag object `@@CONTRACTS_TAG_OBJECT@@`)
+at `119cafd9bb306fb0bad461cd97b5189134538935` (SSH-signed tag object `96e98bc5935049d0175bcb95838042c555bc9994`)
 paired with Ferrum Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`,
 baseline) and `v1.1.1` (previous), as recorded in
 [compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
