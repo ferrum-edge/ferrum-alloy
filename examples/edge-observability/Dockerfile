@@ -6,7 +6,7 @@
 # Ferrum Edge v1.2.0 (published multi-arch index).
 # CI sets EDGE_IMAGE through compose.yaml to test every release in the support
 # window (docs/compatibility.json).
-ARG EDGE_IMAGE=ferrumedge/ferrum-edge@sha256:@@EDGE_IMAGE_DIGEST@@
+ARG EDGE_IMAGE=ferrumedge/ferrum-edge@sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
 WORKDIR /src
