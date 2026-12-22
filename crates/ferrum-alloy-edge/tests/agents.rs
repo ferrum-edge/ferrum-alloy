@@ -1142,6 +1142,248 @@ fn the_endpoint_overlap_follows_edges_template_aware_admission() {
     );
 }
 
+/// A server variable is replaced once, by its default as written: a default
+/// that names other variables is a problem, as in Edge, and is not expanded.
+#[test]
+fn server_variables_are_replaced_once() {
+    let mut variables = serde_json::Map::new();
+    for level in 0..12 {
+        let default = format!("{{v{:02}}}", level + 1).repeat(10);
+        variables.insert(format!("v{level:02}"), json!({ "default": default }));
+    }
+    variables.insert("v12".to_owned(), json!({ "default": "x" }));
+    let servers = json!([{ "url": "/{v00}", "variables": variables }]);
+    for (place, expected) in [
+        ("root", "servers[0].variables.v00.default contains"),
+        (
+            "item",
+            "paths./status.servers[0].variables.v00.default contains",
+        ),
+        (
+            "operation",
+            "paths./status.get.servers[0].variables.v00.default contains",
+        ),
+    ] {
+        let mut document = orders();
+        document[X_FERRUM_MCP] = json!({ "endpoint": { "path": "/shop/mcp" } });
+        let mut item = json!({ "get": operation("status", Value::Null) });
+        match place {
+            "item" => item["servers"] = servers.clone(),
+            "operation" => item["get"]["servers"] = servers.clone(),
+            _ => document["servers"] = servers.clone(),
+        }
+        document["paths"]["/status"] = item;
+        let problems = lint(&document, Some("/shop"));
+        assert_problem(&problems, expected);
+        assert!(problems.iter().all(|problem| problem.len() < 1024));
+    }
+
+    // Every use of a variable takes the default, and a name without one
+    // stays a placeholder that can spell anything.
+    for (url, served) in [
+        ("/{a}{b}{a}", Some("/shop/mcpm/status")),
+        ("/{b}{a}", None),
+        ("/{unknown}", Some("/shop/{unknown}/status")),
+    ] {
+        let mut document = orders();
+        document[X_FERRUM_MCP] = json!({ "endpoint": { "path": "/shop/mcpm" } });
+        document["paths"]["/status"] = json!({
+            "servers": [{
+                "url": url,
+                "variables": { "a": { "default": "m" }, "b": { "default": "cp" } }
+            }],
+            "get": operation("status", Value::Null)
+        });
+        let found = problems_about(&lint(&document, Some("/shop")), "inside the MCP endpoint");
+        match served {
+            Some(served) => assert_problem(&found, &format!("is served at {served:?}")),
+            None => assert!(found.is_empty(), "{url}: {found:?}"),
+        }
+    }
+}
+
+/// One server URL is held to 8 KiB and all of a document's to 16 MiB once
+/// their variables are replaced.
+#[test]
+fn expanded_server_urls_are_bounded() {
+    let with_servers = |servers: Value| {
+        let mut document = orders();
+        document[X_FERRUM_MCP] = json!({ "endpoint": { "path": "/shop/mcp" } });
+        document["paths"]["/status"] = json!({
+            "servers": servers,
+            "get": operation("status", Value::Null)
+        });
+        lint(&document, Some("/shop"))
+    };
+    let server = |uses: usize, default: usize, suffix: usize| {
+        json!({
+            "url": format!("/{}/{suffix}", "{a}".repeat(uses)),
+            "variables": { "a": { "default": "d".repeat(default) } }
+        })
+    };
+    // `/`, the default and `/0`: exactly the limit, then one byte more.
+    assert_eq!(with_servers(json!([server(1, 8_189, 0)])), [""; 0]);
+    let problems = with_servers(json!([server(1, 8_190, 0)]));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_problem(
+        &problems,
+        "paths./status.servers[0].url is longer than 8192 bytes",
+    );
+    assert_problem(
+        &with_servers(json!([server(10_000, 100_000, 0)])),
+        "paths./status.servers[0].url is longer than 8192 bytes",
+    );
+
+    // About 8,000 bytes each: 2,000 fit into the total, 2,200 do not.
+    let many = |count: usize| -> Value { (0..count).map(|i| server(80, 100, i)).collect() };
+    assert_eq!(with_servers(many(2_000)), [""; 0]);
+    let problems = with_servers(many(2_200));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_problem(
+        &problems,
+        "`servers` URLs are longer than 16777216 bytes together",
+    );
+}
+
+/// Paths that alias one Path Item share its `servers`: the list is read once,
+/// so its problems are reported once, and comparing every alias under every
+/// base stops at a limit.
+#[test]
+fn aliased_servers_are_read_once_and_compared_within_a_limit() {
+    let document = |aliases: usize, servers: Vec<Value>| {
+        let mut paths = serde_json::Map::new();
+        for index in 0..aliases {
+            paths.insert(
+                format!("/alias{index}"),
+                json!({ "$ref": "#/components/pathItems/Shared" }),
+            );
+        }
+        json!({
+            X_FERRUM_MCP: { "include": { "operations": ["shared"] } },
+            "paths": paths,
+            "components": { "pathItems": { "Shared": {
+                "servers": servers,
+                "get": { "operationId": "shared", "description": "d" }
+            } } }
+        })
+    };
+    let bases = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|index| json!({ "url": format!("/b{index}") }))
+            .collect()
+    };
+
+    let mut servers = bases(10);
+    servers.push(json!({ "url": "/{a}", "variables": { "a": { "default": "{b}" } } }));
+    let problems = lint(&document(50, servers), Some("/shop"));
+    assert_eq!(
+        problems_about(&problems, "servers[10].variables.a.default").len(),
+        1,
+        "{problems:#?}"
+    );
+
+    // 30 x 4,000 comparisons fit, and the last base of the list is reached.
+    let mut servers = bases(3_999);
+    servers.push(json!({ "url": "/mcp" }));
+    let problems = lint(&document(30, servers), Some("/shop"));
+    assert_eq!(
+        problems_about(&problems, "inside the MCP endpoint").len(),
+        30,
+        "{problems:#?}"
+    );
+    assert!(problems_about(&problems, "comparisons").is_empty());
+
+    // Past the limit the comparison stops, and says so once.
+    let problems = lint(&document(20_000, bases(20_000)), Some("/shop"));
+    assert_eq!(problems_about(&problems, "131072 comparisons").len(), 1);
+}
+
+/// The endpoint path is compared with every operation, so a very long one
+/// counts against the same limit.
+#[test]
+fn a_long_endpoint_path_is_compared_within_a_limit() {
+    let mut document = orders();
+    for index in 0..40 {
+        document["paths"][format!("/r{index}")] =
+            json!({ "get": operation(&format!("r{index}"), Value::Null) });
+    }
+    let endpoint = format!("/shop/{}", "e".repeat(1024 * 1024));
+    document[X_FERRUM_MCP] = json!({ "endpoint": { "path": endpoint } });
+    let problems = lint(&document, Some("/shop"));
+    assert_eq!(problems_about(&problems, "33554432 bytes").len(), 1);
+    assert!(problems.iter().all(|problem| problem.len() < 1024));
+}
+
+/// Two operations sharing an `operationId` are reported once, however many
+/// paths reach them.
+#[test]
+fn aliased_duplicate_operation_ids_are_reported_once() {
+    let mut paths = serde_json::Map::new();
+    for index in 0..20 {
+        for item in ["A", "B"] {
+            paths.insert(
+                format!("/{item}{index}"),
+                json!({ "$ref": format!("#/components/pathItems/{item}") }),
+            );
+        }
+    }
+    let document = json!({
+        X_FERRUM_MCP: true,
+        "paths": paths,
+        "components": { "pathItems": {
+            "A": { "get": operation("same", Value::Null) },
+            "B": { "get": operation("same", Value::Null) }
+        } }
+    });
+    let problems = lint(&document, None);
+    assert_eq!(
+        problems_about(&problems, "share operationId \"same\"").len(),
+        1,
+        "{problems:#?}"
+    );
+}
+
+/// A key under `paths` that does not start with `/` is not a path: what it
+/// holds is neither filled nor selected, and an operation there is a problem
+/// once the document publishes tools, because Edge refuses it. Other
+/// extension data under `paths` is left alone.
+#[test]
+fn keys_that_are_not_paths_hold_no_operations() {
+    let stray = json!({ "get": operation("stray", json!({ "expose": true })) });
+    let mut document = orders();
+    document["paths"]["x-note"] = stray.clone();
+    document["paths"]["x-data"] = json!({ "get": "text", "owner": "orders" });
+    assert_eq!(lint(&document, Some("/shop")), [""; 0], "not enabled");
+
+    let enabled = manifest_with("[agents]\nenabled = true\n");
+    let error = prepare(&mut document, Some(&enabled)).unwrap_err();
+    assert_eq!(error.reasons().len(), 1, "{error}");
+    assert_problem(error.reasons(), "paths.x-note holds an operation");
+    assert_eq!(document["paths"]["x-note"], stray, "left as written");
+    assert_eq!(
+        document[X_FERRUM_MCP]["include"]["operations"],
+        json!(["list_orders"])
+    );
+
+    // The same through a reference, whose target a real path may still use.
+    let mut document = orders();
+    document["x-items"] = json!({ "Shared": stray });
+    document["paths"]["stray"] = json!({ "$ref": "#/x-items/Shared" });
+    document["paths"]["/shared"] = json!({ "$ref": "#/x-items/Shared" });
+    let error = prepare(&mut document, Some(&enabled)).unwrap_err();
+    assert_eq!(error.reasons().len(), 1, "{error}");
+    assert_problem(error.reasons(), "paths.stray holds an operation");
+    assert_eq!(
+        document["x-items"]["Shared"]["get"][X_FERRUM_MCP]["annotations"],
+        json!({ "readOnlyHint": true })
+    );
+
+    // Extension data alone is no problem.
+    let mut document = orders();
+    document["paths"]["x-data"] = json!({ "get": "text", "owner": "orders" });
+    prepare(&mut document, Some(&enabled)).unwrap();
+}
+
 /// Edge decodes each literal run of an operation path with its request-path
 /// canonicalizer (`canonicalize_policy_path`) before comparing it with the
 /// endpoint scope (ferrum-alloy#315): every `pchar` escape is decoded (`%40`
