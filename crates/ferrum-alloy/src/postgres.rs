@@ -16,6 +16,11 @@
 //! the service *not ready* rather than crash-looping; an invalid URL still
 //! fails at startup.
 //!
+//! An idle connection is pinged before it is handed out only when it has
+//! been idle for at least one second; a dead one is then replaced without
+//! an error. A connection that dies within its first idle second fails the
+//! query that picks it up, and is discarded afterwards.
+//!
 //! TLS: for a host that is not local (a Unix socket or a literal loopback
 //! address; DNS names, `localhost` included, are not), `sslmode=prefer`,
 //! libpq's and SQLx's default when the URL and `PGSSLMODE` name none, is
@@ -38,11 +43,26 @@ use ferrum_alloy_telemetry::operation::{Operation, record_pool_wait};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{PgPool, Postgres};
+use sqlx::{Connection, PgPool, Postgres};
 
 use crate::config::DatabaseSettings;
 use crate::error::AlloyError;
 use crate::health::{CheckError, CheckFuture, HealthCheck};
+
+/// How long a connection may sit idle before it is pinged when acquired.
+///
+/// SQLx pings every connection as it returns to the pool, so a shorter idle
+/// time means it answered that recently, and a ping would cost each acquire
+/// on a busy pool a round trip to learn little. The price: a connection that
+/// dies within this window fails one query instead of being replaced
+/// silently. One second keeps a full pool of 10 mostly free of pings above
+/// about 10 queries a second (idle connections are used in turn), and stays
+/// far below the idle timeouts of proxies and firewalls, the usual killers
+/// of idle connections.
+///
+/// SQLx's maintenance pass, every `min(idle_timeout, max_lifetime)`, restarts
+/// the idle time without a ping, so the window also follows each pass.
+const PING_AFTER_IDLE: Duration = Duration::from_secs(1);
 
 /// Builds a lazily connecting pool from `[database]`. Must be called
 /// inside a Tokio runtime (the pool runs maintenance tasks).
@@ -89,7 +109,27 @@ pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<Pg
         .acquire_timeout(Duration::from_millis(settings.acquire_timeout_ms))
         .idle_timeout(settings.idle_timeout_ms.map(Duration::from_millis))
         .max_lifetime(settings.max_lifetime_ms.map(Duration::from_millis))
-        .test_before_acquire(true)
+        .test_before_acquire(false)
+        .before_acquire(|connection, meta| {
+            Box::pin(async move {
+                if meta.idle_for < PING_AFTER_IDLE {
+                    return Ok(true);
+                }
+                // `Ok(false)` replaces the connection, as an error would, but
+                // without SQLx's warning: a dead idle connection is routine.
+                match connection.ping().await {
+                    Ok(()) => Ok(true),
+                    Err(error) => {
+                        tracing::info!(
+                            target: "ferrum_alloy::postgres",
+                            %error,
+                            "replacing an idle database connection that failed its ping"
+                        );
+                        Ok(false)
+                    }
+                }
+            })
+        })
         .connect_lazy_with(options);
     Ok(pool)
 }

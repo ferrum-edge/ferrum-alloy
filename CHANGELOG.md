@@ -6,6 +6,18 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Changed
+
+- **A recently used PostgreSQL connection is handed out without a ping.**
+  `postgres::connect` pinged every idle connection it handed out, one database
+  round trip on every acquire. It now pings only a connection that has been
+  idle for at least one second. A connection that dies within that second
+  fails the query that picks it up instead of being replaced silently, so a
+  database restart under load can fail up to one more query per pooled
+  connection (see [configuration](docs/configuration.md#database-feature-postgres)).
+  Replacing a dead idle connection is logged at `info` under
+  `ferrum_alloy::postgres` instead of `sqlx_core::pool::inner`.
+
 ## [1.2.0] - 2026-12-22
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated

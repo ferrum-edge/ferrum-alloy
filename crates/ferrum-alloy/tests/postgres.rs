@@ -13,6 +13,7 @@
 mod support;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,8 @@ use ferrum_alloy_diagnostics::otlp::{ImportLimits, import};
 use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgPool};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing_subscriber::layer::{Context, SubscriberExt};
@@ -710,9 +713,10 @@ async fn backend_pid(connection: &mut sqlx::PgConnection) -> i32 {
         .unwrap()
 }
 
-/// Terminates a backend from a separate, unpooled connection.
+/// Terminates a backend from a separate, unpooled connection and waits
+/// until it is gone.
 async fn terminate_backend(admin: &mut sqlx::PgConnection, pid: i32) -> bool {
-    sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+    sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
         .bind(pid)
         .fetch_one(admin)
         .await
@@ -772,5 +776,178 @@ async fn a_terminated_backend_fails_the_call_and_the_pool_recovers() {
     }
     postgres::readiness(pool.clone()).check().await.unwrap();
     assert!(pool.size() <= 1);
+    admin.close().await.unwrap();
+}
+
+/// Relays connections to the test database and counts the `Sync` messages
+/// clients send. Each ends one round trip: SQLx sends one per ping and one
+/// per execution of a prepared statement it has cached.
+struct SyncCounter {
+    url: String,
+    syncs: Arc<AtomicU64>,
+}
+
+impl SyncCounter {
+    async fn start() -> Self {
+        let mut url = url::Url::parse(&database_url()).unwrap();
+        let target = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap_or(5432));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        url.set_host(Some("127.0.0.1")).unwrap();
+        url.set_port(Some(listener.local_addr().unwrap().port()))
+            .unwrap();
+        // Plaintext, so the relay can read the messages.
+        url.set_query(Some("sslmode=disable"));
+        let syncs = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&syncs);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let server = TcpStream::connect(&target).await.unwrap();
+                client.set_nodelay(true).unwrap();
+                server.set_nodelay(true).unwrap();
+                let (from_client, mut to_client) = client.into_split();
+                let (mut from_server, to_server) = server.into_split();
+                tokio::spawn(relay_client_messages(
+                    from_client,
+                    to_server,
+                    Arc::clone(&counter),
+                ));
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut from_server, &mut to_client).await;
+                });
+            }
+        });
+        Self {
+            url: url.to_string(),
+            syncs,
+        }
+    }
+
+    fn count(&self) -> u64 {
+        self.syncs.load(Ordering::SeqCst)
+    }
+}
+
+/// Forwards client messages one at a time: the startup message is a length
+/// and a payload, every later one has a type byte in front.
+async fn relay_client_messages(
+    mut client: tokio::net::tcp::OwnedReadHalf,
+    mut server: tokio::net::tcp::OwnedWriteHalf,
+    syncs: Arc<AtomicU64>,
+) -> std::io::Result<()> {
+    let mut startup = true;
+    loop {
+        let mut message = Vec::new();
+        if !startup {
+            message.push(client.read_u8().await?);
+        }
+        let length = client.read_u32().await?;
+        message.extend_from_slice(&length.to_be_bytes());
+        let body = message.len();
+        // The length counts itself.
+        message.resize(body + length as usize - 4, 0);
+        client.read_exact(&mut message[body..]).await?;
+        if !startup && message[0] == b'S' {
+            syncs.fetch_add(1, Ordering::SeqCst);
+        }
+        startup = false;
+        server.write_all(&message).await?;
+    }
+}
+
+/// Waits until the pool's only connection is back and idle. SQLx returns it
+/// from a spawned task, after a ping of its own.
+async fn returned(pool: &PgPool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pool.num_idle() == 0 {
+        assert!(Instant::now() < deadline, "the connection never came back");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Longer than the idle time after which `connect`'s pool pings.
+const PAST_PING_THRESHOLD: Duration = Duration::from_millis(1_200);
+
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn a_recently_used_connection_is_acquired_without_a_round_trip() {
+    let relay = SyncCounter::start().await;
+    let mut cfg = settings(&relay.url);
+    cfg.max_connections = 1;
+    cfg.acquire_timeout_ms = 5_000;
+    let pool = postgres::connect(&cfg, "ferrum-alloy-hot-acquire").unwrap();
+    // Connect and cache the statement.
+    sqlx::query("SELECT 1").execute(&pool).await.unwrap();
+
+    for _ in 0..3 {
+        returned(&pool).await;
+        let before = relay.count();
+        let mut connection = postgres::acquire(&pool).await.unwrap();
+        assert_eq!(relay.count() - before, 0, "no ping on a hot acquire");
+        sqlx::query("SELECT 1")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(relay.count() - before, 1, "only the query");
+        drop(connection);
+        returned(&pool).await;
+        assert_eq!(
+            relay.count() - before,
+            2,
+            "the ping on return, which vouches for the next hot acquire"
+        );
+    }
+
+    tokio::time::sleep(PAST_PING_THRESHOLD).await;
+    let before = relay.count();
+    let connection = postgres::acquire(&pool).await.unwrap();
+    assert_eq!(relay.count() - before, 1, "one ping after a longer idle");
+    drop(connection);
+}
+
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn a_backend_terminated_while_idle_is_replaced_without_an_error() {
+    let mut cfg = settings(&database_url());
+    cfg.max_connections = 1;
+    cfg.acquire_timeout_ms = 5_000;
+    let pool = postgres::connect(&cfg, "ferrum-alloy-idle-reset").unwrap();
+    let mut admin = sqlx::PgConnection::connect(&database_url()).await.unwrap();
+    let victim = backend_pid(&mut pool.acquire().await.unwrap()).await;
+    returned(&pool).await;
+    assert!(terminate_backend(&mut admin, victim).await);
+    tokio::time::sleep(PAST_PING_THRESHOLD).await;
+
+    let replacement: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(replacement, victim, "a fresh backend");
+    assert_eq!(pool.size(), 1);
+    admin.close().await.unwrap();
+}
+
+/// The documented price of skipping the ping: a connection that dies within
+/// the first idle second fails the one query that picks it up.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn a_backend_terminated_just_after_use_fails_one_query() {
+    let mut cfg = settings(&database_url());
+    cfg.max_connections = 1;
+    cfg.acquire_timeout_ms = 5_000;
+    let pool = postgres::connect(&cfg, "ferrum-alloy-hot-reset").unwrap();
+    let mut admin = sqlx::PgConnection::connect(&database_url()).await.unwrap();
+    let victim = backend_pid(&mut pool.acquire().await.unwrap()).await;
+    returned(&pool).await;
+    assert!(terminate_backend(&mut admin, victim).await);
+
+    let error = sqlx::query("SELECT 1").execute(&pool).await.unwrap_err();
+    assert!(is_connection_reset(&error), "{error:?}");
+
+    let replacement: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(replacement, victim, "the dead connection was discarded");
+    assert_eq!(pool.size(), 1);
     admin.close().await.unwrap();
 }
