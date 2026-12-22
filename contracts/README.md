@@ -34,7 +34,7 @@ plain text with `tag`, `commit` and `edge_version` lines, then one
 directory). The pairing test parses it strictly by line position and runs every
 required check (strict parse, headers, sorted unique rows, tree equality with
 no symbolic links, content hashes). The pin is `contracts-edge-1.2.0` at
-`@@CONTRACTS_COMMIT@@` (SSH-signed tag object
+`119cafd9bb306fb0bad461cd97b5189134538935` (SSH-signed tag object
 `@@CONTRACTS_TAG_OBJECT@@`, 35 pinned files). Both shared v1
 contracts are EXISTING/implemented; both the canonical provenance and Alloy's
 own copy (`diagnostics/diagnostic-report.v1.schema.json`) record
@@ -77,7 +77,7 @@ capability. Never rewrite canonical-owned bytes or weaken full schema parity
 outside `$id`/`x-contract`. This adoption updates the pin and local metadata
 together. The current
 [contracts-edge-1.2.0 release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.0)
-pins Ferrum Edge `v1.2.0` (`@@EDGE_COMMIT@@`) across 35
+pins Ferrum Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`) across 35
 vendored files: the two gateway vocabularies, the `mcp-openapi-bridge`
 vocabulary with its schema and four fixtures, the `diagnostic-ref`,
 `diagnostic-report`, and `service-manifest` v1 schemas, and the 24 shared
@@ -85,8 +85,10 @@ diagnostic-finding, diagnostic-ref, and service-manifest fixtures. Relative to
 the prior `contracts-edge-1.1.1` pin (`10dd907b8051372b69cac1e699ba6bada4ac8688`,
 Edge `v1.1.1`), `vocabularies/gateway-errors.json` adds the `ErrorClass` values
 `request_header_too_large` and `backend_protocol_mismatch` and widens the
-meaning of `connection_failure`, and the three vocabularies move their Edge
-provenance, `edge_release`, `main_branch_delta` and note text. No
+meaning of `connection_failure`, describes six existing classes in more detail,
+and maps `dispatch_policy_rejected` to `connection_failure`. The three
+vocabularies move their Edge provenance, `edge_release`, `main_branch_delta`
+and note text. No
 `X-Gateway-Error` token, `x-ferrum-mcp` admission constant, or gateway header
 name, role, or direction changed, and every vendored fixture is byte-identical.
 The `contracts-edge-1.1.1` adoption (after Alloy `v1.1.0`) moved from the

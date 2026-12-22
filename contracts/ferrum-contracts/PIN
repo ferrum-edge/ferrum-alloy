@@ -1,6 +1,6 @@
-tag contracts-edge-1.1.1
-commit 10dd907b8051372b69cac1e699ba6bada4ac8688
-edge_version v1.1.1
+tag contracts-edge-1.2.0
+commit 119cafd9bb306fb0bad461cd97b5189134538935
+edge_version v1.2.0
 a5c04514fa38df6b27182c142fcd7abcf9f0c8829a9f0a0b49e5cab80240e410  fixtures/diagnostic-finding/valid/ferrum-token-backend-error.json
 05dfe77ea86095ac2478eae53a8c7d06b0c0b15d63d964fc4dfa206a6983b310  fixtures/diagnostic-finding/valid/ferrum-token-connection-failure.json
 5dd238f7181e62614efc6b37101ef91efe769f69dfb48c7da29eaffedd2acfa3  fixtures/diagnostic-ref/invalid/created-at-not-rfc3339.json
@@ -33,6 +33,6 @@ b018964faf804596161eac8c18fe3147daddc38a8f3b269b97bc77f05715eefd  fixtures/vocab
 cf0d4935de56ce09ae730b084ff6c9d285fae9ed2e9f1b6409ca43c28966f8c9  schemas/diagnostic-report/v1.schema.json
 09c5a5010b2ea07e52b48540a873c9983fc0947d121c58d5d69fbd06c7b13dfe  schemas/service-manifest/v1.schema.json
 ca01cc0684f2a1a3c72c662dcc79edd4d6c06d0c8075911fc3549f23d40b2443  schemas/vocabulary-mcp-openapi-bridge/v1.schema.json
-8c92e6107f3aa3ecf33f3186752e6e9b5d6131838676ebcc3be22dcfcb28e676  vocabularies/gateway-errors.json
-3928e9bc14dd29b00735c858b0e0a2308673fe1490af14c05a00827128632611  vocabularies/gateway-headers.json
-a2c2264af27f534d37d863ce6bc990fb9fe04c4018f3ecfc66bbaba3c1864579  vocabularies/mcp-openapi-bridge.json
+86878c984fc187e64428e5c175ae28c67b1942efe86911c322bda91cbdafd529  vocabularies/gateway-errors.json
+61e8bdecdb19e4927fb891d96f746e765b8baa27e3d0620cdd05ceb4b9fb911b  vocabularies/gateway-headers.json
+baad3a954a72ad5dcc2371b3b97da53a577bc8befdbaf7696fdb59a1ab0aa8d1  vocabularies/mcp-openapi-bridge.json

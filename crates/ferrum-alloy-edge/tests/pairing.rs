@@ -242,7 +242,7 @@ const FINDING_FIXTURES: &str = "contracts/ferrum-contracts/fixtures/diagnostic-f
 const PINNED_GATEWAY_ERROR_MEANINGS: &[(&str, &str)] = &[
     (
         "connection_failure",
-        "Pre-wire connect-refused, DNS, TLS or pool failure (502), connect timeout (504; Edge #6770), or a pooled-transport (direct H2, native H3, HBONE, sidecar mTLS) DestinationRule maxConnections refusal before dialing (503; Edge #6771). Also the token for every ErrorClass whose request_reached_wire is false.",
+        "Pre-wire connect-refused, DNS, TLS or pool failure (502), connect timeout (504; Edge #6770), or a pooled-transport (direct H2, native H3, HBONE, sidecar mTLS) DestinationRule maxConnections refusal before dialing (503; Edge #6771). From v1.2.0 also a dispatch-policy refusal recorded before any backend dial (502; Edge #7732). Also the token for every ErrorClass whose request_reached_wire is false.",
     ),
     (
         "backend_timeout",
@@ -473,7 +473,7 @@ fn ferrum_contracts_pin_matches_the_vendored_files() {
     let root = repo_root();
     let pin = pin();
     assert_eq!(pin.tag, "contracts-edge-1.2.0");
-    assert_eq!(pin.commit, "@@CONTRACTS_COMMIT@@");
+    assert_eq!(pin.commit, "119cafd9bb306fb0bad461cd97b5189134538935");
     // The Edge release this pin targets is the contract baseline.
     assert_eq!(
         pin.edge_version.as_deref(),

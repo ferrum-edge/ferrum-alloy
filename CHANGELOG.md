@@ -13,7 +13,7 @@ Git tag `v1.2.0` and on crates.io (the five library and CLI crates). Release
 notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
 
 - **Ferrum Edge support window.** Alloy `1.2.0` supports Ferrum Edge `v1.2.0`
-  (`@@EDGE_COMMIT@@`, the new contract baseline) and
+  (`409d89d65fa3df52f014e669d43735337dbd9865`, the new contract baseline) and
   `v1.1.1` (`ff9cd8e0fc4a1456505d378d922773e9b3fbdb13`, the previous release),
   with the `contracts-edge-1.2.0` pin. `v1.1.0` and `v1.0.1` leave the window,
   and Ferrum Edge `0.x` stays unsupported.
@@ -141,8 +141,8 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   rejection before any upstream attempt (rule `alloy.r001`).
 - Adopted `contracts-edge-1.2.0` across the same 35 pinned files. The
   `gateway-errors` vocabulary adds the two error classes and the wider
-  `connection_failure` meaning; the other changes are Edge provenance and
-  descriptive text.
+  `connection_failure` meaning, and describes six existing classes in more
+  detail; the other changes are Edge provenance and descriptive text.
 - Dependency updates: `http` 1.6.0, `ipnet` 2.12.3, `rustls` 0.23.48, `serde`
   1.0.230 and `serde_json` 1.0.157.
 

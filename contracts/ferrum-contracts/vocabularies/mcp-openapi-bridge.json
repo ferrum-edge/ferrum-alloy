@@ -2,13 +2,13 @@
   "$schema": "https://github.com/ferrum-edge/ferrum-contracts/schemas/vocabulary-mcp-openapi-bridge/v1.schema.json",
   "vocabulary": "mcp-openapi-bridge",
   "version": 1,
-  "edge_release": "v1.1.1",
+  "edge_release": "v1.2.0",
   "description": "Admission rules Ferrum Edge applies to the x-ferrum-mcp OpenAPI extension (POST/PUT /api-specs) and to the OpenAPI bridge it generates (mcp_openapi_bridge): the closed key sets, the bounds, the bridged methods, the request header names a tool argument or forward_request_headers may not name, and the client headers a bridged call forwards by default. A product that writes x-ferrum-mcp (Alloy's agent-tool export) uses them to refuse what Edge refuses before submitting a spec.",
   "provenance": [
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.1",
-      "commit": "ff9cd8e0fc4a1456505d378d922773e9b3fbdb13",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "src/admin/api_specs/extractor.rs",
       "symbols": [
         "X_FERRUM_MCP_KEYS",
@@ -24,8 +24,8 @@
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.1",
-      "commit": "ff9cd8e0fc4a1456505d378d922773e9b3fbdb13",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "src/plugins/mcp_openapi_bridge.rs",
       "symbols": [
         "MAX_BRIDGE_OPERATIONS",
@@ -41,12 +41,12 @@
         "DEFAULT_FORWARDED_CLIENT_HEADERS",
         "parse_operation"
       ],
-      "note": "Transcribed verbatim from the constants at the tag, in source order."
+      "note": "Transcribed verbatim from the constants at the tag, in source order. Re-read at v1.2.0: every transcribed constant is unchanged. The tool of a root operation without a server base keeps the literal listen path, trailing slash included (Edge #7895), and is_backend_request_strip_header matches _ as equivalent to - (Edge #8065)."
     },
     {
       "repo": "ferrum-edge/ferrum-edge",
-      "ref": "v1.1.1",
-      "commit": "ff9cd8e0fc4a1456505d378d922773e9b3fbdb13",
+      "ref": "v1.2.0",
+      "commit": "409d89d65fa3df52f014e669d43735337dbd9865",
       "path": "src/proxy/headers.rs",
       "symbols": [
         "is_backend_request_strip_header",
