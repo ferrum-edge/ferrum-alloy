@@ -129,6 +129,15 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   document publishes tools, because Edge refuses such a document, and its
   annotations are no longer filled in. Other extension data under `paths` is
   unchanged.
+- `ferrum-alloy openapi export` and `agents::prepare` / `lint` / `stamp` read
+  operations and `servers` declared beside a Path Item `$ref`, as Ferrum Edge
+  does: each such field replaces the referenced Path Item's field of that
+  name, at every hop of a `$ref` chain. They were ignored, so the export and
+  `--check` accepted a document in which such an operation reused an
+  `operationId`, understated what it does or lay inside the MCP endpoint, and
+  an exposed one was missing from the stamped `include` and got no default
+  annotations. A referenced operation that is replaced at every path is no
+  longer stamped (#407).
 - The four library crates set `[package.metadata.docs.rs]` with
   `all-features = true`, so docs.rs documents the optional integrations
   (`jwt`, `postgres`, `http_client`, `tls`, `diagnostics`, `agents`, the

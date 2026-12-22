@@ -392,8 +392,9 @@ pub fn stamp(document: &mut Value, manifest: &ServiceManifest) -> Result<(), Age
 /// [`lint`] to report.
 pub fn fill_default_annotations(document: &mut Value) {
     // Locally referenced Path Items hold their operations outside `paths`;
-    // collect their locations first (immutable borrow), then fill inline
-    // items and every referenced target. A shared target is filled once;
+    // collect their locations first (immutable borrow), then fill the items
+    // under `paths`, including operations beside a `$ref`, and every Path
+    // Item their `$ref` chains pass. A shared target is filled once;
     // filling is idempotent and never replaces an explicit hint. Unresolvable
     // references are left for [`lint`] to report.
     let targets = referenced_path_items(document);
@@ -417,11 +418,13 @@ pub fn fill_default_annotations(document: &mut Value) {
 }
 
 /// One JSON Pointer for each distinct Path Item the local `$ref` chains of
-/// `paths` end at. Targets are told apart by the address of the value they
-/// resolve to, so pointers spelled differently for one target (JSON Pointer
-/// escapes allow several spellings) still yield it once, and no string is
-/// hashed or copied per alias. Inline items and references that cannot be
-/// followed are skipped.
+/// `paths` pass, the last one and every one on the way, because each can hold
+/// operations ([`PathItem`]). Targets are told apart by the address of the
+/// value they resolve to, so pointers spelled differently for one target
+/// (JSON Pointer escapes allow several spellings) still yield it once, and no
+/// string is hashed or copied per alias. A chain is left at the first target
+/// already seen, whose own chain was walked then. Inline items and references
+/// that cannot be followed are skipped.
 fn referenced_path_items(document: &Value) -> Vec<String> {
     let Some(paths) = document.get("paths").and_then(Value::as_object) else {
         return Vec::new();
@@ -430,15 +433,18 @@ fn referenced_path_items(document: &Value) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut targets = Vec::new();
     for (path, item) in paths {
-        if is_path_key(path)
-            && let Ok(Resolved {
-                value,
-                pointer: Some(pointer),
-                ..
-            }) = resolver.resolve(item)
-            && seen.insert(std::ptr::from_ref(value))
+        if !is_path_key(path) {
+            continue;
+        }
+        let mut current = item;
+        while let Ok(Resolved {
+            next: Some((pointer, target)),
+            ..
+        }) = resolver.resolve(current)
+            && seen.insert(std::ptr::from_ref(target))
         {
             targets.push(pointer.to_owned());
+            current = target;
         }
     }
     targets
@@ -502,6 +508,12 @@ fn fill_item_annotations(item: &mut Map<String, Value>) {
 /// limit of its own, because it compares every operation under every server
 /// base. The work therefore grows with the document, not with the number of
 /// aliases times the size of what they share.
+///
+/// Fields beside a Path Item `$ref` override the same fields of the referenced
+/// Path Item, one whole field at a time, as Edge reads them (OpenAPI leaves
+/// this undefined). An operation or `servers` declared there is therefore
+/// checked like any other, and one it overrides is not an operation of that
+/// path.
 ///
 /// A key under `paths` that does not start with `/` is not a path, so nothing
 /// under it is an operation. Edge refuses a document that keeps an operation
@@ -751,9 +763,9 @@ fn is_path_key(key: &str) -> bool {
 }
 
 /// Every `(path, method, operation)` of the document, with Path Item `$ref`s
-/// in the same document resolved. Paths that alias one Path Item yield the
-/// same operation objects. Keys that are not paths ([`is_path_key`]) are
-/// skipped.
+/// in the same document resolved ([`PathItem`]). Paths that alias one Path
+/// Item yield the same operation objects. Keys that are not paths
+/// ([`is_path_key`]) are skipped.
 fn operations<'a>(
     resolver: &mut Resolver<'a>,
 ) -> Vec<(&'a str, &'static str, &'a Map<String, Value>)> {
@@ -766,15 +778,11 @@ fn operations<'a>(
         if !is_path_key(path) {
             continue;
         }
-        let Some(item) = resolver
-            .resolve(item)
-            .ok()
-            .and_then(|resolved| resolved.value.as_object())
-        else {
+        let Ok(item) = resolver.path_item(item) else {
             continue;
         };
-        for method in HTTP_METHODS {
-            if let Some(operation) = item.get(*method).and_then(Value::as_object) {
+        for (method, operation) in HTTP_METHODS.iter().zip(item.operations) {
+            if let Some(operation) = operation {
                 found.push((path.as_str(), *method, operation));
             }
         }
@@ -825,16 +833,11 @@ fn path_item_problems(resolver: &mut Resolver<'_>, problems: &mut Problems) {
         return;
     };
     for (path, item) in paths {
-        match resolver.resolve(item) {
+        match resolver.path_item(item) {
             Err(problem) => {
                 problems.push_with(|| format!("paths.{}: {problem}", excerpt_text(path)));
             }
-            Ok(resolved)
-                if !is_path_key(path)
-                    && HTTP_METHODS.iter().any(|method| {
-                        resolved.value.get(*method).is_some_and(Value::is_object)
-                    }) =>
-            {
+            Ok(item) if !is_path_key(path) && item.operations.iter().any(Option::is_some) => {
                 problems.push_with(|| {
                     format!(
                         "paths.{} holds an operation, but the key does not start with `/`, so it is not a path; Edge refuses such a document",
@@ -864,15 +867,41 @@ fn explicit_expose(operation: &Map<String, Value>) -> Option<bool> {
     }
 }
 
-/// Where a local `$ref` chain ends.
+/// Where a local `$ref` chain leads.
 #[derive(Clone, Copy)]
 struct Resolved<'a> {
     /// The value the chain ends at (the value itself when it has no `$ref`).
     value: &'a Value,
-    /// The JSON Pointer of the chain's last hop; `None` without a `$ref`.
-    pointer: Option<&'a str>,
+    /// The chain's first hop: the JSON Pointer the value's own `$ref` names
+    /// and what is there; `None` without a `$ref`.
+    next: Option<(&'a str, &'a Value)>,
     /// `$ref` hops followed.
     hops: usize,
+}
+
+/// The fields of a Path Item these checks read, as Edge resolves them
+/// (`resolve_path_item`): each field beside a `$ref` replaces the referenced
+/// Path Item's field of that name, whole, at every hop of the chain. A field
+/// that is present but not an object, such as `get: null`, replaces it too.
+#[derive(Clone, Copy, Default)]
+struct PathItem<'a> {
+    /// In the order of [`HTTP_METHODS`].
+    operations: [Option<&'a Map<String, Value>>; HTTP_METHODS.len()],
+    servers: Option<&'a Value>,
+}
+
+impl<'a> PathItem<'a> {
+    /// Puts the fields `item` declares itself over the ones already here.
+    fn overlay(&mut self, item: &'a Map<String, Value>) {
+        for (method, operation) in HTTP_METHODS.iter().zip(&mut self.operations) {
+            if let Some(declared) = item.get(*method) {
+                *operation = declared.as_object();
+            }
+        }
+        if let Some(servers) = item.get("servers") {
+            self.servers = Some(servers);
+        }
+    }
 }
 
 /// Follows local `$ref`s (`#/...` JSON Pointers), remembering the outcome for
@@ -883,6 +912,9 @@ struct Resolver<'a> {
     document: &'a Value,
     /// Keyed by the address of a value that has a `$ref`.
     memo: HashMap<*const Value, Result<Resolved<'a>, String>>,
+    /// Every Path Item read so far, keyed by its address, so one that many
+    /// paths reference is read once and each path adds only its own fields.
+    path_items: HashMap<*const Value, Rc<PathItem<'a>>>,
     /// Whether a resolved request body offers a JSON media type, keyed by
     /// the body's address, so a body shared by many operations is scanned
     /// once.
@@ -894,6 +926,7 @@ impl<'a> Resolver<'a> {
         Self {
             document,
             memo: HashMap::new(),
+            path_items: HashMap::new(),
             json_bodies: HashMap::new(),
         }
     }
@@ -902,15 +935,15 @@ impl<'a> Resolver<'a> {
     /// more hops, or one that never ends, is a problem.
     fn resolve(&mut self, value: &'a Value) -> Result<Resolved<'a>, String> {
         // The values with a `$ref` passed on this walk, in order, and the
-        // pointer each one names.
-        let mut chain: Vec<(&'a Value, &'a str)> = Vec::new();
+        // pointer each one names with what is there.
+        let mut chain: Vec<(&'a Value, Option<(&'a str, &'a Value)>)> = Vec::new();
         let mut on_chain = HashSet::new();
         let mut current = value;
         let tail = loop {
             let Some(reference) = current.get("$ref") else {
                 break Ok(Resolved {
                     value: current,
-                    pointer: None,
+                    next: None,
                     hops: 0,
                 });
             };
@@ -928,8 +961,9 @@ impl<'a> Resolver<'a> {
                     excerpt(reference)
                 ));
             };
-            chain.push((current, pointer));
-            match self.document.pointer(pointer) {
+            let next = self.document.pointer(pointer);
+            chain.push((current, next.map(|next| (pointer, next))));
+            match next {
                 Some(next) => current = next,
                 None => break Err(format!("$ref {} does not resolve", excerpt(reference))),
             }
@@ -938,10 +972,9 @@ impl<'a> Resolver<'a> {
         // that link, so a later walk reaching any of them stops there. The
         // tail is measured from where the walk stopped, one hop past the
         // last link.
-        let last_pointer = chain.last().map(|(_, pointer)| *pointer);
         let length = chain.len();
         let mut outcome = tail;
-        for (index, (link, _)) in chain.into_iter().enumerate().rev() {
+        for (index, (link, next)) in chain.into_iter().enumerate().rev() {
             let result = match &outcome {
                 Err(problem) => Err(problem.clone()),
                 Ok(end) => {
@@ -953,7 +986,7 @@ impl<'a> Resolver<'a> {
                     } else {
                         Ok(Resolved {
                             value: end.value,
-                            pointer: end.pointer.or(last_pointer),
+                            next,
                             hops,
                         })
                     }
@@ -965,6 +998,43 @@ impl<'a> Resolver<'a> {
             }
         }
         outcome
+    }
+
+    /// The Path Item `item` stands for, with the fields beside each `$ref` of
+    /// its chain laid over what that `$ref` names ([`PathItem`]). A chain that
+    /// does not end at an object is an empty Path Item, whatever is beside
+    /// its `$ref`s, as in Edge.
+    fn path_item(&mut self, item: &'a Value) -> Result<Rc<PathItem<'a>>, String> {
+        if !self.resolve(item)?.value.is_object() {
+            return Ok(Rc::default());
+        }
+        // The Path Items on this walk that were not read before, in order.
+        let mut unread = Vec::new();
+        let mut current = item;
+        let mut read = loop {
+            if let Some(known) = self.path_items.get(&std::ptr::from_ref(current)) {
+                break Rc::clone(known);
+            }
+            unread.push(current);
+            // The whole chain resolves, so every hop of it does.
+            match self.resolve(current)?.next {
+                Some((_, next)) => current = next,
+                None => break Rc::default(),
+            }
+        };
+        for item in unread.into_iter().rev() {
+            // A bare `$ref` adds nothing: it shares what the target reads as.
+            if let Some(fields) = item.as_object()
+                && fields.keys().any(|field| field != "$ref")
+            {
+                let mut own = *read;
+                own.overlay(fields);
+                read = Rc::new(own);
+            }
+            self.path_items
+                .insert(std::ptr::from_ref(item), Rc::clone(&read));
+        }
+        Ok(read)
     }
 }
 
@@ -1413,7 +1483,8 @@ fn operation_extension<'a>(
 /// `/m@p`), and a path parameter stands for any value, so `/{name}/status`
 /// overlaps `/mcp`.
 /// Root `servers` count as `/` (the publisher replaces the exported ones)
-/// and as written; Path Item and operation `servers` replace them.
+/// and as written; Path Item and operation `servers` replace them, and those
+/// beside a Path Item `$ref` replace the referenced Path Item's.
 /// Like Edge, it refuses a document with more paths under more bases than its
 /// limits allow ([`MAX_ENDPOINT_CHECKS`], [`MAX_ENDPOINT_CHECK_BYTES`]).
 fn endpoint_problems<'a>(
@@ -1465,9 +1536,9 @@ fn endpoint_problems<'a>(
             )
             .or_else(|| {
                 let item = path_items?.get(path)?;
-                let item = resolver.resolve(item).ok()?.value;
+                let item = resolver.path_item(item).ok()?;
                 servers.bases(
-                    item.get("servers"),
+                    item.servers,
                     || format!("paths.{}.servers", excerpt_text(path)),
                     problems,
                 )
@@ -1947,5 +2018,26 @@ mod tests {
             "x-item~2": { "get": {} }
         });
         assert_eq!(referenced_path_items(&document), ["/x-item~2"]);
+    }
+
+    /// Every Path Item on a chain is a target, once, wherever a path enters
+    /// the chain.
+    #[test]
+    fn referenced_path_items_include_every_hop() {
+        let document = json!({
+            "paths": {
+                "/a": { "$ref": "#/x-second" },
+                "/b": { "$ref": "#/x-first" },
+                "/c": { "$ref": "#/x-first" },
+                "/d": { "$ref": "#/x-missing" }
+            },
+            "x-first": { "$ref": "#/x-second", "put": {} },
+            "x-second": { "$ref": "#/x-third", "post": {} },
+            "x-third": { "get": {} }
+        });
+        assert_eq!(
+            referenced_path_items(&document),
+            ["/x-second", "/x-third", "/x-first"]
+        );
     }
 }

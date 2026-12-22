@@ -137,10 +137,11 @@ jobs for the v0.9.21 bump (#334) passed on `main` at `d54999f` by
    `FERRUM_TLS_CA_BUNDLE_PATH`) still exist. The `x-ferrum-mcp` endpoint
    overlap rule (any operation path, bridged or not, under every effective
    server base; Edge #7406, #7410) is the one `ferrum_alloy_edge::agents`
-   ports (#313, #318), with two known gaps that need a document Alloy's own
-   export does not produce: Alloy reads a referenced Path Item's `servers`
-   from the `$ref` target and does not apply Edge's sibling overlay on the
-   referring item, and it does not enforce Edge v0.9.21's per-document
+   ports (#313, #318), with two gaps known at this audit that need a
+   document Alloy's own export does not produce: Alloy read a referenced Path
+   Item's `servers` from the `$ref` target and did not apply Edge's sibling
+   overlay on the referring item (since closed for `servers` and operations,
+   #407), and it does not enforce Edge v0.9.21's per-document
    overlap budget (65,536 operation and server-base paths, 16 MiB of path
    text). v0.9.21 also refuses, for the whole document (`422
    UnsupportedOperationField`), a Path Item under `paths` or

@@ -1476,3 +1476,184 @@ fn the_endpoint_path_must_be_canonical_like_edge() {
         );
     }
 }
+
+/// `/orders` references `Outer`, which references `Inner`; each of the three
+/// Path Items declares an exposed operation of its own.
+fn overlaid_orders() -> Value {
+    let exposed = |id: &str| operation(id, json!({ "expose": true }));
+    json!({
+        "openapi": "3.1.0",
+        "info": { "title": "orders-api", "version": "1" },
+        "paths": { "/orders": {
+            "$ref": "#/components/pathItems/Outer",
+            "delete": exposed("delete_orders")
+        } },
+        "components": { "pathItems": {
+            "Outer": {
+                "$ref": "#/components/pathItems/Inner",
+                "post": exposed("create_order")
+            },
+            "Inner": { "get": exposed("list_orders") }
+        } }
+    })
+}
+
+/// Edge lays the fields beside a Path Item `$ref` over the referenced Path
+/// Item, so an operation there, at any hop, is published like any other: it
+/// is stamped, filled and checked (#407).
+#[test]
+fn operations_beside_a_path_item_reference_are_operations() {
+    let enabled = manifest_with("[agents]\nenabled = true\n");
+    let mut document = overlaid_orders();
+    assert!(prepare(&mut document, Some(&enabled)).unwrap().is_empty());
+    assert_eq!(
+        document[X_FERRUM_MCP]["include"]["operations"],
+        json!(["create_order", "delete_orders", "list_orders"])
+    );
+    assert_eq!(
+        document["paths"]["/orders"]["delete"][X_FERRUM_MCP]["annotations"],
+        json!({ "readOnlyHint": false, "destructiveHint": true })
+    );
+    let items = &document["components"]["pathItems"];
+    assert_eq!(
+        items["Outer"]["post"][X_FERRUM_MCP]["annotations"],
+        json!({ "readOnlyHint": false })
+    );
+    assert_eq!(
+        items["Inner"]["get"][X_FERRUM_MCP]["annotations"],
+        json!({ "readOnlyHint": true })
+    );
+
+    // Hints that understate the operation.
+    let mut document = overlaid_orders();
+    document["paths"]["/orders"]["delete"][X_FERRUM_MCP]["annotations"] =
+        json!({ "readOnlyHint": true });
+    let error = prepare(&mut document, Some(&enabled)).unwrap_err();
+    assert_problem(
+        &error.0,
+        "paths./orders.delete changes state but claims `readOnlyHint: true`",
+    );
+
+    // An `operationId` the referenced Path Item already uses.
+    let mut document = overlaid_orders();
+    document["paths"]["/orders"]["delete"]["operationId"] = json!("list_orders");
+    let error = prepare(&mut document, Some(&enabled)).unwrap_err();
+    assert_problem(&error.0, "share operationId \"list_orders\"");
+
+    // The MCP endpoint, for an operation no agent is offered.
+    let mut document = json!({
+        X_FERRUM_MCP: { "include": { "operations": ["list_orders"] } },
+        "paths": {
+            "/orders": { "get": operation("list_orders", Value::Null) },
+            "/mcp/x": { "$ref": "#/x-empty", "post": operation("hidden", Value::Null) }
+        },
+        "x-empty": {}
+    });
+    let overlap = "paths./mcp/x.post is served at \"/shop/mcp/x\"";
+    assert_problem(&lint(&document, Some("/shop")), overlap);
+    document["paths"]["/mcp/x"]
+        .as_object_mut()
+        .unwrap()
+        .remove("post");
+    assert_eq!(lint(&document, Some("/shop")), Vec::<String>::new());
+
+    // A key that is not a path.
+    document["paths"]["x-note"] =
+        json!({ "$ref": "#/x-empty", "get": operation("note", Value::Null) });
+    assert_problem(&lint(&document, None), "paths.x-note holds an operation");
+}
+
+/// The field beside the `$ref` wins, whole, so the operation it replaces is
+/// not an operation of that path (#407).
+#[test]
+fn operations_beside_a_path_item_reference_replace_the_referenced_ones() {
+    let enabled = manifest_with("[agents]\nenabled = true\n");
+    let mut document = overlaid_orders();
+    document["paths"]["/orders"]["get"] = operation("list_orders_v2", Value::Null);
+    prepare(&mut document, Some(&enabled)).unwrap();
+    assert_eq!(
+        document[X_FERRUM_MCP]["include"]["operations"],
+        json!(["create_order", "delete_orders"])
+    );
+
+    // `null` replaces the operation with none, and a replaced operation's
+    // `operationId` is free for the one that replaces it.
+    let mut document = overlaid_orders();
+    document["paths"]["/orders"]["get"] = Value::Null;
+    document["paths"]["/orders"]["delete"]["operationId"] = json!("list_orders");
+    prepare(&mut document, Some(&enabled)).unwrap();
+    assert_eq!(
+        document[X_FERRUM_MCP]["include"]["operations"],
+        json!(["create_order", "list_orders"])
+    );
+
+    // Another path still reaches the referenced operation.
+    let mut document = overlaid_orders();
+    document["paths"]["/orders"]["get"] = operation("list_orders_v2", Value::Null);
+    document["paths"]["/all-orders"] = json!({ "$ref": "#/components/pathItems/Inner" });
+    prepare(&mut document, Some(&enabled)).unwrap();
+    assert_eq!(
+        document[X_FERRUM_MCP]["include"]["operations"],
+        json!(["create_order", "delete_orders", "list_orders"])
+    );
+
+    // A chain that does not end at an object holds no operation in Edge.
+    let mut document = overlaid_orders();
+    document["components"]["pathItems"]["Inner"] = json!([]);
+    let error = prepare(&mut document, Some(&enabled)).unwrap_err();
+    assert_problem(&error.0, "no operation with an operationId sets");
+}
+
+/// `servers` beside a Path Item `$ref` replace the referenced Path Item's,
+/// for its operations too (#407).
+#[test]
+fn servers_beside_a_path_item_reference_are_the_effective_ones() {
+    let document = |beside: Value, referenced: Value| {
+        let mut document = json!({
+            X_FERRUM_MCP: true,
+            "paths": { "/status": { "$ref": "#/components/pathItems/Status" } },
+            "components": { "pathItems": { "Status": {
+                "get": operation("status", Value::Null)
+            } } }
+        });
+        if !beside.is_null() {
+            document["paths"]["/status"]["servers"] = beside;
+        }
+        document["components"]["pathItems"]["Status"]["servers"] = referenced;
+        lint(&document, Some("/shop"))
+    };
+    let at = |url: &str| json!([{ "url": url }]);
+    let overlap = "paths./status.get is served at \"/shop/mcp/status\"";
+    assert_problem(&document(Value::Null, at("/mcp")), overlap);
+    assert_problem(&document(at("/mcp"), at("/api")), overlap);
+    assert_eq!(document(at("/api"), at("/mcp")), Vec::<String>::new());
+}
+
+/// A shared Path Item is read once even when every path that references it
+/// adds an operation of its own: the shared operation's problem is reported
+/// once, and each path still counts all of its operations.
+#[test]
+fn overlaid_aliases_read_the_shared_path_item_once() {
+    let mut paths = serde_json::Map::new();
+    for index in 0..2000 {
+        paths.insert(
+            format!("/alias{index}"),
+            json!({
+                "$ref": "#/components/pathItems/Shared",
+                "put": operation(&format!("own{index}"), json!({ "expose": true }))
+            }),
+        );
+    }
+    let document = json!({
+        X_FERRUM_MCP: true,
+        "paths": paths,
+        "components": { "pathItems": { "Shared": {
+            "get": { "operationId": "shared", X_FERRUM_MCP: { "unknown": true } }
+        } } }
+    });
+    let problems = lint(&document, None);
+    for topic in ["has the unknown key", "has no description"] {
+        assert_eq!(problems_about(&problems, topic).len(), 1, "{problems:#?}");
+    }
+    assert_problem(&problems, "selects 4000 operations");
+}

@@ -3445,6 +3445,109 @@ fn openapi_export_refuses_operations_under_keys_that_are_not_paths() {
     assert!(!out.exists(), "nothing is written");
 }
 
+/// Ferrum Edge lays the fields beside a Path Item `$ref` over the referenced
+/// Path Item, so the export reads an operation or `servers` there like any
+/// other, also when it renames the paths and their references (#407).
+#[test]
+fn openapi_export_reads_fields_beside_a_path_item_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = std::fs::read_to_string(fixture("openapi/orders-api.toml"))
+        .unwrap()
+        .replace(
+            "service_base_path = \"/\"",
+            "service_base_path = \"/internal/\"",
+        );
+    assert!(manifest.contains("/internal/"));
+    let manifest = write(dir.path(), "manifest.toml", &manifest);
+    let operation = |id: &str| {
+        serde_json::json!({
+            "operationId": id,
+            "summary": format!("The {id} operation."),
+            "x-ferrum-mcp": { "expose": true },
+            "responses": { "200": { "description": "OK" } }
+        })
+    };
+    let input = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Orders", "version": "1" },
+        "paths": {
+            "/internal/orders": { "get": operation("list_orders") },
+            "/internal/archive": {
+                "$ref": "#/paths/~1internal~1orders",
+                "servers": [{ "url": "/" }],
+                "get": operation("list_archive"),
+                "delete": operation("delete_archive")
+            }
+        }
+    });
+    let export = |name: &str, document: &serde_json::Value| {
+        let input = write(dir.path(), &format!("{name}.json"), &document.to_string());
+        let out = dir.path().join(format!("{name}.out.json"));
+        let args = [
+            "openapi",
+            "export",
+            "--input",
+            &input,
+            "--manifest",
+            &manifest,
+            "--output",
+            out.to_str().unwrap(),
+        ];
+        let exported = run(&args);
+        let check = run(&[&args[..], &["--check"]].concat());
+        assert_eq!(code(&exported), code(&check), "{name}: {}", stderr(&check));
+        (exported, out)
+    };
+
+    let (output, out) = export("overlay", &input);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let written = read_json(&out);
+    assert_eq!(
+        written["x-ferrum-mcp"]["include"]["operations"],
+        serde_json::json!(["delete_archive", "list_archive", "list_orders"])
+    );
+    let archive = &written["paths"]["/archive"];
+    assert_eq!(archive["$ref"], "#/paths/~1orders");
+    assert!(archive.get("servers").is_none(), "{archive}");
+    assert_eq!(
+        archive["delete"]["x-ferrum-mcp"]["annotations"],
+        serde_json::json!({ "readOnlyHint": false, "destructiveHint": true })
+    );
+
+    let mut understated = input.clone();
+    understated["paths"]["/internal/archive"]["delete"]["x-ferrum-mcp"]["annotations"] =
+        serde_json::json!({ "readOnlyHint": true });
+    let mut duplicate = input.clone();
+    duplicate["paths"]["/internal/archive"]["delete"]["operationId"] = "list_orders".into();
+    let mut overlapping = input.clone();
+    overlapping["paths"]["/internal/mcp/x"] = serde_json::json!({
+        "$ref": "#/components/pathItems/Empty",
+        "post": { "responses": { "200": { "description": "OK" } } }
+    });
+    overlapping["components"] = serde_json::json!({ "pathItems": { "Empty": {} } });
+    let mut elsewhere = input.clone();
+    elsewhere["paths"]["/internal/archive"]["servers"] = serde_json::json!([{ "url": "/v2" }]);
+    for (name, document, expected) in [
+        (
+            "understated",
+            understated,
+            "paths./archive.delete changes state but claims `readOnlyHint: true`",
+        ),
+        ("duplicate", duplicate, "share operationId \"list_orders\""),
+        ("overlapping", overlapping, "paths./mcp/x.post is served at"),
+        ("servers", elsewhere, "declares `servers` that differ"),
+    ] {
+        let (output, out) = export(name, &document);
+        assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains(expected),
+            "{name}: {}",
+            stderr(&output)
+        );
+        assert!(!out.exists(), "{name}: nothing is written");
+    }
+}
+
 /// `openapi export --check` reads the existing output only up to the
 /// output limit (64 MiB); a larger file is drift.
 #[test]
