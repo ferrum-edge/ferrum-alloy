@@ -36,7 +36,7 @@ openapi = ["dep:utoipa", "dep:utoipa-axum"]
 # The OpenAPI documentation UI: Swagger UI from embedded assets (Apache-2.0,
 # assets/swagger-ui/). No dependency beyond `openapi`.
 openapi-ui = ["openapi"]
-jwt = ["dep:jsonwebtoken", "http-client"]
+jwt = ["dep:jsonwebtoken", "dep:ring", "http-client"]
 http-client = ["dep:reqwest", "dep:url", "dep:rustls", "dep:rustls-platform-verifier"]
 compression = ["tower-http/compression-gzip", "tower-http/compression-br"]
 cors = ["tower-http/cors"]
@@ -83,6 +83,8 @@ sqlx = { workspace = true, optional = true, features = ["postgres", "runtime-tok
 utoipa = { workspace = true, optional = true, features = ["macros"] }
 utoipa-axum = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true, features = ["rust_crypto"] }
+# SHA-256 of verified tokens; rustls (`http-client`) already uses `ring`.
+ring = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true, features = ["rustls-no-provider", "json"] }
 url = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }

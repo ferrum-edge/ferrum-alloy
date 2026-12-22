@@ -1212,6 +1212,133 @@ async fn the_authorizer_decides_after_authentication() {
     );
 }
 
+/// The policy sees every request, also those whose token was verified
+/// before, and can change its mind.
+#[tokio::test]
+async fn the_authorizer_decides_on_every_request_with_one_token() {
+    let key = SigningKey::new("k1");
+    let jwks = jwks_server(&[&key]).await;
+    let verifier = JwtVerifier::new(&settings(jwks.addr, 60_000)).unwrap();
+    let decisions = Arc::new(AtomicUsize::new(0));
+    let decided = Arc::clone(&decisions);
+    let router = Router::new()
+        .route("/me", get(|| async { "served" }))
+        .route_layer(verifier.layer().with_authorizer(
+            move |_: &Principal, _: &http::request::Parts| {
+                let even = decided.fetch_add(1, Ordering::SeqCst).is_multiple_of(2);
+                even.then_some(()).ok_or_else(|| "not now".to_owned())
+            },
+        ));
+    let token = key.sign(&claims(), Some("k1"));
+    for expected in [200, 403, 200, 403] {
+        assert_eq!(call(&router, Some(&token)).await.0, expected);
+    }
+    assert_eq!(decisions.load(Ordering::SeqCst), 4);
+}
+
+/// The second verification of a token, answered from memory, yields what
+/// the first one did, whatever the algorithm and the shape of the claims.
+#[tokio::test]
+async fn a_repeated_token_yields_an_equal_principal() {
+    let (ec, ed) = (SigningKey::new("ec"), SigningKey::ed25519("ed"));
+    let jwks = jwks_server(&[]).await;
+    jwks.serve_jwks(&[ec.jwk(), ed.jwk(), rsa_jwk(Some("rsa"), Some("RS256"))]);
+    let mut config = settings(jwks.addr, 60_000);
+    config.algorithms = ["RS256", "ES256", "EdDSA"].map(str::to_owned).to_vec();
+    let verifier = JwtVerifier::new(&config).unwrap();
+    let mut detailed = claims();
+    detailed["aud"] = json!(["orders-api", "billing-api"]);
+    detailed["nbf"] = json!(now() as f64 - 10.5);
+    detailed["scope"] = json!("orders:read  orders:write");
+    detailed["realm_access"] = json!({ "roles": ["admin", null, 1.5] });
+    let mut array_scopes = claims();
+    let object = array_scopes.as_object_mut().unwrap();
+    object.remove("scope");
+    object.remove("sub");
+    object.insert("scp".into(), json!(["orders:read", 7, "orders:write"]));
+    for token in [
+        ec.sign(&detailed, Some("ec")),
+        ed.sign(&detailed, Some("ed")),
+        ed.sign(&array_scopes, Some("ed")),
+        rsa_sign(Algorithm::RS256, Some("rsa")),
+    ] {
+        let first = verifier.verify(&token).await.unwrap();
+        assert!(first.has_scope("orders:read"));
+        for _ in 0..3 {
+            assert_eq!(verifier.verify(&token).await.unwrap(), first);
+        }
+    }
+    assert_eq!(jwks.fetches(), 1);
+}
+
+/// A token's acceptance ends at its `exp`, also when it was verified before.
+#[tokio::test]
+async fn a_verified_token_is_refused_once_it_expires() {
+    let key = SigningKey::new("k1");
+    let jwks = jwks_server(&[&key]).await;
+    let verifier = JwtVerifier::new(&settings(jwks.addr, 60_000)).unwrap();
+    let mut expiring = claims();
+    expiring["exp"] = json!(now() + 3);
+    let token = key.sign(&expiring, Some("k1"));
+    assert_eq!(status_of(&verifier, &token).await, 200);
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    let (status, _, headers) = call(&protected(&verifier), Some(&token)).await;
+    assert_eq!(status, 401);
+    assert_eq!(headers["www-authenticate"], INVALID_TOKEN);
+}
+
+/// A refusal is not remembered: the token is accepted once its `nbf` passes.
+#[tokio::test]
+async fn a_token_refused_before_its_nbf_is_accepted_after_it() {
+    let key = SigningKey::new("k1");
+    let jwks = jwks_server(&[&key]).await;
+    let verifier = JwtVerifier::new(&settings(jwks.addr, 60_000)).unwrap();
+    let mut early = claims();
+    early["nbf"] = json!(now() + 3);
+    let token = key.sign(&early, Some("k1"));
+    assert_eq!(status_of(&verifier, &token).await, 401);
+    tokio::time::sleep(Duration::from_millis(4_500)).await;
+    assert_eq!(status_of(&verifier, &token).await, 200);
+}
+
+/// Callers verifying two tokens while the key behind their `kid` is replaced:
+/// once a caller sees the new key accepted, it never sees the old one's token
+/// accepted again, however often that token verified before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_key_ends_acceptance_for_every_concurrent_caller() {
+    let (old, new) = (SigningKey::new("k1"), SigningKey::new("k1"));
+    let jwks = jwks_server(&[&old]).await;
+    let verifier = short_lived(jwks.addr, 100, 0);
+    let old_token = old.sign(&claims(), Some("k1"));
+    let new_token = new.sign(&claims(), Some("k1"));
+    verifier.verify(&old_token).await.unwrap();
+    let mut callers = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let verifier = verifier.clone();
+        let (old_token, new_token) = (old_token.clone(), new_token.clone());
+        callers.spawn(async move {
+            let (mut before, mut after) = (0, 0);
+            while after < 50 {
+                if verifier.verify(&new_token).await.is_ok() {
+                    after += 1;
+                }
+                if let Ok(principal) = verifier.verify(&old_token).await {
+                    assert_eq!(after, 0, "the replaced key verified a token");
+                    assert_eq!(principal.subject.as_deref(), Some("user-1"));
+                    before += 1;
+                }
+                tokio::task::yield_now().await;
+            }
+            before
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    jwks.serve(&[&new]);
+    let finished = tokio::time::timeout(Duration::from_secs(60), callers.join_all());
+    let before = finished.await.expect("every caller sees the new key");
+    assert!(before.iter().all(|&accepted| accepted > 0));
+}
+
 /// Only plain JWTs verify: `crit` extensions this verifier does not
 /// understand, JWE/compression markers, nested-JWT `cty`, and non-access
 /// `typ` values are rejected even on an otherwise valid token, while the

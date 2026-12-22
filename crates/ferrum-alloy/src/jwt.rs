@@ -27,6 +27,10 @@
 //!   refreshes fail, then verification fails closed;
 //! * a JWKS outage is `503 auth-unavailable`, not `401`, also when a failed
 //!   refresh leaves a cached key set that holds no key for the token;
+//! * a token that verified is remembered by its digest, in bounded memory, so
+//!   that its next use needs no signature check. It is accepted again only
+//!   under the same key set, while that may still be used, and after `exp`
+//!   and `nbf` are checked again. Rejected tokens are never remembered;
 //! * the token comes from the request's only `Authorization` header: several
 //!   are refused (`401`, `error="invalid_request"`) without verifying any,
 //!   and `Bearer` with an empty credential counts as no token.
@@ -37,7 +41,7 @@
 
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::FromRequestParts;
@@ -61,6 +65,7 @@ use crate::config::{
 };
 use crate::error::AlloyError;
 use crate::problem::{Problem, ProblemKind, sanitize_detail};
+use crate::verified_tokens::{self, Clock, VerifiedTokens};
 use ferrum_alloy_telemetry::cache::CacheControl;
 
 /// A verified caller.
@@ -372,6 +377,7 @@ struct Inner {
     max_age: Duration,
     max_stale: Duration,
     state: RwLock<KeyState>,
+    verified: VerifiedTokens<Vec<Key>>,
 }
 
 /// Verifies bearer tokens against a JWKS.
@@ -534,6 +540,7 @@ impl JwtVerifier {
                     attempts: 0,
                     latest: None,
                 }),
+                verified: VerifiedTokens::new(),
             }),
         })
     }
@@ -763,6 +770,14 @@ impl JwtVerifier {
         }
     }
 
+    /// The time to check a remembered token's `exp` and `nbf` against;
+    /// `None` when the system clock is set before 1970.
+    fn clock(&self) -> Option<Clock> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let leeway = self.inner.leeway;
+        Some(Clock { now, leeway })
+    }
+
     /// Verifies a compact JWS and returns the principal.
     ///
     /// Only plain JWTs are accepted: a header carrying `crit`, `enc`,
@@ -842,6 +857,14 @@ impl JwtVerifier {
             // not say whether it holds one now: an outage, not a bad token.
             Ok(None) => return Err(AuthError::KeysUnavailable),
         };
+        // Looked up only now, so that a remembered token takes every step
+        // above, refreshes included, exactly like any other.
+        let digest = verified_tokens::digest(token);
+        if let (Some(digest), Some(clock)) = (&digest, self.clock())
+            && let Some(principal) = self.inner.verified.get(digest, &keys.keys, clock)
+        {
+            return Ok(Principal::clone(&principal));
+        }
         let mut validation = Validation::new(header.alg);
         validation.algorithms = vec![header.alg];
         validation.set_issuer(&[self.inner.issuer.as_str()]);
@@ -888,13 +911,18 @@ impl JwtVerifier {
                 .collect(),
             _ => Vec::new(),
         };
-        Ok(Principal {
+        let principal = Principal {
             subject,
             issuer: self.inner.issuer.clone(),
             audiences,
             scopes,
             claims,
-        })
+        };
+        if let (Some(digest), Some(clock)) = (digest, self.clock()) {
+            let verified = &self.inner.verified;
+            verified.insert(digest, &keys.keys, &principal, clock);
+        }
+        Ok(principal)
     }
 
     /// A layer requiring a valid token on the wrapped routes.
@@ -1152,12 +1180,139 @@ impl JwtSettings {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use http::header::{AGE, CACHE_CONTROL, HeaderMap, HeaderValue};
+    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, jwk::Jwk};
+    use serde_json::json;
 
-    use super::{jwks_lifetime, jwks_tls};
+    use super::{
+        AuthError, JwtSettings, JwtVerifier, Key, Principal, jwks_lifetime, jwks_tls,
+        verified_tokens,
+    };
     use crate::http_client::tests::{handshake, unavailable, verified_by_test_ca};
+
+    fn signing_key() -> EncodingKey {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        EncodingKey::from_ec_der(&pair.serialize_der())
+    }
+
+    fn sign(key: &EncodingKey) -> String {
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some("k1".into());
+        let exp = jsonwebtoken::get_current_timestamp() + 300;
+        let claims = json!({ "iss": "https://issuer.test", "aud": "orders-api", "sub": "user-1", "exp": exp });
+        encode(&header, &claims, key).unwrap()
+    }
+
+    /// A verifier that no JWKS answers, so it holds only the keys given to
+    /// [`publish`].
+    fn verifier(key: &EncodingKey) -> JwtVerifier {
+        let mut settings = JwtSettings::new("https://issuer.test", vec!["orders-api".into()]);
+        settings.algorithms = vec!["ES256".into()];
+        settings.jwks_url = Some("http://127.0.0.1:9/jwks".into());
+        let verifier = JwtVerifier::new(&settings).unwrap();
+        publish(&verifier, key);
+        verifier
+    }
+
+    /// Completes a refresh whose JWKS holds `key` as `k1`.
+    fn publish(verifier: &JwtVerifier, key: &EncodingKey) {
+        let mut jwk = Jwk::from_encoding_key(key, Algorithm::ES256).unwrap();
+        jwk.common.key_id = Some("k1".into());
+        let keys = vec![Key::from_jwk(&jwk).unwrap()];
+        let mut state = verifier.inner.state.write().unwrap();
+        state.complete(Instant::now(), Ok((keys, Duration::from_secs(300))));
+    }
+
+    /// Renames the subject of the remembered `token`, so that an answer
+    /// shows whether it came from memory.
+    fn mark(verifier: &JwtVerifier, token: &str) {
+        let verified = &verifier.inner.verified;
+        let digest = verified_tokens::digest(token).unwrap();
+        let (keys, clock) = (verifier.cached().keys, verifier.clock().unwrap());
+        let stored = verified.get(&digest, &keys, clock);
+        let mut principal = Principal::clone(&stored.expect("the token is remembered"));
+        principal.subject = Some("remembered".into());
+        verified.insert(digest, &keys, &principal, clock);
+    }
+
+    async fn subject(verifier: &JwtVerifier, token: &str) -> Result<String, AuthError> {
+        let principal = verifier.verify(token).await?;
+        Ok(principal.subject.unwrap())
+    }
+
+    const REJECTED: AuthError = AuthError::Invalid("signature or claims rejected");
+
+    #[tokio::test]
+    async fn a_repeated_token_is_answered_from_memory() {
+        let key = signing_key();
+        let (verifier, token) = (verifier(&key), sign(&key));
+        let first = verifier.verify(&token).await.unwrap();
+        assert_eq!(verifier.verify(&token).await.unwrap(), first);
+        mark(&verifier, &token);
+        assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
+    }
+
+    /// Every refresh ends what was remembered: a token is verified again
+    /// even when the same key is published again, and refused when another
+    /// key has taken its `kid`.
+    #[tokio::test]
+    async fn a_refreshed_key_set_verifies_a_remembered_token_again() {
+        let key = signing_key();
+        let (verifier, token) = (verifier(&key), sign(&key));
+        verifier.verify(&token).await.unwrap();
+        mark(&verifier, &token);
+        publish(&verifier, &key);
+        assert_eq!(subject(&verifier, &token).await.unwrap(), "user-1");
+        mark(&verifier, &token);
+        publish(&verifier, &signing_key());
+        assert_eq!(subject(&verifier, &token).await, Err(REJECTED));
+    }
+
+    #[tokio::test]
+    async fn a_changed_signature_is_never_answered_from_memory() {
+        let key = signing_key();
+        let (verifier, token) = (verifier(&key), sign(&key));
+        verifier.verify(&token).await.unwrap();
+        mark(&verifier, &token);
+        let signature = token.rfind('.').unwrap() + 1;
+        for position in [signature, signature + 40, signature + 84] {
+            let mut changed = token.clone().into_bytes();
+            changed[position] = if changed[position] == b'A' {
+                b'B'
+            } else {
+                b'A'
+            };
+            let changed = String::from_utf8(changed).unwrap();
+            assert_eq!(subject(&verifier, &changed).await, Err(REJECTED));
+        }
+        assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
+    }
+
+    /// A stale key set answers at once and is revalidated in the background,
+    /// also when the answer comes from memory.
+    #[tokio::test]
+    async fn a_remembered_token_refreshes_a_stale_key_set() {
+        let key = signing_key();
+        let (verifier, token) = (verifier(&key), sign(&key));
+        verifier.verify(&token).await.unwrap();
+        mark(&verifier, &token);
+        verifier.inner.state.write().unwrap().lifetime = Duration::ZERO;
+        assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
+        assert_eq!(verifier.inner.state.read().unwrap().attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_key_set_never_answers_from_memory() {
+        let key = signing_key();
+        let (verifier, token) = (verifier(&key), sign(&key));
+        verifier.verify(&token).await.unwrap();
+        mark(&verifier, &token);
+        verifier.inner.state.write().unwrap().fetched_at = None;
+        let refused = subject(&verifier, &token).await;
+        assert_eq!(refused, Err(AuthError::KeysUnavailable));
+    }
 
     /// Intentional difference from `AlloyClient`: an `https` JWKS needs the
     /// platform trust store, so its absence fails construction; a loopback
