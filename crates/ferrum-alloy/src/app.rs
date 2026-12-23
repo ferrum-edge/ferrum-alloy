@@ -33,6 +33,7 @@ use crate::normalize::{NormalizeLayer, panic_response};
 use crate::openapi_ui::DocsUi;
 use crate::rate_limit::RateLimiter;
 use crate::server::{self, ServeOptions, ServerStats};
+use crate::unboxed::Unboxed;
 
 /// Who owns the global tracing subscriber.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -410,7 +411,7 @@ impl AlloyApp {
         crate::shadow::check(&user_router, &served)?;
         let limit = config.server.request_body_limit_bytes;
         let timeout = Duration::from_millis(config.server.request_timeout_ms);
-        let deadline = HeadersDeadlineLayer::new(timeout);
+        let deadline = Unboxed(HeadersDeadlineLayer::new(timeout));
         #[cfg(feature = "edge")]
         let edge_layer = {
             let mut policy_config = ferrum_alloy_edge::EdgePolicyConfig::default();
@@ -461,7 +462,7 @@ impl AlloyApp {
         let outer = outer.layer(MapResponseLayer::new(into_axum_response));
         let outer = outer
             .layer(CatchPanicLayer::custom(panic_response))
-            .layer(BodyLimitLayer::new(limit))
+            .layer(Unboxed(BodyLimitLayer::new(limit)))
             .layer(DefaultBodyLimit::max(
                 usize::try_from(limit).unwrap_or(usize::MAX),
             ));
@@ -471,12 +472,12 @@ impl AlloyApp {
             .layer(
                 outer
                     .clone()
-                    .layer(AdmissionLayer::new(
+                    .layer(Unboxed(AdmissionLayer::new(
                         config.server.max_in_flight_requests,
                         Duration::from_millis(config.server.admission_wait_timeout_ms),
-                    ))
+                    )))
                     .layer(deadline)
-                    .layer(NormalizeLayer),
+                    .layer(Unboxed(NormalizeLayer)),
             );
         // The admission limit bounds the handlers doing work. Liveness does
         // none, and a full budget means the process is busy, not that it
@@ -486,7 +487,7 @@ impl AlloyApp {
             app = app.merge(
                 liveness
                     .method_not_allowed_fallback(crate::normalize::method_not_allowed_fallback)
-                    .layer(outer.layer(deadline).layer(NormalizeLayer)),
+                    .layer(outer.layer(deadline).layer(Unboxed(NormalizeLayer))),
             );
         }
 

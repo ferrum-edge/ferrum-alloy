@@ -128,18 +128,19 @@ pub(crate) fn fill_random(bytes: &mut [u8]) {
 
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
-    push_hex(&mut out, bytes);
+    for &byte in bytes {
+        let [high, low] = hex_digits(byte);
+        out.push(high as char);
+        out.push(low as char);
+    }
     out
 }
 
-/// Appends lowercase hex for `bytes` to `out` (one table lookup per
-/// nibble, no formatting machinery).
-pub(crate) fn push_hex(out: &mut String, bytes: &[u8]) {
+/// The two lowercase hex digits of `byte` (one table lookup per nibble, no
+/// formatting machinery).
+pub(crate) fn hex_digits(byte: u8) -> [u8; 2] {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
+    [DIGITS[(byte >> 4) as usize], DIGITS[(byte & 0x0f) as usize]]
 }
 
 /// Writes lowercase hex for `bytes` to a formatter from a stack buffer,

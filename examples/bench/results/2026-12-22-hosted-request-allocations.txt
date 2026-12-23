@@ -1,0 +1,114 @@
+# Result lines of https://github.com/ferrum-edge/ferrum-alloy/actions/runs/51198922575
+# (docs/benchmarks.md, "Request allocations"). "base" is ad52b04, "cand" is a66c960, and
+# "sharedtoken" is a66c960 without its per-connection shutdown token, which is what was kept.
+
+# Allocations and bytes per request, --alloc-counting
+| scenario | workload | transport | base calls | base bytes | cand calls | cand bytes | delta calls |
+|---|---|---|---:|---:|---:|---:|---:|
+| plain | small | h1 | 15.00 | 9265 | 15.00 | 9265 | +0.00 |
+| plain | small | h2c | 13.00 | 1501 | 13.00 | 1501 | +0.00 |
+| plain | small | h1-tls | 18.00 | 9525 | 18.00 | 9525 | -0.00 |
+| plain | large | h1 | 16.00 | 9403 | 16.00 | 9404 | +0.00 |
+| plain | large | h2c | 14.01 | 1639 | 14.01 | 1639 | -0.00 |
+| plain | large | h1-tls | 23.01 | 75282 | 23.01 | 75281 | -0.00 |
+| plain | stream | h1 | 14.01 | 8694 | 14.01 | 8695 | -0.00 |
+| plain | stream | h2c | 12.04 | 1480 | 12.02 | 1526 | -0.01 |
+| plain | stream | h1-tls | 28.02 | 78149 | 28.02 | 78148 | -0.00 |
+| plain | cancel | h1 | 27.08 | 39250 | 27.08 | 39230 | -0.01 |
+| plain | cancel | h2c | 14.04 | 1588 | 14.05 | 1582 | +0.00 |
+| alloy | small | h1 | 48.01 | 12965 | 35.01 | 12479 | -13.00 |
+| alloy | small | h2c | 48.02 | 10102 | 34.01 | 8465 | -14.00 |
+| alloy | small | h1-tls | 51.01 | 13234 | 38.01 | 12605 | -13.00 |
+| alloy | large | h1 | 50.02 | 13260 | 37.01 | 12626 | -13.00 |
+| alloy | large | h2c | 50.04 | 18377 | 36.03 | 17700 | -14.01 |
+| alloy | large | h1-tls | 57.03 | 79118 | 44.02 | 78479 | -13.01 |
+| alloy | stream | h1 | 49.03 | 12713 | 36.02 | 12089 | -13.01 |
+| alloy | stream | h2c | 47.22 | 184982 | 33.14 | 189042 | -14.09 |
+| alloy | stream | h1-tls | 63.05 | 82086 | 50.04 | 81457 | -13.01 |
+| alloy | cancel | h1 | 71.17 | 51040 | 59.33 | 50559 | -11.83 |
+| alloy | cancel | h2c | 49.18 | 278898 | 35.11 | 285471 | -14.07 |
+| alloy-logs | small | h1 | 58.06 | 15398 | 45.06 | 14770 | -13.01 |
+| alloy-logs | small | h2c | 58.01 | 8501 | 44.01 | 7872 | -14.00 |
+| alloy-logs | small | h1-tls | 61.06 | 15655 | 48.06 | 15030 | -13.00 |
+| alloy-logs | large | h1 | 60.12 | 15595 | 47.11 | 14968 | -13.01 |
+| alloy-logs | large | h2c | 60.03 | 8673 | 46.03 | 8043 | -14.01 |
+| alloy-logs | large | h1-tls | 67.13 | 81473 | 54.12 | 80848 | -13.01 |
+| alloy-logs | stream | h1 | 59.21 | 15111 | 46.20 | 14487 | -13.01 |
+| alloy-logs | stream | h2c | 57.17 | 8499 | 43.12 | 7890 | -14.05 |
+| alloy-logs | stream | h1-tls | 73.22 | 84572 | 60.21 | 83945 | -13.01 |
+| alloy-logs | cancel | h1 | 81.56 | 53635 | 69.66 | 53108 | -11.90 |
+| alloy-logs | cancel | h2c | 59.16 | 8604 | 45.06 | 7957 | -14.10 |
+| alloy-diagnostics | small | h1 | 74.34 | 16258 | 54.34 | 15456 | -20.00 |
+| alloy-diagnostics | small | h2c | 74.35 | 15105 | 53.35 | 14220 | -21.01 |
+| alloy-diagnostics | small | h1-tls | 77.35 | 16530 | 57.34 | 15728 | -20.00 |
+| alloy-diagnostics | large | h1 | 78.35 | 16587 | 58.35 | 15815 | -20.01 |
+| alloy-diagnostics | large | h2c | 78.38 | 22175 | 57.37 | 20993 | -21.02 |
+| alloy-diagnostics | large | h1-tls | 85.38 | 82466 | 65.37 | 81660 | -20.01 |
+| alloy-diagnostics | stream | h1 | 75.35 | 15998 | 55.36 | 15198 | -19.99 |
+| alloy-diagnostics | stream | h2c | 73.52 | 179954 | 52.47 | 202315 | -21.05 |
+| alloy-diagnostics | stream | h1-tls | 89.40 | 85374 | 69.38 | 84569 | -20.02 |
+| alloy-diagnostics | cancel | h1 | 97.56 | 54362 | 78.74 | 53707 | -18.82 |
+| alloy-diagnostics | cancel | h2c | 75.52 | 284815 | 54.39 | 281665 | -21.13 |
+| otel-sampled | small | h1 | 78.02 | 17707 | 66.02 | 17090 | -12.00 |
+| otel-sampled | small | h2c | 79.03 | 10747 | 66.02 | 10129 | -13.00 |
+| otel-sampled | small | h1-tls | 81.02 | 17967 | 69.02 | 17352 | -12.00 |
+| otel-sampled | large | h1 | 80.04 | 17881 | 68.03 | 17265 | -12.00 |
+| otel-sampled | large | h2c | 81.05 | 10925 | 68.05 | 10305 | -13.01 |
+| otel-sampled | large | h1-tls | 87.06 | 83771 | 75.05 | 83152 | -12.01 |
+| otel-sampled | stream | h1 | 79.05 | 17360 | 67.04 | 16742 | -12.01 |
+| otel-sampled | stream | h2c | 78.12 | 10764 | 65.21 | 10168 | -12.91 |
+| otel-sampled | stream | h1-tls | 93.09 | 86835 | 81.08 | 86220 | -12.01 |
+| otel-sampled | cancel | h1 | 101.30 | 55813 | 90.40 | 55304 | -10.90 |
+| otel-sampled | cancel | h2c | 80.15 | 10866 | 67.05 | 10225 | -13.10 |
+| otel-unsampled | small | h1 | 77.01 | 16999 | 64.01 | 16377 | -12.99 |
+| otel-unsampled | small | h2c | 78.02 | 10043 | 64.02 | 9414 | -14.00 |
+| otel-unsampled | small | h1-tls | 80.02 | 17262 | 67.02 | 16637 | -13.00 |
+| otel-unsampled | large | h1 | 79.03 | 17176 | 66.02 | 16551 | -13.00 |
+| otel-unsampled | large | h2c | 80.04 | 10218 | 66.04 | 9589 | -14.01 |
+| otel-unsampled | large | h1-tls | 86.05 | 83062 | 73.04 | 82436 | -13.01 |
+| otel-unsampled | stream | h1 | 78.05 | 16657 | 65.04 | 16031 | -13.01 |
+| otel-unsampled | stream | h2c | 77.23 | 10050 | 63.19 | 9445 | -14.04 |
+| otel-unsampled | stream | h1-tls | 92.09 | 86132 | 79.08 | 85505 | -13.01 |
+| otel-unsampled | cancel | h1 | 100.31 | 55111 | 88.40 | 54588 | -11.92 |
+| otel-unsampled | cancel | h2c | 79.12 | 10161 | 65.07 | 9522 | -14.05 |
+
+# Callgrind instructions per request, GET /small, one thread
+IR base cg_router_plain per request: 5702
+IR base cg_router_alloy per request: 21427
+IR base cg_server_alloy per request: 46059
+IR cand cg_router_plain per request: 5702
+IR cand cg_router_alloy per request: 19912
+IR cand cg_server_alloy per request: 44205
+
+# Service CPU, 12 interleaved rounds of 4 seconds per build, AMD EPYC 9V45 96-Core Processor
+CPU alloy/h1 base: us/req median 14.758 (min 14.549 max 15.911); rps median 119668; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU alloy/h1 cand: us/req median 14.707 (min 14.379 max 15.659); rps median 120180; cpu ratio to base median 0.9896 (min 0.9759 max 1.0080); rps ratio 1.0082
+CPU alloy/h1 sharedtoken: us/req median 14.600 (min 14.370 max 15.769); rps median 120630; cpu ratio to base median 0.9874 (min 0.9626 max 1.0070); rps ratio 1.0045
+CPU alloy/h2c base: us/req median 24.641 (min 24.376 max 25.063); rps median 84660; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU alloy/h2c cand: us/req median 24.622 (min 24.134 max 25.165); rps median 84782; cpu ratio to base median 0.9915 (min 0.9801 max 1.0142); rps ratio 0.9998
+CPU alloy/h2c sharedtoken: us/req median 24.838 (min 24.248 max 25.348); rps median 83925; cpu ratio to base median 1.0077 (min 0.9793 max 1.0285); rps ratio 0.9807
+CPU plain/h1 base: us/req median 9.219 (min 9.093 max 9.722); rps median 152022; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU plain/h1 cand: us/req median 9.218 (min 8.992 max 9.723); rps median 153062; cpu ratio to base median 0.9951 (min 0.9381 max 1.0551); rps ratio 1.0017
+CPU plain/h1 sharedtoken: us/req median 9.199 (min 9.051 max 9.635); rps median 151859; cpu ratio to base median 1.0001 (min 0.9309 max 1.0324); rps ratio 1.0032
+
+# Service CPU, 12 interleaved rounds of 4 seconds per build, Intel(R) Xeon(R) 6975P-C
+CPU alloy/h1 base: us/req median 15.143 (min 14.974 max 15.317); rps median 138641; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU alloy/h1 cand: us/req median 14.574 (min 14.321 max 14.659); rps median 141376; cpu ratio to base median 0.9615 (min 0.9414 max 0.9712); rps ratio 1.0160
+CPU alloy/h1 sharedtoken: us/req median 14.618 (min 14.402 max 14.826); rps median 140779; cpu ratio to base median 0.9667 (min 0.9468 max 0.9788); rps ratio 1.0143
+CPU alloy/h2c base: us/req median 30.441 (min 30.089 max 30.986); rps median 71933; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU alloy/h2c cand: us/req median 29.396 (min 28.969 max 29.929); rps median 73223; cpu ratio to base median 0.9674 (min 0.9444 max 0.9819); rps ratio 1.0114
+CPU alloy/h2c sharedtoken: us/req median 29.706 (min 29.153 max 30.288); rps median 73331; cpu ratio to base median 0.9751 (min 0.9482 max 0.9997); rps ratio 1.0116
+CPU plain/h1 base: us/req median 6.938 (min 6.906 max 7.015); rps median 200374; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU plain/h1 cand: us/req median 6.948 (min 6.904 max 7.065); rps median 200483; cpu ratio to base median 1.0002 (min 0.9958 max 1.0093); rps ratio 0.9994
+CPU plain/h1 sharedtoken: us/req median 6.957 (min 6.919 max 7.043); rps median 200602; cpu ratio to base median 1.0026 (min 0.9990 max 1.0077); rps ratio 1.0011
+
+# Service CPU, 12 interleaved rounds of 4 seconds per build, Intel(R) Xeon(R) 6973P-C
+CPU alloy/h1 base: us/req median 16.687 (min 16.226 max 17.207); rps median 120174; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU alloy/h1 cand: us/req median 16.077 (min 15.455 max 16.812); rps median 121452; cpu ratio to base median 0.9581 (min 0.9332 max 0.9871); rps ratio 1.0126
+CPU alloy/h1 sharedtoken: us/req median 16.421 (min 15.563 max 17.382); rps median 119784; cpu ratio to base median 0.9781 (min 0.9477 max 1.0140); rps ratio 1.0031
+CPU alloy/h2c base: us/req median 34.114 (min 32.748 max 35.289); rps median 63536; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU alloy/h2c cand: us/req median 32.251 (min 31.790 max 34.289); rps median 65985; cpu ratio to base median 0.9488 (min 0.9228 max 1.0237); rps ratio 1.0366
+CPU alloy/h2c sharedtoken: us/req median 32.234 (min 31.604 max 34.970); rps median 66506; cpu ratio to base median 0.9472 (min 0.9193 max 1.0331); rps ratio 1.0370
+CPU plain/h1 base: us/req median 7.831 (min 7.601 max 8.470); rps median 172036; cpu ratio to base median 1.0000 (min 1.0000 max 1.0000); rps ratio 1.0000
+CPU plain/h1 cand: us/req median 7.769 (min 7.578 max 7.874); rps median 174554; cpu ratio to base median 0.9871 (min 0.9190 max 1.0256); rps ratio 1.0128
+CPU plain/h1 sharedtoken: us/req median 7.848 (min 7.638 max 8.295); rps median 172772; cpu ratio to base median 0.9996 (min 0.9268 max 1.0336); rps ratio 1.0059

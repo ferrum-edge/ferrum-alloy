@@ -11,6 +11,18 @@ under the [stability policy](docs/release.md#stability-policy).
 - **JSON logs scan for characters to escape a word at a time.** Field
   names, values, targets, and span names are checked eight bytes at once
   instead of one. The log lines are unchanged.
+- **Fewer allocations per request.** In the benchmark's small `GET` over a
+  kept-alive connection, `AlloyApp`'s defaults make 13 fewer heap allocations
+  per HTTP/1.1 request (48 to 35, 15 of them without Alloy) and 14 fewer over
+  h2c. Its limit and normalization layers no longer box their futures, an empty
+  request body is no longer wrapped, and the request id, route label and span
+  name are shared instead of copied. The public services in `limits` and
+  `normalize` keep their boxed future types, and the body limit still counts
+  every body that has not ended, whatever length it reports. The diagnostics
+  store charges a request id by the length of its text, and about 90 bytes more
+  per record for its larger handle, so a store at its `max_bytes` keeps about 6%
+  fewer small records. Measurements:
+  [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
