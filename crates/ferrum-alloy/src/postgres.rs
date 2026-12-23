@@ -253,7 +253,7 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 ///
 /// A pooled connection that died while idle says nothing about the database,
 /// so when one fails the query the check acquires again, at most as often as
-/// the pool had connections when the check started. Failing to obtain a
+/// the pool had idle connections when the check started. Failing to obtain a
 /// connection, or an error on a working one, is final.
 ///
 /// The retry covers errors, not silence: on a connection that stays open but
@@ -285,8 +285,9 @@ impl HealthCheck for PgReadiness {
         let pool = self.0.clone();
         Box::pin(async move {
             let unavailable = |e: sqlx::Error| CheckError::new(format!("postgres: {e}"));
-            // Only a connection that was open before can have died while idle.
-            let mut retries = pool.size();
+            // Only a connection that was idle can have died unnoticed. One in
+            // use now is pinged when it comes back.
+            let mut retries = pool.num_idle();
             loop {
                 // Error text can include host names; it is shown only on the
                 // protected management listener.

@@ -22,11 +22,14 @@ under the [stability policy](docs/release.md#stability-policy).
 ### Changed
 
 - `postgres::readiness` acquires again and retries its `SELECT 1` when a pooled
-  connection returns a connection error, at most as often as the pool had
+  connection returns a connection error, at most as often as the pool had idle
   connections when the check started, so a dead connection alone no longer
   reports a reachable database not ready. This applies whatever
   `ping_after_idle_ms` is. `health.check_timeout_ms` still
   bounds the whole check.
+- The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
+  finds a notification on a connection where `LISTEN` was run, and a nonzero
+  `ping_after_idle_ms` would expose that more often.
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the

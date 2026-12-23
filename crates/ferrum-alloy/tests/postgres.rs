@@ -1118,15 +1118,59 @@ async fn readiness_does_not_retry_an_error_on_a_working_connection() {
 }
 
 /// A connection the check opened itself was never idle, so its error says
-/// something about the database.
+/// something about the database. A connection in use does not change that.
 #[tokio::test]
 #[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
 async fn readiness_does_not_retry_an_error_on_a_connection_it_opened() {
-    let relay = Relay::start().await;
-    relay.counts.hang_up.store(true, Ordering::SeqCst);
-    let cfg = liveness_settings(&relay.url, 3, NEVER_PING);
-    let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-fresh").unwrap();
+    for in_use in [false, true] {
+        let relay = Relay::start().await;
+        let cfg = liveness_settings(&relay.url, 3, NEVER_PING);
+        let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-fresh").unwrap();
+        let held = if in_use {
+            Some(pool.acquire().await.unwrap())
+        } else {
+            None
+        };
+        assert_eq!((pool.size(), pool.num_idle()), (u32::from(in_use), 0));
 
-    postgres::readiness(pool.clone()).check().await.unwrap_err();
-    assert_eq!(relay.syncs(), 1);
+        relay.counts.hang_up.store(true, Ordering::SeqCst);
+        let before = relay.syncs();
+        postgres::readiness(pool.clone()).check().await.unwrap_err();
+        assert_eq!(relay.syncs() - before, 1, "in use: {in_use}");
+        drop(held);
+    }
+}
+
+/// Without the ping, the next query on the connection reads a notification
+/// that arrived while it was idle. It must not fail for that.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn a_notification_on_an_idle_connection_does_not_fail_the_next_query() {
+    let cfg = liveness_settings(&database_url(), 1, NEVER_PING);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-idle-notification").unwrap();
+    let listening = {
+        let mut connection = pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let listen = format!("LISTEN alloy_idle_{pid}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(listen))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        pid
+    };
+    idle(&pool, 1).await;
+
+    let mut other = sqlx::PgConnection::connect(&database_url()).await.unwrap();
+    let notify = format!("NOTIFY alloy_idle_{listening}");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(notify))
+        .execute(&mut other)
+        .await
+        .unwrap();
+
+    for _ in 0..3 {
+        assert_eq!(pooled_backend_pid(&pool).await.unwrap(), listening);
+    }
 }
