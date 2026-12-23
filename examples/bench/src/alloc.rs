@@ -360,8 +360,9 @@ mod tests {
 
     /// Each `Router::layer` call boxes every route again, and a boxed route
     /// is cloned, with every box under it, on every request. Alloy composes
-    /// its middleware into one stack per router instead, and boxes neither
-    /// that stack's futures nor an empty request body. The defaults add 18
+    /// its middleware into one stack per router instead, and with its default
+    /// settings boxes neither an empty request body nor that stack's futures,
+    /// except the one of the `edge` feature's layer. The defaults add 18
     /// allocations per request over the bare router here with the benchmark's
     /// `ferrum-alloy` features, and 21 under `cargo test --workspace
     /// --all-features`, where the `edge` feature adds its layer. With a box
@@ -370,8 +371,9 @@ mod tests {
     /// features.
     #[tokio::test(flavor = "current_thread")]
     async fn alloy_defaults_add_a_bounded_number_of_allocations_per_request() {
-        // The larger count plus 11, as when the test was added.
-        const MAX_ADDED: f64 = 32.0;
+        // The larger count plus 3 for dependency updates. It has to stay below
+        // 30, the count before the futures lost their boxes.
+        const MAX_ADDED: f64 = 24.0;
         // Scenario runs install a process-wide subscriber; this thread's
         // default keeps spans disabled whichever test ran first.
         let _no_subscriber = tracing::dispatcher::set_default(&tracing::Dispatch::none());

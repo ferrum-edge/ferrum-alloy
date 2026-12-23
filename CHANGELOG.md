@@ -16,7 +16,9 @@ under the [stability policy](docs/release.md#stability-policy).
   name are shared instead of copied. The public services in `limits` and
   `normalize` keep their boxed future types, and the body limit still counts
   every body that has not ended, whatever length it reports. The diagnostics
-  store charges a request id by the length of its text. Measurements:
+  store charges a request id by the length of its text, and about 90 bytes more
+  per record for its larger handle, so a store at its `max_bytes` keeps about 6%
+  fewer small records. Measurements:
   [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and

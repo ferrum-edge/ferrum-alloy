@@ -496,6 +496,19 @@ mod tests {
         }
     }
 
+    /// Requests past the series cap share one series but not a span name.
+    #[test]
+    fn an_overflow_request_keeps_its_own_span_name() {
+        let metrics = Metrics::with_max_series(1);
+        assert_eq!(
+            metrics.series_for("GET", "/a", 200).span_name("GET", "/a"),
+            "GET /a"
+        );
+        let overflow = metrics.series_for("GET", "/b", 200);
+        assert_eq!(overflow.span_name("GET", "/b"), "GET /b");
+        assert_eq!(overflow.span_name("POST", "/c"), "POST /c");
+    }
+
     #[test]
     fn rendered_buckets_are_cumulative_with_inclusive_bounds() {
         let metrics = Metrics::default();
