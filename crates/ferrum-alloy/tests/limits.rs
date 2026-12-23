@@ -21,7 +21,7 @@ use ferrum_alloy::AlloyApp;
 use ferrum_alloy::limits::{
     Admission, AdmissionLayer, BodyLimit, BodyLimitLayer, HeadersDeadline, HeadersDeadlineLayer,
 };
-use ferrum_alloy::normalize::Normalize;
+use ferrum_alloy::normalize::{Normalize, NormalizeLayer};
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, HeaderValue, Request, StatusCode};
 use http_body::{Frame, SizeHint};
@@ -318,6 +318,76 @@ async fn a_timed_out_handler_is_dropped_with_the_timeout() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(dropped.load(Ordering::Relaxed));
     drop(response);
+}
+
+/// The handler's future may own a permit, as the one of tower's
+/// `ConcurrencyLimit` does. A caller that keeps the completed outer future must
+/// still be able to send the next request.
+#[tokio::test]
+async fn normalize_drops_the_handler_future_when_it_completes() {
+    struct Held {
+        result: Option<Result<Response, &'static str>>,
+        _permit: Arc<()>,
+    }
+    impl Future for Held {
+        type Output = Result<Response, &'static str>;
+
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Ready(self.result.take().unwrap())
+        }
+    }
+
+    for result in [Ok("ok".into_response()), Err("failed")] {
+        let succeeds = result.is_ok();
+        let permit = Arc::new(());
+        let mut held = Some(Held {
+            result: Some(result),
+            _permit: permit.clone(),
+        });
+        let mut service =
+            NormalizeLayer.layer(service_fn(move |_: Request<Body>| held.take().unwrap()));
+
+        let mut future = service.ready().await.unwrap().call(Request::default());
+        let result = (&mut future).await;
+        assert_eq!(result.is_ok(), succeeds);
+        assert_eq!(
+            Arc::strong_count(&permit),
+            1,
+            "the handler's future is gone"
+        );
+        drop(future);
+    }
+}
+
+/// A refused request never runs its handler, so it must not allocate room for
+/// the handler's future either.
+#[tokio::test]
+async fn a_refused_body_does_not_box_the_handler_future() {
+    let mut service = BodyLimitLayer::new(LIMIT).layer(service_fn(|_: Request<Body>| async {
+        let buffer = [0_u8; 8192];
+        tokio::task::yield_now().await;
+        Ok::<_, Infallible>(
+            std::hint::black_box(&buffer)
+                .len()
+                .to_string()
+                .into_response(),
+        )
+    }));
+    let request = |declared: u64| {
+        Request::builder()
+            .header(http::header::CONTENT_LENGTH, declared)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let accepted = service.ready().await.unwrap().call(request(LIMIT));
+    let refused = service.ready().await.unwrap().call(request(LIMIT + 1));
+    assert!(std::mem::size_of_val(&*accepted) >= 8192);
+    assert!(std::mem::size_of_val(&*refused) < 256);
+    assert_eq!(
+        refused.await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(accepted.await.unwrap().status(), StatusCode::OK);
 }
 
 /// Disabled limits still run the service.

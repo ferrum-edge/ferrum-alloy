@@ -87,7 +87,8 @@ where
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         match self.call_unboxed(request) {
             BodyLimitFuture::Inner { future } => Box::pin(future),
-            refused => Box::pin(refused),
+            // Not the enum, which is as large as the handler's future.
+            BodyLimitFuture::Refused { limit } => Box::pin(async move { Ok(too_large(limit)) }),
         }
     }
 }
@@ -114,6 +115,14 @@ where
             future: self.inner.call(request),
         }
     }
+}
+
+/// The response to a request that declares more than `limit` bytes.
+fn too_large(limit: u64) -> Response {
+    Problem::new(ProblemKind::PayloadTooLarge)
+        .with_detail("The request body exceeds the configured limit.")
+        .with_extension("limit_bytes", limit)
+        .into_response()
 }
 
 /// `body`, capped at `limit` bytes.
@@ -148,12 +157,7 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         match self.project() {
-            BodyLimitProjection::Refused { limit } => {
-                Poll::Ready(Ok(Problem::new(ProblemKind::PayloadTooLarge)
-                    .with_detail("The request body exceeds the configured limit.")
-                    .with_extension("limit_bytes", *limit)
-                    .into_response()))
-            }
+            BodyLimitProjection::Refused { limit } => Poll::Ready(Ok(too_large(*limit))),
             BodyLimitProjection::Inner { future } => future.poll(cx),
         }
     }

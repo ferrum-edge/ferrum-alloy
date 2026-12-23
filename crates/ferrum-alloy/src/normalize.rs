@@ -83,7 +83,7 @@ where
     fn call_unboxed(&mut self, request: Request<Body>) -> Self::Unboxed {
         let slot = request.extensions().get::<RouteSlot>().cloned();
         NormalizeFuture {
-            inner: self.inner.call(request),
+            inner: Some(self.inner.call(request)),
             slot,
         }
     }
@@ -92,8 +92,10 @@ where
 pin_project! {
     /// Response future of [`Normalize`].
     pub(crate) struct NormalizeFuture<F> {
+        // `None` once it completed: it may hold a permit or a pooled
+        // connection, which must not wait for the caller to drop this future.
         #[pin]
-        inner: F,
+        inner: Option<F>,
         slot: Option<RouteSlot>,
     }
 }
@@ -105,9 +107,14 @@ where
     type Output = Result<Response, E>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        let response = ready!(this.inner.poll(cx))?;
-        Poll::Ready(Ok(normalize(response, this.slot.as_ref())))
+        let mut this = self.project();
+        let Some(inner) = this.inner.as_mut().as_pin_mut() else {
+            // Polled again after it completed.
+            return Poll::Ready(Ok(Problem::new(ProblemKind::Internal).into_response()));
+        };
+        let response = ready!(inner.poll(cx));
+        this.inner.set(None);
+        Poll::Ready(response.map(|response| normalize(response, this.slot.as_ref())))
     }
 }
 
