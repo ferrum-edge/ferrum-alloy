@@ -8,17 +8,24 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Changed
 
-- JWT verification (`jwt`) no longer checks the signature of a token in
-  repeated use on every request. A token that verified twice is remembered by
-  its SHA-256 digest, at most 1,024 tokens per verifier, and only for the key
-  set that verified it. Key-set freshness and refreshes, `exp`, `nbf` and the
-  authorizer are still applied to every request, and every outcome and problem
-  response is unchanged. On hosted CI runners a remembered token takes 2.4 to
-  3.0 µs, where verification takes 54 to 81 µs for RS256, 145 to 281 µs for
-  ES256 and 34 to 46 µs for EdDSA. The claims of remembered tokens stay in
-  process memory ([security](docs/security.md#jwt--jwks-feature-jwt)). There is
-  no new setting, and `jwt` now depends on `ring` directly, which it already
-  used through `http-client`.
+- JWT verification (`jwt`) no longer has to check the signature of a token in
+  repeated use on every request. An accepted token can be remembered once it
+  is used again, by its SHA-256 digest and only for the key set that verified
+  it. Key-set freshness and refreshes, `exp`, `nbf` and the authorizer still
+  apply to every request, and every outcome and problem response is unchanged.
+  On hosted CI runners a remembered token takes 2 to 4 µs, where a full
+  verification takes about 55 to 90 µs for RS256, 145 to 305 µs for ES256 and
+  35 to 50 µs for EdDSA.
+- **The claims of remembered tokens stay in process memory** until another
+  token takes their place or the key set is refreshed. The new setting
+  `auth.jwt.max_remembered_tokens`
+  (`FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS`) bounds how many there are:
+  1,024 by default, at most 16,384, and `0` verifies every request in full
+  and retains nothing. Set `0` if your application installs its own
+  `jsonwebtoken` `CryptoProvider` whose verifier may change its answer for
+  the same key and token ([security](docs/security.md#jwt--jwks-feature-jwt)).
+- `jwt` now depends on `ring` directly, which it already used through
+  `http-client`.
 
 ## [1.2.0] - 2026-12-22
 

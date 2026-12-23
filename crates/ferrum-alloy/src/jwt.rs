@@ -725,9 +725,7 @@ impl JwtVerifier {
         fetched: Result<(KeySet, Duration), AuthError>,
         sender: &watch::Sender<Outcome>,
     ) {
-        // Dropped last: a replaced set may free many remembered tokens, which
-        // must not happen under the state lock.
-        let _replaced = self.cached().keys;
+        let replaced = self.cached().keys;
         let outcome = match self.inner.state.write() {
             Ok(mut state) => state.complete(started, fetched),
             // A poisoned lock fails closed, as in `cached`.
@@ -743,6 +741,9 @@ impl JwtVerifier {
             }
         }
         sender.send_replace(Some(outcome));
+        // Freeing the tokens a replaced set remembers can take milliseconds:
+        // too long under the state lock or on a thread that serves requests.
+        tokio::task::spawn_blocking(move || drop(replaced));
     }
 
     /// Waits for a refresh (single flight, rate limited) and returns the
@@ -797,7 +798,7 @@ impl JwtVerifier {
     }
 
     /// The time to check a remembered token's `exp` and `nbf` against;
-    /// `None` when the system clock is set to 1970 or before.
+    /// `None` when the system clock reads less than the leeway after 1970.
     fn clock(&self) -> Option<Clock> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
         Clock::new(now.as_secs(), self.inner.leeway)
@@ -1285,6 +1286,17 @@ mod tests {
         store(&keys, digest, &principal, clock);
     }
 
+    /// Waits for a replaced key set, which is freed in the background.
+    async fn eventually(freed: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if freed() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the key set is still in use");
+    }
+
     async fn subject(verifier: &JwtVerifier, token: &str) -> Result<String, AuthError> {
         let principal = verifier.verify(token).await?;
         Ok(principal.subject.unwrap())
@@ -1338,7 +1350,7 @@ mod tests {
         assert_eq!(retired.verified.stored(), Some(8));
         assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
 
-        assert_eq!(Arc::strong_count(&retired), 1, "freed with this request");
+        eventually(|| Arc::strong_count(&retired) == 1).await;
     }
 
     /// A refresh frees the claims of the tokens the replaced keys verified.
@@ -1355,8 +1367,8 @@ mod tests {
         };
         assert!(principal.upgrade().is_some());
         publish(&verifier, &key);
-        assert!(principal.upgrade().is_none());
         assert_eq!(verifier.cached().keys.verified.stored(), None);
+        eventually(|| principal.upgrade().is_none()).await;
     }
 
     /// The token was remembered while the clock read an hour later. Set back,
