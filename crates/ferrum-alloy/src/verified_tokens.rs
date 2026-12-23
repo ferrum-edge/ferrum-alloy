@@ -269,6 +269,10 @@ fn value_bytes(value: &Value) -> usize {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use jsonwebtoken::{
+        Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode,
+        get_current_timestamp,
+    };
     use serde_json::json;
 
     use super::*;
@@ -438,6 +442,51 @@ mod tests {
         store(&tokens, digest_in(0, 0), &expiring(2_000), at(1_000));
         assert_eq!(tokens.stored(), None);
         assert!(tokens.get(&digest_in(0, 0), at(1_000)).is_none());
+    }
+
+    /// The dates a stored token is found under are those jsonwebtoken
+    /// accepts, at both ends of the window and in quarters of a second.
+    #[test]
+    fn a_token_is_found_exactly_when_jsonwebtoken_accepts_its_dates() {
+        const LEEWAY: u64 = 30;
+        let secret = [7; 32];
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.set_required_spec_claims(&["exp"]);
+        validation.validate_aud = false;
+        validation.validate_nbf = true;
+        validation.leeway = LEEWAY;
+        let signing = EncodingKey::from_secret(&secret).unwrap();
+        let verifying = DecodingKey::from_secret(&secret).unwrap();
+        let accepted = |claims: &Value| {
+            let token = encode(&Header::default(), claims, &signing).unwrap();
+            decode::<Value>(&token, &verifying, &validation).is_ok()
+        };
+        let found = |claims: &Value, clock| {
+            let tokens = VerifiedTokens::new(1);
+            store(&tokens, digest_in(0, 0), &principal(claims.clone()), clock);
+            tokens.get(&digest_in(0, 0), clock).is_some()
+        };
+        for quarter in -8..=8_i32 {
+            let near = |second: u64| match quarter % 4 {
+                0 => json!(second.saturating_add_signed(i64::from(quarter / 4))),
+                _ => json!(second as f64 + f64::from(quarter) / 4.0),
+            };
+            // jsonwebtoken reads the clock itself: again if it moved on.
+            let (library, ours) = loop {
+                let now = get_current_timestamp();
+                let clock = Clock::new(now, LEEWAY).unwrap();
+                let claims = [
+                    json!({ "exp": near(now - LEEWAY) }),
+                    json!({ "exp": now + 1_000, "nbf": near(now + LEEWAY) }),
+                ];
+                let library = claims.each_ref().map(accepted);
+                if get_current_timestamp() == now {
+                    break (library, claims.each_ref().map(|c| found(c, clock)));
+                }
+            };
+            assert_eq!(library, [quarter >= -2, quarter < 2], "{quarter}/4");
+            assert_eq!(ours, library, "{quarter}/4");
+        }
     }
 
     #[test]

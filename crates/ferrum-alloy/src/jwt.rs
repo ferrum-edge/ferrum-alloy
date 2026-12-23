@@ -849,15 +849,22 @@ impl JwtVerifier {
         let kid = header.kid.as_deref();
         let alg = header.alg;
         let cached = self.cached();
+        let attempts = cached.attempts;
+        // A request that waits for a refresh gives up the old key set first,
+        // so that freeing its remembered tokens is not left to that request.
         let keys = match cached.freshness {
             // Expiry takes precedence over selection errors: the refreshed
             // set may no longer be ambiguous or may contain usable keys.
-            Freshness::Expired => self.refreshed(cached.attempts).await?,
+            Freshness::Expired => {
+                drop(cached);
+                self.refreshed(attempts).await?
+            }
             Freshness::Fresh => {
                 if Self::select(&cached.keys, kid, alg)?.is_some() {
                     Keys::current(cached.keys)
                 } else {
-                    self.refreshed(cached.attempts).await?
+                    drop(cached);
+                    self.refreshed(attempts).await?
                 }
             }
             // Past its lifetime but within the stale bound: verify now and
@@ -866,10 +873,11 @@ impl JwtVerifier {
             // the refresh instead.
             Freshness::Stale => {
                 if matches!(Self::select(&cached.keys, kid, alg), Ok(Some(_))) {
-                    self.refresh(cached.attempts);
+                    self.refresh(attempts);
                     Keys::current(cached.keys)
                 } else {
-                    self.refreshed(cached.attempts).await?
+                    drop(cached);
+                    self.refreshed(attempts).await?
                 }
             }
         };
