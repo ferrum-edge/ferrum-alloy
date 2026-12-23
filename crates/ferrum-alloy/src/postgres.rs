@@ -16,7 +16,7 @@
 //! the service *not ready* rather than crash-looping; an invalid URL still
 //! fails at startup.
 //!
-//! TLS: for a server that is not local (a Unix socket or a literal loopback
+//! TLS: for a host that is not local (a Unix socket or a literal loopback
 //! address; DNS names, `localhost` included, are not), `sslmode=prefer`,
 //! libpq's and SQLx's default when the URL and `PGSSLMODE` name none, is
 //! raised to `require`, so a server or attacker that
