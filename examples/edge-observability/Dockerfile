@@ -8,7 +8,7 @@
 # window (docs/compatibility.json).
 ARG EDGE_IMAGE=ferrumedge/ferrum-edge@sha256:a151015b7cc2753d344d15c99559547507102513c95d1f8d2165688cb737e205
 
-FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --locked -p example-edge-observability -p ferrum-alloy-cli --bins

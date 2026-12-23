@@ -753,6 +753,9 @@ impl BoundedSpanProcessor {
 /// exiting worker retires every outstanding charge at once
 /// (`Worker::drop`), and a producer rolling back afterwards must not
 /// wrap the counter.
+// `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the
+// MSRV is 1.94. Switch every `fetch_update` when the MSRV reaches 1.95.
+#[allow(deprecated)]
 fn release_bytes(queued_bytes: &AtomicUsize, size: usize) {
     let _ = queued_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
         Some(v.saturating_sub(size))
@@ -763,6 +766,7 @@ fn release_bytes(queued_bytes: &AtomicUsize, size: usize) {
 /// worker. Returns `false` when the exiting worker already counted it (it
 /// counts every reservation outstanding when it ends), in which case the
 /// caller must not count it again. Never wraps the counter.
+#[allow(deprecated)] // `try_update` needs Rust 1.95 (see `release_bytes`).
 fn release_span_reservation(queued_spans: &AtomicUsize) -> bool {
     queued_spans
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_sub(1))
@@ -1019,6 +1023,7 @@ impl Worker {
             let result = block_on(exporter.export(chunk));
             // Saturating for safety; terminal accounting stays with this
             // worker, so each span is still counted exactly once.
+            #[allow(deprecated)] // `try_update` needs Rust 1.95 (see `release_bytes`).
             let _ = self
                 .queued_spans
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
