@@ -73,6 +73,11 @@ pub const MAX_HTTP2_CONCURRENT_STREAMS: u32 = 16_384;
 /// milliseconds-as-seconds typo) must not be accepted.
 pub const MAX_JWT_LEEWAY_SECONDS: u64 = 3_600;
 
+/// Upper bound of `auth.jwt.max_remembered_tokens`. A remembered token's
+/// principal is estimated at 16 KiB at most, so this many take at most about
+/// 256 MiB.
+pub const MAX_JWT_REMEMBERED_TOKENS: usize = 16_384;
+
 /// Upper bound of `auth.jwt.jwks_max_bytes`: 16 MiB.
 pub const MAX_JWKS_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -959,6 +964,16 @@ pub struct JwtSettings {
     /// [`MAX_JWT_LEEWAY_SECONDS`].
     #[serde(default = "default_leeway")]
     pub leeway_seconds: u64,
+    /// The most verified tokens remembered per key set, so that a token in
+    /// repeated use needs no signature check each time. Their claims stay in
+    /// memory until the key set is replaced. `0` verifies every request in
+    /// full and keeps nothing. At most [`MAX_JWT_REMEMBERED_TOKENS`].
+    ///
+    /// Remembering assumes that the process's `jsonwebtoken` crypto provider
+    /// gives one answer for one key and token. Set `0` when a custom provider
+    /// consults anything that can change, such as a revocation list.
+    #[serde(default = "default_max_remembered_tokens")]
+    pub max_remembered_tokens: usize,
 }
 
 /// The JWKS URL may carry gateway credentials (userinfo or a query key),
@@ -979,6 +994,7 @@ impl fmt::Debug for JwtSettings {
             .field("jwks_max_bytes", &self.jwks_max_bytes)
             .field("jwks_timeout_ms", &self.jwks_timeout_ms)
             .field("leeway_seconds", &self.leeway_seconds)
+            .field("max_remembered_tokens", &self.max_remembered_tokens)
             .finish()
     }
 }
@@ -999,6 +1015,7 @@ impl JwtSettings {
             jwks_max_bytes: default_jwks_max_bytes(),
             jwks_timeout_ms: default_jwks_timeout_ms(),
             leeway_seconds: default_leeway(),
+            max_remembered_tokens: default_max_remembered_tokens(),
         }
     }
 }
@@ -1159,6 +1176,9 @@ fn default_jwks_timeout_ms() -> u64 {
 }
 fn default_leeway() -> u64 {
     30
+}
+fn default_max_remembered_tokens() -> usize {
+    1_024
 }
 
 /// Outbound HTTP client settings.
@@ -1339,6 +1359,7 @@ env_vars! {
     "FERRUM_ALLOY_JWT_JWKS_URL" => ["auth", "jwt", "jwks_url"]: Str,
     "FERRUM_ALLOY_JWT_JWKS_MAX_AGE_MS" => ["auth", "jwt", "jwks_max_age_ms"]: Uint,
     "FERRUM_ALLOY_JWT_JWKS_MAX_STALE_MS" => ["auth", "jwt", "jwks_max_stale_ms"]: Uint,
+    "FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS" => ["auth", "jwt", "max_remembered_tokens"]: Uint,
     "FERRUM_ALLOY_CORS_ALLOWED_ORIGINS" => ["cors", "allowed_origins"]: List,
     "FERRUM_ALLOY_DIAGNOSTICS_MAX_RECORDS" => ["diagnostics", "max_records"]: Uint,
     "FERRUM_ALLOY_DIAGNOSTICS_MAX_BYTES" => ["diagnostics", "max_bytes"]: Uint,
@@ -2298,6 +2319,11 @@ impl AlloyConfig {
             if jwt.leeway_seconds > MAX_JWT_LEEWAY_SECONDS {
                 error(format!(
                     "auth.jwt.leeway_seconds must not exceed {MAX_JWT_LEEWAY_SECONDS}"
+                ));
+            }
+            if jwt.max_remembered_tokens > MAX_JWT_REMEMBERED_TOKENS {
+                error(format!(
+                    "auth.jwt.max_remembered_tokens must not exceed {MAX_JWT_REMEMBERED_TOKENS}"
                 ));
             }
             match &jwt.jwks_url {

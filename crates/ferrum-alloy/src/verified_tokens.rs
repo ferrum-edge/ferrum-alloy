@@ -1,39 +1,38 @@
-//! The bearer tokens a [`JwtVerifier`](crate::jwt::JwtVerifier) accepted
-//! recently (feature `jwt`), so that a client's next request with the same
-//! token costs a digest instead of a signature check.
+//! The bearer tokens one key set verified (feature `jwt`), so that a client's
+//! next request with the same token costs a digest instead of a signature
+//! check.
 //!
 //! An entry stands for one successful verification and only for what cannot
-//! change afterwards: the token's bytes, the key set that verified it, and
-//! the claims. Everything that can change is checked on every lookup: the
-//! caller passes the key set it would verify with now, and `exp` and `nbf`
-//! are compared with the current time. Rejected tokens are never stored, so
-//! a token is only ever refused by verifying it.
+//! change afterwards: the token's bytes, the keys, and the claims. The table
+//! belongs to its key set and is freed with it, so a token is never found
+//! under other keys and its claims are not kept past them. `exp` and `nbf`
+//! are compared with the current time on every lookup. Rejected tokens are
+//! never stored, so a token is only ever refused by verifying it.
 //!
 //! Entries are found by the SHA-256 digest of the complete token; the token
-//! itself is not kept. The table holds at most [`SETS`] × [`WAYS`] entries of
-//! at most [`MAX_PRINCIPAL_BYTES`] each. A digest belongs to one set, which
-//! has its own lock, so an insertion examines and evicts at most [`WAYS`]
-//! entries and no lock is held while a token is verified.
+//! itself is not kept. A digest belongs to one set of at most [`WAYS`]
+//! entries of at most [`MAX_PRINCIPAL_BYTES`] each. Each set has its own
+//! lock, so an insertion examines and evicts at most [`WAYS`] entries and no
+//! lock is held while a token is verified or a principal is copied.
 //!
-//! A token is stored the second time it verifies. Copying a principal in and
-//! freeing the one it evicts would otherwise make tokens that never come
-//! back, such as those of a client that sends a new one with each request,
-//! slower than without the table.
+//! A token is stored when it verifies again while its set still holds its
+//! tag. Copying a principal in and freeing the one it evicts would otherwise
+//! make tokens that never come back, such as those of a client that sends a
+//! new one with each request, slower than without the table. Storing a token
+//! uses up its tag, so that more tokens than fit do not evict each other on
+//! every request.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Map, Value};
 
 use crate::jwt::Principal;
 
-/// Independently locked sets.
-const SETS: usize = 128;
-
 /// Entries per set.
 const WAYS: usize = 8;
 
-/// Tokens per set that are known to have verified once.
-const CANDIDATES: usize = 16;
+/// Tags per set.
+const TAGS: usize = 16;
 
 /// Tokens longer than this are verified every time.
 const MAX_TOKEN_BYTES: usize = 4 * 1024;
@@ -45,119 +44,129 @@ const MAX_PRINCIPAL_BYTES: usize = 16 * 1024;
 /// The SHA-256 digest of a complete token.
 pub(crate) type TokenDigest = [u8; 32];
 
-/// The digest `token` is stored under; `None` when it is never stored.
-pub(crate) fn digest(token: &str) -> Option<TokenDigest> {
-    if token.len() > MAX_TOKEN_BYTES {
-        return None;
-    }
-    let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
-    digest.as_ref().try_into().ok()
-}
-
-/// When a decision is made: Unix seconds, and the tolerated clock skew.
+/// The `exp` and `nbf` values that are acceptable at one time.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Clock {
-    pub(crate) now: u64,
-    pub(crate) leeway: u64,
+    earliest_exp: u64,
+    latest_nbf: u64,
 }
 
-struct Entry<K> {
+impl Clock {
+    /// `now` in Unix seconds and the tolerated clock skew. `None` when `now`
+    /// is less than `leeway` after 1970: the validation library subtracts
+    /// the two unchecked, so there is no answer to agree with.
+    pub(crate) fn new(now: u64, leeway: u64) -> Option<Self> {
+        Some(Self {
+            earliest_exp: now.checked_sub(leeway)?,
+            latest_nbf: now.checked_add(leeway)?,
+        })
+    }
+}
+
+struct Entry {
     digest: TokenDigest,
-    /// The key set that verified the token. `Weak`, so that an entry neither
-    /// keeps retired keys alive nor mistakes a later key set for this one:
-    /// the address is not reused while the entry exists.
-    keys: Weak<K>,
     exp: u64,
     nbf: Option<u64>,
     principal: Arc<Principal>,
 }
 
-impl<K> Entry<K> {
-    /// Whether verifying the token with `keys` now would succeed again. The
-    /// comparisons are those of jsonwebtoken's validation.
-    fn valid(&self, keys: &Arc<K>, clock: Clock) -> bool {
-        std::ptr::eq(self.keys.as_ptr(), Arc::as_ptr(keys))
-            && self.exp >= clock.now.saturating_sub(clock.leeway)
-            && self
-                .nbf
-                .is_none_or(|nbf| nbf <= clock.now.saturating_add(clock.leeway))
+impl Entry {
+    /// Whether verifying the token now would succeed again. The comparisons
+    /// are those of jsonwebtoken's validation.
+    fn valid(&self, clock: Clock) -> bool {
+        self.exp >= clock.earliest_exp && self.nbf.is_none_or(|nbf| nbf <= clock.latest_nbf)
     }
 }
 
-struct Set<K> {
+#[derive(Default)]
+struct Set {
     /// In insertion order.
-    entries: Vec<Entry<K>>,
-    /// Parts of the digests of tokens that verified once, latest first. Two
-    /// tokens may share one: that only stores the second a use early.
-    candidates: [u32; CANDIDATES],
+    entries: Vec<Entry>,
+    /// Parts of the digests of tokens that verified and were not stored,
+    /// latest first. Two tokens may share one: that only stores the second a
+    /// use early.
+    tags: [u32; TAGS],
 }
 
-/// See the [module documentation](self). `K` is the key set.
-pub(crate) struct VerifiedTokens<K> {
-    sets: Box<[Mutex<Set<K>>]>,
+impl Set {
+    /// Whether the token's tag was here, using it up; if not, it is now.
+    fn came_back(&mut self, tag: u32) -> bool {
+        let position = self.tags.iter().position(|&known| known == tag);
+        match position {
+            Some(at) => {
+                self.tags[at..].rotate_left(1);
+                self.tags[TAGS - 1] = 0;
+            }
+            None => {
+                self.tags.rotate_right(1);
+                self.tags[0] = tag;
+            }
+        }
+        position.is_some()
+    }
 }
 
-impl<K> VerifiedTokens<K> {
-    pub(crate) fn new() -> Self {
-        let empty = || {
-            Mutex::new(Set {
-                entries: Vec::new(),
-                candidates: [0; CANDIDATES],
-            })
-        };
+/// See the [module documentation](self).
+#[derive(Default)]
+pub(crate) struct VerifiedTokens {
+    /// The most entries held; 0 stores nothing.
+    max_tokens: usize,
+    /// Allocated when the first token verifies.
+    sets: OnceLock<Box<[Mutex<Set>]>>,
+}
+
+impl VerifiedTokens {
+    pub(crate) fn new(max_tokens: usize) -> Self {
         Self {
-            sets: std::iter::repeat_with(empty).take(SETS).collect(),
+            max_tokens,
+            sets: OnceLock::new(),
         }
     }
 
-    fn set(&self, digest: &TokenDigest) -> &Mutex<Set<K>> {
-        &self.sets[usize::from(digest[0]) % SETS]
-    }
-
-    /// Whether the token verified before, as far as its set remembers; if
-    /// not, it is remembered from now on.
-    fn came_back(&self, digest: &TokenDigest) -> bool {
-        let [_, a, b, c, d, ..] = *digest;
-        let candidate = u32::from_be_bytes([a, b, c, d]);
-        let Ok(mut set) = self.set(digest).lock() else {
-            return false;
-        };
-        let known = set.candidates.contains(&candidate);
-        if !known {
-            set.candidates.rotate_right(1);
-            set.candidates[0] = candidate;
+    /// The digest `token` is stored under; `None` when it is never stored.
+    pub(crate) fn digest(&self, token: &str) -> Option<TokenDigest> {
+        if self.max_tokens == 0 || token.len() > MAX_TOKEN_BYTES {
+            return None;
         }
-        known
+        let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+        digest.as_ref().try_into().ok()
     }
 
-    /// The principal of a token that `keys` verified before and would verify
-    /// again now. A poisoned lock finds nothing.
-    pub(crate) fn get(
-        &self,
-        digest: &TokenDigest,
-        keys: &Arc<K>,
-        clock: Clock,
-    ) -> Option<Arc<Principal>> {
-        let set = self.set(digest).lock().ok()?;
+    /// Whole sets only, so that they never hold more than `max_tokens`.
+    fn allocate(&self) -> Box<[Mutex<Set>]> {
+        let count = (self.max_tokens / WAYS).max(1);
+        std::iter::repeat_with(Mutex::default).take(count).collect()
+    }
+
+    /// The set and the tag of a token.
+    fn locate<'s>(sets: &'s [Mutex<Set>], digest: &TokenDigest) -> (&'s Mutex<Set>, u32) {
+        let [a, b, c, d, e, f, g, h, ..] = *digest;
+        let index = u32::from_be_bytes([a, b, c, d]) as usize % sets.len();
+        (&sets[index], u32::from_be_bytes([e, f, g, h]))
+    }
+
+    /// The principal of a token that verified before and would verify again
+    /// now. A poisoned lock finds nothing.
+    pub(crate) fn get(&self, digest: &TokenDigest, clock: Clock) -> Option<Arc<Principal>> {
+        let (set, _) = Self::locate(self.sets.get()?, digest);
+        let set = set.lock().ok()?;
         set.entries
             .iter()
-            .find(|entry| entry.digest == *digest && entry.valid(keys, clock))
+            .find(|entry| entry.digest == *digest && entry.valid(clock))
             .map(|entry| Arc::clone(&entry.principal))
     }
 
-    /// Stores a token that `keys` just verified, unless it is the token's
-    /// first time, its `exp` or `nbf` cannot be checked again, or its
-    /// principal is too large. It takes the place of every entry of its set
-    /// that is no longer valid, and of the oldest one when the set is still
-    /// full.
-    pub(crate) fn insert(
-        &self,
-        digest: TokenDigest,
-        keys: &Arc<K>,
-        principal: &Principal,
-        clock: Clock,
-    ) {
-        if !self.came_back(&digest) {
+    /// Stores a token that just verified, unless its set does not know its
+    /// tag yet, its `exp` or `nbf` cannot be checked again, or its principal
+    /// is too large. It takes the place of every entry of its set that is no
+    /// longer valid, and of the oldest one when the set is still full.
+    pub(crate) fn insert(&self, digest: TokenDigest, principal: &Principal, clock: Clock) {
+        if self.max_tokens == 0 {
+            return;
+        }
+        let sets = self.sets.get_or_init(|| self.allocate());
+        let (set, tag) = Self::locate(sets, &digest);
+        if !set.lock().is_ok_and(|mut set| set.came_back(tag)) {
             return;
         }
         let claims = &principal.claims;
@@ -170,23 +179,45 @@ impl<K> VerifiedTokens<K> {
         }
         let entry = Entry {
             digest,
-            keys: Arc::downgrade(keys),
             exp,
             nbf: nbf.flatten(),
             principal: Arc::new(principal.clone()),
         };
-        let Ok(mut set) = self.set(&digest).lock() else {
+        let Ok(mut set) = set.lock() else {
             return;
         };
         let entries = &mut set.entries;
         let replaced: Vec<_> = entries
-            .extract_if(.., |old| old.digest == digest || !old.valid(keys, clock))
+            .extract_if(.., |old| old.digest == digest || !old.valid(clock))
             .collect();
-        let oldest = (entries.len() >= WAYS).then(|| entries.remove(0));
+        let full = entries.len() >= self.max_tokens.min(WAYS);
+        let oldest = full.then(|| entries.remove(0));
         entries.push(entry);
         // Freeing principals takes longer than everything above.
         drop(set);
         drop((replaced, oldest));
+    }
+
+    /// Entries held, and `None` while no table is allocated.
+    #[cfg(test)]
+    pub(crate) fn stored(&self) -> Option<usize> {
+        let sets = self.sets.get()?;
+        let held = |set: &Mutex<Set>| set.lock().map_or(0, |set| set.entries.len());
+        Some(sets.iter().map(held).sum())
+    }
+
+    /// Poisons the lock of every allocated set.
+    #[cfg(test)]
+    pub(crate) fn poison(&self) {
+        std::thread::scope(|scope| {
+            for set in self.sets.get().into_iter().flatten() {
+                let holder = scope.spawn(move || {
+                    let held = set.lock();
+                    assert!(held.is_err(), "panics with the lock held");
+                });
+                assert!(holder.join().is_err());
+            }
+        });
     }
 }
 
@@ -241,13 +272,9 @@ mod tests {
 
     use super::*;
 
-    const CLOCK: Clock = Clock {
-        now: 1_000,
-        leeway: 30,
-    };
-
+    /// Now, with a leeway of 30 seconds.
     fn at(now: u64) -> Clock {
-        Clock { now, ..CLOCK }
+        Clock::new(now, 30).unwrap()
     }
 
     fn principal(claims: Value) -> Principal {
@@ -261,116 +288,118 @@ mod tests {
     }
 
     /// A digest of set `set`, told apart by `tag`.
-    fn digest_in(set: u8, tag: u32) -> TokenDigest {
-        let mut digest = [set; 32];
-        digest[1..5].copy_from_slice(&tag.to_be_bytes());
+    fn digest_in(set: u32, tag: u32) -> TokenDigest {
+        let mut digest = [7; 32];
+        digest[..4].copy_from_slice(&set.to_be_bytes());
+        digest[4..8].copy_from_slice(&(tag + 1).to_be_bytes());
         digest
     }
 
-    fn stored<K>(tokens: &VerifiedTokens<K>) -> usize {
-        let sets = tokens.sets.iter();
-        sets.map(|set| set.lock().unwrap().entries.len()).sum()
-    }
-
-    /// Inserts a token that verified before.
-    fn store<K>(
-        tokens: &VerifiedTokens<K>,
-        digest: TokenDigest,
-        keys: &Arc<K>,
-        principal: &Principal,
-        clock: Clock,
-    ) {
-        tokens.came_back(&digest);
-        tokens.insert(digest, keys, principal, clock);
+    /// Inserts a token until it is stored, or never will be.
+    fn store(tokens: &VerifiedTokens, digest: TokenDigest, principal: &Principal, clock: Clock) {
+        for _ in 0..2 {
+            tokens.insert(digest, principal, clock);
+        }
     }
 
     /// Both ends of the accepted window, as jsonwebtoken draws them: `exp`
     /// may lie up to the leeway in the past, `nbf` up to it in the future.
+    /// The clock may also step back.
     #[test]
     fn exp_and_nbf_are_checked_on_every_lookup() {
-        let (tokens, keys) = (VerifiedTokens::new(), Arc::new(()));
+        let tokens = VerifiedTokens::new(1_024);
         let digest = digest_in(0, 0);
         let principal = principal(json!({ "exp": 1_100, "nbf": 900 }));
-        store(&tokens, digest, &keys, &principal, CLOCK);
-        for (now, found) in [(869, false), (870, true), (1_130, true), (1_131, false)] {
-            let hit = tokens.get(&digest, &keys, at(now)).is_some();
+        store(&tokens, digest, &principal, at(1_000));
+        for (now, found) in [(1_131, false), (1_130, true), (870, true), (869, false)] {
+            let hit = tokens.get(&digest, at(now)).is_some();
             assert_eq!(hit, found, "at {now}");
         }
-        assert_eq!(*tokens.get(&digest, &keys, CLOCK).unwrap(), principal);
+        assert_eq!(*tokens.get(&digest, at(1_000)).unwrap(), principal);
     }
 
-    /// An equal key set is still another one, and no later key set can take
-    /// over the address of the one that verified the token.
+    /// A clock that cannot be compared with `exp` judges nothing, instead of
+    /// accepting every `exp`.
     #[test]
-    fn only_the_key_set_that_verified_a_token_finds_it() {
-        let (tokens, keys) = (VerifiedTokens::new(), Arc::new(7));
-        let digest = digest_in(0, 0);
-        store(&tokens, digest, &keys, &expiring(2_000), CLOCK);
-        assert!(tokens.get(&digest, &keys, CLOCK).is_some());
-        assert!(tokens.get(&digest, &Arc::new(7), CLOCK).is_none());
-        drop(keys);
-        let later: Vec<_> = (0..1_000).map(|_| Arc::new(7)).collect();
-        let found = |keys| tokens.get(&digest, keys, CLOCK).is_some();
-        assert!(!later.iter().any(found));
+    fn a_clock_within_the_leeway_of_1970_is_unusable() {
+        assert!(Clock::new(29, 30).is_none());
+        assert_eq!(Clock::new(30, 30).unwrap().earliest_exp, 0);
+        assert!(Clock::new(u64::MAX, 1).is_none());
     }
 
     #[test]
     fn the_table_is_bounded_and_evicts_the_oldest_entry_of_a_set() {
-        let (tokens, keys) = (VerifiedTokens::new(), Arc::new(()));
-        for tag in 0..20 {
-            for set in 0..=u8::MAX {
-                let digest = digest_in(set, tag);
-                store(&tokens, digest, &keys, &expiring(2_000), CLOCK);
+        for (max_tokens, held) in [(1, 1), (7, 7), (8, 8), (20, 16), (1_024, 1_024)] {
+            let tokens = VerifiedTokens::new(max_tokens);
+            for tag in 0..20 {
+                for set in 0..128 {
+                    let digest = digest_in(set, tag);
+                    store(&tokens, digest, &expiring(2_000), at(1_000));
+                }
             }
+            assert_eq!(tokens.stored(), Some(held), "of {max_tokens}");
         }
-        assert_eq!(stored(&tokens), SETS * WAYS);
-        // Digests 0 and 128 share a set, which keeps the last four tags.
+        let tokens = VerifiedTokens::new(1_024);
         for tag in 0..20 {
-            let found = tokens.get(&digest_in(0, tag), &keys, CLOCK).is_some();
-            assert_eq!(found, tag >= 16, "tag {tag}");
+            store(&tokens, digest_in(5, tag), &expiring(2_000), at(1_000));
+        }
+        for tag in 0..20 {
+            let found = tokens.get(&digest_in(5, tag), at(1_000)).is_some();
+            assert_eq!(found, tag >= 12, "tag {tag}");
         }
     }
 
     /// Entries that can never be found again go before any that can.
     #[test]
     fn invalid_entries_make_room_first() {
-        let (tokens, keys) = (VerifiedTokens::new(), Arc::new(()));
-        store(&tokens, digest_in(0, 0), &keys, &expiring(2_000), CLOCK);
-        store(&tokens, digest_in(0, 1), &keys, &expiring(1_010), CLOCK);
+        let tokens = VerifiedTokens::new(1_024);
+        store(&tokens, digest_in(0, 0), &expiring(2_000), at(1_000));
+        store(&tokens, digest_in(0, 1), &expiring(1_010), at(1_000));
         for tag in 2..=8 {
             let digest = digest_in(0, tag);
-            store(&tokens, digest, &keys, &expiring(2_000), at(1_100));
+            store(&tokens, digest, &expiring(2_000), at(1_100));
         }
-        assert_eq!(stored(&tokens), WAYS);
-        assert!(tokens.get(&digest_in(0, 0), &keys, at(1_100)).is_some());
-        // A new key set invalidates them all.
-        let rotated = Arc::new(());
-        store(&tokens, digest_in(0, 9), &rotated, &expiring(2_000), CLOCK);
-        assert_eq!(stored(&tokens), 1);
+        assert_eq!(tokens.stored(), Some(WAYS));
+        assert!(tokens.get(&digest_in(0, 0), at(1_100)).is_some());
     }
 
     /// A token is stored on its second use, and once however many concurrent
     /// uses store it. One that never comes back leaves no principal behind.
     #[test]
     fn a_token_is_stored_when_it_comes_back() {
-        let (tokens, keys) = (VerifiedTokens::new(), Arc::new(()));
+        let tokens = VerifiedTokens::new(1_024);
         let verified = |tag| {
-            tokens.insert(digest_in(0, tag), &keys, &expiring(2_000), CLOCK);
-            stored(&tokens)
+            tokens.insert(digest_in(0, tag), &expiring(2_000), at(1_000));
+            tokens.stored().unwrap()
         };
         for once in 1..=100 {
             assert_eq!(verified(once), 0);
         }
-        for expected in [1, 1, 1] {
-            assert_eq!(verified(100), expected);
+        for _ in 0..4 {
+            assert_eq!(verified(100), 1);
         }
         // Too many others came in between.
         assert_eq!(verified(1), 1);
     }
 
+    /// Storing a token uses up its tag, so once evicted it has to come back
+    /// twice, like any other.
+    #[test]
+    fn an_evicted_token_is_not_stored_at_once() {
+        let tokens = VerifiedTokens::new(1);
+        let found = |tag| tokens.get(&digest_in(0, tag), at(1_000)).is_some();
+        store(&tokens, digest_in(0, 0), &expiring(2_000), at(1_000));
+        store(&tokens, digest_in(0, 1), &expiring(2_000), at(1_000));
+        assert!(found(1) && !found(0));
+        tokens.insert(digest_in(0, 0), &expiring(2_000), at(1_000));
+        assert!(found(1) && !found(0));
+        tokens.insert(digest_in(0, 0), &expiring(2_000), at(1_000));
+        assert!(found(0) && !found(1));
+    }
+
     #[test]
     fn tokens_that_cannot_be_checked_again_or_are_too_large_are_not_stored() {
-        let (tokens, keys) = (VerifiedTokens::new(), Arc::new(()));
+        let tokens = VerifiedTokens::new(1_024);
         // 3 KB of JSON, but every object allocates a whole map node.
         let small_objects = vec![json!({ "": 0 }); 400];
         for claims in [
@@ -382,11 +411,20 @@ mod tests {
             json!({ "exp": 2_000, "name": "x".repeat(MAX_PRINCIPAL_BYTES) }),
             json!({ "exp": 2_000, "nested": small_objects }),
         ] {
-            store(&tokens, digest_in(0, 0), &keys, &principal(claims), CLOCK);
-            assert_eq!(stored(&tokens), 0);
+            store(&tokens, digest_in(0, 0), &principal(claims), at(1_000));
+            assert_eq!(tokens.stored(), Some(0));
         }
-        assert!(digest(&"x".repeat(MAX_TOKEN_BYTES)).is_some());
-        assert!(digest(&"x".repeat(MAX_TOKEN_BYTES + 1)).is_none());
+        assert!(tokens.digest(&"x".repeat(MAX_TOKEN_BYTES)).is_some());
+        assert!(tokens.digest(&"x".repeat(MAX_TOKEN_BYTES + 1)).is_none());
+    }
+
+    #[test]
+    fn a_size_of_zero_stores_nothing() {
+        let tokens = VerifiedTokens::new(0);
+        assert!(tokens.digest("abc").is_none());
+        store(&tokens, digest_in(0, 0), &expiring(2_000), at(1_000));
+        assert_eq!(tokens.stored(), None);
+        assert!(tokens.get(&digest_in(0, 0), at(1_000)).is_none());
     }
 
     #[test]
@@ -399,7 +437,8 @@ mod tests {
     /// The digest covers every byte of the token.
     #[test]
     fn the_digest_is_sha256() {
-        let hex: String = digest("abc").unwrap().map(|b| format!("{b:02x}")).concat();
+        let digest = VerifiedTokens::new(1).digest("abc").unwrap();
+        let hex: String = digest.map(|b| format!("{b:02x}")).concat();
         assert_eq!(
             hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

@@ -615,6 +615,36 @@ async fn removed_keys_stop_verifying_after_the_max_age() {
     assert_eq!(jwks.fetches(), 2, "the refreshed set is cached again");
 }
 
+/// One of two keys is removed, or marked as no longer for signatures. A token
+/// it signed is refused after the refresh although it verified repeatedly,
+/// and the other key goes on.
+#[tokio::test]
+async fn a_withdrawn_key_ends_the_repeated_use_of_its_tokens() {
+    for removed in [true, false] {
+        let (gone, kept) = (SigningKey::new("gone"), SigningKey::new("kept"));
+        let jwks = jwks_server(&[&gone, &kept]).await;
+        let verifier = short_lived(jwks.addr, 2_000, 0);
+        let gone_token = gone.sign(&claims(), Some("gone"));
+        let kept_token = kept.sign(&claims(), Some("kept"));
+        for _ in 0..3 {
+            assert_eq!(status_of(&verifier, &gone_token).await, 200);
+            assert_eq!(status_of(&verifier, &kept_token).await, 200);
+        }
+        let mut withdrawn = gone.jwk();
+        withdrawn["use"] = json!("enc");
+        if removed {
+            jwks.serve(&[&kept]);
+        } else {
+            jwks.serve_jwks(&[withdrawn, kept.jwk()]);
+        }
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        for _ in 0..3 {
+            assert_eq!(status_of(&verifier, &gone_token).await, 401);
+            assert_eq!(status_of(&verifier, &kept_token).await, 200);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_replaced_key_with_the_same_kid_is_picked_up_after_the_max_age() {
     let first = SigningKey::new("k1");
@@ -1701,6 +1731,12 @@ fn unsafe_jwt_settings_are_rejected() {
     );
     leeway.leeway_seconds = 3_601;
     assert!(JwtVerifier::new(&leeway).is_err());
+    let mut remembered = base.clone();
+    for (max_tokens, allowed) in [(0, true), (16_384, true), (16_385, false)] {
+        remembered.max_remembered_tokens = max_tokens;
+        let verifier = JwtVerifier::new(&remembered);
+        assert_eq!(verifier.is_ok(), allowed, "{max_tokens}");
+    }
     let mut fetch = base.clone();
     fetch.jwks_timeout_ms = 60_000;
     fetch.jwks_max_bytes = 16 * 1024 * 1024;

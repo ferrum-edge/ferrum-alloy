@@ -20,3 +20,7 @@ jwks_min_refresh_interval_ms = 60000
 jwks_max_age_ms = 300000
 jwks_max_stale_ms = 300000
 jwks_timeout_ms = 5000
+# Verified tokens in repeated use are remembered, with their claims, until the
+# key set is refreshed, so they need no signature check each time. 0 turns
+# this off. FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS overrides it.
+# max_remembered_tokens = 1024
