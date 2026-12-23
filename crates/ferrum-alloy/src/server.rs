@@ -1864,11 +1864,8 @@ async fn serve_io<I>(
     let mut idle_written = 0;
     let mut phase = Phase::Open;
     let mut draining = false;
-    // A connection's own child of the listener's drain signal, waited on once
-    // for the whole loop. Every pass of the loop polls this branch, and each
-    // poll locks the token it waits on, so waiting on the listener's token
-    // would make all its connections contend for one lock.
-    let drain = drain.child_token();
+    // Waited on once for the whole loop, instead of registering a new waiter
+    // on every pass.
     let drained = drain.cancelled();
     tokio::pin!(drained);
     let result = loop {

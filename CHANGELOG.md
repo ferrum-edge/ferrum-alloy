@@ -11,11 +11,9 @@ under the [stability policy](docs/release.md#stability-policy).
   without Alloy) and 14 fewer per HTTP/2 request: its limit and normalization
   layers no longer box their futures, an empty request body is no longer
   wrapped, and the request id, route label and span name are shared instead of
-  copied. A connection waits for shutdown on its own child of the listener's
-  drain signal, instead of locking the shared one each time its task runs. The
-  public services in `limits` and `normalize` keep their boxed future types,
-  and the body limit still counts every body that has not ended, whatever
-  length it reports. Measurements:
+  copied. The public services in `limits` and `normalize` keep their boxed
+  future types, and the body limit still counts every body that has not ended,
+  whatever length it reports. Measurements:
   [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
 
 ## [1.2.0] - 2026-12-22
