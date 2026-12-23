@@ -25,7 +25,8 @@
 //! server too. Plaintext to a remote host needs an explicit `sslmode=disable`
 //! or `allow`, and logs a warning when the pool is built. If `hostaddr` in the
 //! URL or `PGHOSTADDR` is set, SQLx connects there, so a server counts as local
-//! only if that address and the host are both loopback.
+//! only if that address and the host are both loopback. A Unix socket ignores
+//! both and is always local.
 //!
 //! URL query parameters SQLx does not recognize are rejected before SQLx
 //! parses the URL: SQLx would log each one with its value (a libpq
