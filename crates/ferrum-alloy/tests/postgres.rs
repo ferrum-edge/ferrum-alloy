@@ -13,7 +13,7 @@
 mod support;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -796,6 +796,8 @@ struct MessageCounts {
     terminate: AtomicU64,
     /// Client connections read to their end.
     ended: AtomicU64,
+    /// Ends a session at its first `Sync`, as a pooler without a server does.
+    hang_up: AtomicBool,
 }
 
 /// The test database as a plaintext URL that names its endpoint once. The
@@ -898,7 +900,12 @@ async fn relay_client_messages(
         client.read_exact(&mut message[body..]).await?;
         match message[0] {
             _ if startup => {}
-            b'S' => _ = counts.sync.fetch_add(1, Ordering::SeqCst),
+            b'S' => {
+                counts.sync.fetch_add(1, Ordering::SeqCst);
+                if counts.hang_up.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+            }
             b'X' => _ = counts.terminate.fetch_add(1, Ordering::SeqCst),
             _ => {}
         }
@@ -1108,4 +1115,18 @@ async fn readiness_does_not_retry_an_error_on_a_working_connection() {
     assert!(message.contains("transaction is aborted"), "{message}");
     idle(&pool, 1).await;
     assert_eq!(relay.syncs() - before, one_attempt);
+}
+
+/// A connection the check opened itself was never idle, so its error says
+/// something about the database.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
+async fn readiness_does_not_retry_an_error_on_a_connection_it_opened() {
+    let relay = Relay::start().await;
+    relay.counts.hang_up.store(true, Ordering::SeqCst);
+    let cfg = liveness_settings(&relay.url, 3, NEVER_PING);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-fresh").unwrap();
+
+    postgres::readiness(pool.clone()).check().await.unwrap_err();
+    assert_eq!(relay.syncs(), 1);
 }

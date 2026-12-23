@@ -252,16 +252,16 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 /// health traffic never floods the database.
 ///
 /// A pooled connection that died while idle says nothing about the database,
-/// so when one fails the query the check acquires again, at most
-/// `max_connections` more times. Failing to obtain a connection, or an error
-/// on a working one, is final.
+/// so when one fails the query the check acquires again, at most as often as
+/// the pool had connections when the check started. Failing to obtain a
+/// connection, or an error on a working one, is final.
 ///
 /// The retry covers errors, not silence: on a connection that stays open but
 /// never answers, the check waits. When Alloy runs the check,
 /// `health.check_timeout_ms` bounds it as a whole, retries included, and
-/// reports it failed; the connection then keeps its place in the pool until
-/// SQLx's ping on return ends. Calling [`HealthCheck::check`] directly has
-/// no such bound.
+/// reports it failed. A connection that was handed out by then keeps its
+/// place in the pool until SQLx's ping on return ends. Calling
+/// [`HealthCheck::check`] directly has no such bound.
 pub fn readiness(pool: PgPool) -> impl HealthCheck {
     PgReadiness(pool)
 }
@@ -285,7 +285,8 @@ impl HealthCheck for PgReadiness {
         let pool = self.0.clone();
         Box::pin(async move {
             let unavailable = |e: sqlx::Error| CheckError::new(format!("postgres: {e}"));
-            let mut retries = pool.options().get_max_connections();
+            // Only a connection that was open before can have died while idle.
+            let mut retries = pool.size();
             loop {
                 // Error text can include host names; it is shown only on the
                 // protected management listener.
