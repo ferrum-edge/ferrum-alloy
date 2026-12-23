@@ -27,10 +27,11 @@
 //!   refreshes fail, then verification fails closed;
 //! * a JWKS outage is `503 auth-unavailable`, not `401`, also when a failed
 //!   refresh leaves a cached key set that holds no key for the token;
-//! * a token that verified is remembered by its digest, in bounded memory, so
-//!   that its next use needs no signature check. It is accepted again only
-//!   under the same key set, while that may still be used, and after `exp`
-//!   and `nbf` are checked again. Rejected tokens are never remembered;
+//! * a token that verified twice is remembered by its digest, in bounded
+//!   memory, so that its next use needs no signature check. It is accepted
+//!   again only under the same key set, while that may still be used, and
+//!   after `exp` and `nbf` are checked again. Rejected tokens are never
+//!   remembered;
 //! * the token comes from the request's only `Authorization` header: several
 //!   are refused (`401`, `error="invalid_request"`) without verifying any,
 //!   and `Bearer` with an empty credential counts as no token.
@@ -1225,9 +1226,12 @@ mod tests {
         state.complete(Instant::now(), Ok((keys, Duration::from_secs(300))));
     }
 
-    /// Renames the subject of the remembered `token`, so that an answer
-    /// shows whether it came from memory.
-    fn mark(verifier: &JwtVerifier, token: &str) {
+    /// Verifies `token` until it is remembered, then renames the remembered
+    /// subject, so that an answer shows whether it came from memory.
+    async fn remember(verifier: &JwtVerifier, token: &str) {
+        for _ in 0..2 {
+            verifier.verify(token).await.unwrap();
+        }
         let verified = &verifier.inner.verified;
         let digest = verified_tokens::digest(token).unwrap();
         let (keys, clock) = (verifier.cached().keys, verifier.clock().unwrap());
@@ -1249,8 +1253,10 @@ mod tests {
         let key = signing_key();
         let (verifier, token) = (verifier(&key), sign(&key));
         let first = verifier.verify(&token).await.unwrap();
-        assert_eq!(verifier.verify(&token).await.unwrap(), first);
-        mark(&verifier, &token);
+        for _ in 0..3 {
+            assert_eq!(verifier.verify(&token).await.unwrap(), first);
+        }
+        remember(&verifier, &token).await;
         assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
     }
 
@@ -1261,11 +1267,10 @@ mod tests {
     async fn a_refreshed_key_set_verifies_a_remembered_token_again() {
         let key = signing_key();
         let (verifier, token) = (verifier(&key), sign(&key));
-        verifier.verify(&token).await.unwrap();
-        mark(&verifier, &token);
+        remember(&verifier, &token).await;
         publish(&verifier, &key);
         assert_eq!(subject(&verifier, &token).await.unwrap(), "user-1");
-        mark(&verifier, &token);
+        remember(&verifier, &token).await;
         publish(&verifier, &signing_key());
         assert_eq!(subject(&verifier, &token).await, Err(REJECTED));
     }
@@ -1274,8 +1279,7 @@ mod tests {
     async fn a_changed_signature_is_never_answered_from_memory() {
         let key = signing_key();
         let (verifier, token) = (verifier(&key), sign(&key));
-        verifier.verify(&token).await.unwrap();
-        mark(&verifier, &token);
+        remember(&verifier, &token).await;
         let signature = token.rfind('.').unwrap() + 1;
         for position in [signature, signature + 40, signature + 84] {
             let mut changed = token.clone().into_bytes();
@@ -1296,8 +1300,7 @@ mod tests {
     async fn a_remembered_token_refreshes_a_stale_key_set() {
         let key = signing_key();
         let (verifier, token) = (verifier(&key), sign(&key));
-        verifier.verify(&token).await.unwrap();
-        mark(&verifier, &token);
+        remember(&verifier, &token).await;
         verifier.inner.state.write().unwrap().lifetime = Duration::ZERO;
         assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
         assert_eq!(verifier.inner.state.read().unwrap().attempts, 1);
@@ -1307,8 +1310,7 @@ mod tests {
     async fn an_expired_key_set_never_answers_from_memory() {
         let key = signing_key();
         let (verifier, token) = (verifier(&key), sign(&key));
-        verifier.verify(&token).await.unwrap();
-        mark(&verifier, &token);
+        remember(&verifier, &token).await;
         verifier.inner.state.write().unwrap().fetched_at = None;
         let refused = subject(&verifier, &token).await;
         assert_eq!(refused, Err(AuthError::KeysUnavailable));

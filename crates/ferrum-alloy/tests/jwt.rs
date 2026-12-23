@@ -1236,7 +1236,7 @@ async fn the_authorizer_decides_on_every_request_with_one_token() {
     assert_eq!(decisions.load(Ordering::SeqCst), 4);
 }
 
-/// The second verification of a token, answered from memory, yields what
+/// Every verification of a token, also when answered from memory, yields what
 /// the first one did, whatever the algorithm and the shape of the claims.
 #[tokio::test]
 async fn a_repeated_token_yields_an_equal_principal() {
@@ -1280,7 +1280,9 @@ async fn a_verified_token_is_refused_once_it_expires() {
     let mut expiring = claims();
     expiring["exp"] = json!(now() + 3);
     let token = key.sign(&expiring, Some("k1"));
-    assert_eq!(status_of(&verifier, &token).await, 200);
+    for _ in 0..3 {
+        assert_eq!(status_of(&verifier, &token).await, 200);
+    }
     tokio::time::sleep(Duration::from_millis(4_500)).await;
     let (status, _, headers) = call(&protected(&verifier), Some(&token)).await;
     assert_eq!(status, 401);
