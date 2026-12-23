@@ -144,6 +144,12 @@ async fn a_remote_host_never_falls_back_to_plaintext_by_default() {
         // A DNS name is not a destination check, `localhost` included.
         "postgres://u:p@localhost/x?sslmode=prefer",
         "postgres://u:p@LOCALHOST/x?sslmode=prefer",
+        // SQLx dials `hostaddr`, not the host; the last one wins.
+        "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=203.0.113.9",
+        "postgres://u:p@[::1]/x?hostaddr=2001:db8::9&sslmode=prefer",
+        "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=127.0.0.1&hostaddr=203.0.113.9",
+        // A tunnel on this host may lead to another one.
+        "postgres://u:p@db.example/x?sslmode=prefer&hostaddr=127.0.0.1",
     ] {
         assert_eq!(mode(remote), name(PgSslMode::Require), "{remote}");
     }
@@ -185,8 +191,42 @@ async fn a_remote_host_never_falls_back_to_plaintext_by_default() {
         "postgres://u:p@127.0.0.2/x?sslmode=prefer",
         "postgres://u:p@[::1]:5432/x?sslmode=prefer",
         "postgres:///x?host=/var/run/postgresql&sslmode=prefer",
+        "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=::1",
+        // A socket ignores `hostaddr`.
+        "postgres:///x?host=/var/run/postgresql&hostaddr=203.0.113.9&sslmode=prefer",
     ] {
         assert_eq!(mode(local), name(PgSslMode::Prefer), "{local}");
+    }
+}
+
+/// `PGHOSTADDR` counts like `hostaddr` in the URL, which overrides it. The test
+/// runs itself again with the variable set, because changing the environment of
+/// a threaded process is unsound.
+#[tokio::test]
+async fn pghostaddr_decides_whether_the_server_is_local() {
+    const RERUN: &str = "ALLOY_TEST_PGHOSTADDR_RERUN";
+    if std::env::var_os(RERUN).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pghostaddr_decides_whether_the_server_is_local"])
+            .env(RERUN, "1")
+            .env("PGHOSTADDR", "203.0.113.9")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    for (url, expected) in [
+        ("postgres://u:p@127.0.0.1/x?sslmode=prefer", "Require"),
+        (
+            "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=127.0.0.1",
+            "Prefer",
+        ),
+    ] {
+        let pool = postgres::connect(&settings(url), "test").unwrap();
+        let mode = pool.connect_options().get_ssl_mode();
+        assert_eq!(format!("{mode:?}"), expected, "{url}");
     }
 }
 

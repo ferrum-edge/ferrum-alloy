@@ -83,6 +83,16 @@ under the [stability policy](docs/release.md#stability-policy).
   ends in `/` no longer names the supported releases. What it refuses is
   unchanged.
 
+### Fixed
+
+- `postgres::connect` no longer treats a remote server as local when the URL has
+  a loopback host but `hostaddr` in the URL, or `PGHOSTADDR` in the environment,
+  names another machine (#416). SQLx connects to that address, so a server that
+  declined TLS got a plaintext session without a warning. **Upgrade note:** with
+  such a configuration, an unset `sslmode` or `sslmode=prefer` is now raised to
+  `require`. If the server has no TLS, add it, or set `sslmode=disable`
+  explicitly.
+
 ## [1.2.0] - 2026-12-22
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
