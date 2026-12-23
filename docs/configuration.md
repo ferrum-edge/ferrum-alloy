@@ -408,20 +408,24 @@ The management UI, its assets, and the document require `Authorization: Bearer <
 | `max_connections` / `min_connections` | `10` / `0` | Pool size |
 | `acquire_timeout_ms` | `5000` | Pool wait bound (measured as `alloy.db.pool_wait_ms`). Must be greater than zero. |
 | `idle_timeout_ms` / `max_lifetime_ms` | `600000` / `1800000` | Connection recycling |
-| `ping_after_idle_ms` | `1000` | Ping an idle connection before handing it out only when the pool reports it idle for at least this long. `0` pings on every acquire. At most 86400000. See below. |
+| `ping_after_idle_ms` | `0` | Ping an idle connection before handing it out only when the pool reports it idle for at least this long. `0` pings on every acquire. At most 86400000. `1000` is recommended for busy services; see below. |
 | `statement_timeout_ms` | none | Server-side `statement_timeout` per connection |
 | `migrate_on_startup` | `false` | Run the application's embedded migrations at startup. Prefer a separate step in production. Applied by the application, see below. |
 | `readiness_check` | `true` | Register the cached `SELECT 1` readiness check. Applied by the application, see below. |
 
-**`ping_after_idle_ms`.** SQLx pings every connection when it returns to the pool. Pinging it again when it is handed out costs each acquire a database round trip, so Alloy does that only for a connection the pool reports idle for at least `ping_after_idle_ms`; one that fails the ping is replaced without an error reaching the caller. Widely used pools make the same choice by default: pgxpool pings only connections idle for more than one second, and HikariCP skips its check within 500 ms of last use. Set `0` to ping on every acquire, as Alloy 1.2 and earlier did.
+**`ping_after_idle_ms`.** SQLx pings every connection when it returns to the pool. By default it is pinged again when it is handed out, which costs each acquire a database round trip; a connection that fails that ping is replaced without an error reaching the caller. With `ping_after_idle_ms` set, only a connection the pool reports idle for at least that long is pinged when handed out. `1000` is a good value, and what `ferrum-alloy new --with postgres` writes. Widely used pools make the same choice by default: pgxpool pings only connections idle for more than one second, and HikariCP skips its check within 500 ms of last use. The default stays `0` so that an upgrade within 1.x changes nothing.
 
-The cost is that a connection that died can be handed out without a ping:
+The cost of a nonzero value is that a connection that died can be handed out without a ping:
 
-- The query that picks it up fails, typically with SQLSTATE `57P01` or an I/O error, and the pool then discards the connection. A database restart or failover under load can therefore fail up to one query per pooled connection, besides those already running. Alloy never retries an application's query; retry idempotent work if that matters. The `readiness` check does retry its own `SELECT 1` on another connection, so a dead connection alone does not report the service not ready.
+- The query that picks it up fails, typically with SQLSTATE `57P01` or an I/O error, and the pool then discards the connection. A database restart or failover under load can therefore fail up to one query per pooled connection, besides those already running. Alloy never retries an application's query; retry idempotent work if that matters.
 - If the peer vanished without closing the connection, the query waits for the network to give up. `acquire_timeout_ms` bounds a ping, not a query, so bound such calls in the application.
-- The window is the idle time SQLx reports, not the time since the connection last answered. SQLx's maintenance pass, which runs every `idle_timeout_ms` or `max_lifetime_ms`, whichever is shorter, restarts the idle time of the connections it keeps without pinging them, so for `ping_after_idle_ms` after each pass a connection that died earlier can be handed out too.
+- The window is the idle time SQLx reports, not the time since the connection last answered. SQLx's maintenance pass (as of SQLx 0.9.1), which runs every `idle_timeout_ms` or `max_lifetime_ms`, whichever is shorter, restarts the idle time of the connections it keeps without pinging them, so for `ping_after_idle_ms` after each pass a connection that died earlier can be handed out too.
+
+SQLx logs a failed ping at `WARN` (``error from `before_acquire` ``) when `ping_after_idle_ms` is set, and at `INFO` (`ping on idle connection returned error`) when it is `0`, both under the target `sqlx_core::pool::inner`.
 
 The setting applies to acquires that wait: `acquire`, `begin`, and running a query on the pool. SQLx's `try_acquire` and `try_begin` never ping, whatever the setting.
+
+**Readiness and dead connections.** `postgres::readiness` retries its `SELECT 1` on another connection when a pooled one returns a connection error, so a dead connection alone does not report the service not ready. The retry covers errors returned within `health.check_timeout_ms`, which bounds the whole check, retries included. A connection that stays open but never answers makes the check time out and fail, and it keeps its place in the pool until SQLx's ping on return ends.
 
 Alloy parses and validates `migrate_on_startup` and `readiness_check` but does not act on them: the migrations belong to the application, and so does the choice of readiness checks. The application applies both, as the `ferrum-alloy new --with postgres` starter and `examples/postgres-api` do:
 

@@ -256,6 +256,33 @@ const OPENAPI_README: &str = include_str!("../templates/openapi/fragments/README
 const OPENAPI_AGENTS: &str =
     include_str!("../templates/openapi/fragments/ferrum-service.toml.tmpl");
 
+/// `database.ping_after_idle_ms` in the `postgres` starter's `alloy.toml`.
+const PING_AFTER_IDLE: &str = "\
+# Ping a pooled connection only after this much idle time; 0 pings on every acquire.
+ping_after_idle_ms = 1000
+";
+/// The same for an Alloy that may not know the key, which it would reject.
+const PING_AFTER_IDLE_UNSUPPORTED: &str = "\
+# Ping a pooled connection only after this much idle time; 0 pings on every acquire.
+# Needs Ferrum Alloy 1.3.0 or later; older releases refuse to start with it.
+# ping_after_idle_ms = 1000
+";
+/// First release with `database.ping_after_idle_ms`.
+const PING_AFTER_IDLE_SINCE: [u64; 3] = [1, 3, 0];
+
+/// Whether the selected Alloy is known to have `database.ping_after_idle_ms`:
+/// the default branch, a local checkout, or a release tag from
+/// [`PING_AFTER_IDLE_SINCE`] on. Any other ref may predate it.
+fn has_ping_after_idle(args: &NewArgs) -> bool {
+    if let Some(tag) = &args.alloy_tag {
+        let version: Option<Vec<u64>> = tag
+            .strip_prefix('v')
+            .and_then(|v| v.split('.').map(|part| part.parse().ok()).collect());
+        return version.is_some_and(|v| v.len() == 3 && *v >= PING_AFTER_IDLE_SINCE[..]);
+    }
+    args.alloy_rev.is_none() && args.alloy_branch.as_deref().is_none_or(|b| b == "main")
+}
+
 /// Replacement text for the chosen starters; empty when there are none.
 #[derive(Default)]
 struct StarterText {
@@ -538,6 +565,14 @@ pub(crate) fn render(args: &NewArgs) -> Result<Vec<(String, String)>, CliError> 
         ),
         ("{{starter_modules}}", starters.modules.as_str()),
         ("{{alloy_starters}}", starters.alloy.as_str()),
+        (
+            "{{ping_after_idle}}",
+            if has_ping_after_idle(args) {
+                PING_AFTER_IDLE
+            } else {
+                PING_AFTER_IDLE_UNSUPPORTED
+            },
+        ),
         ("{{readme_starters}}", readme_starters.as_str()),
         ("{{ci_services}}", starters.ci_services.as_str()),
         ("{{ci_test_args}}", starters.ci_test_args),
@@ -722,6 +757,47 @@ mod tests {
             error.contains("unreplaced placeholder"),
             "the operator value stayed literal and was reported: {error}"
         );
+    }
+
+    /// An Alloy release refuses configuration keys it does not know, so a
+    /// starter that may depend on one without `ping_after_idle_ms` must not
+    /// set it.
+    #[test]
+    fn ping_after_idle_is_set_only_for_an_alloy_that_has_it() {
+        let ping_after_idle = |change: &dyn Fn(&mut NewArgs)| {
+            let mut new = args();
+            new.with = vec![Integration::Postgres];
+            change(&mut new);
+            let files = render(&new).unwrap();
+            let (_, config) = files.iter().find(|(path, _)| path == "alloy.toml").unwrap();
+            assert!(config.contains("ping_after_idle_ms = 1000"), "{config}");
+            let config: toml::Table = config.parse().unwrap();
+            config["database"]
+                .get("ping_after_idle_ms")
+                .and_then(toml::Value::as_integer)
+        };
+        let tag = |tag: &str| ping_after_idle(&|new| new.alloy_tag = Some(tag.into()));
+        let branch = |branch: &str| ping_after_idle(&|new| new.alloy_branch = Some(branch.into()));
+
+        assert_eq!(ping_after_idle(&|_| {}), Some(1000), "follows main");
+        assert_eq!(branch("main"), Some(1000));
+        for supported in ["v1.3.0", "v1.3.1", "v1.10.0", "v2.0.0"] {
+            assert_eq!(tag(supported), Some(1000), "{supported}");
+        }
+        for unknown in [
+            "v0.1.0",
+            "v1.0.0",
+            "v1.2.0",
+            "v1.2.9",
+            "v1.3.0-rc.1",
+            "v2",
+            "stable",
+        ] {
+            assert_eq!(tag(unknown), None, "{unknown}");
+        }
+        assert_eq!(branch("release-1.2"), None);
+        let rev = ping_after_idle(&|new| new.alloy_rev = Some("ad52b04".into()));
+        assert_eq!(rev, None);
     }
 
     #[test]

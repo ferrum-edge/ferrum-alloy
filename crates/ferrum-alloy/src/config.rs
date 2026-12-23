@@ -879,8 +879,8 @@ pub struct DatabaseSettings {
     /// Recycle connections older than this.
     pub max_lifetime_ms: Option<u64>,
     /// Ping an idle connection before handing it out only when the pool
-    /// reports it idle for at least this long; `0` pings on every acquire.
-    /// See `postgres::connect`.
+    /// reports it idle for at least this long; `0`, the default, pings on
+    /// every acquire. See `postgres::connect`.
     pub ping_after_idle_ms: u64,
     /// Server-side `statement_timeout` applied to every connection.
     pub statement_timeout_ms: Option<u64>,
@@ -906,7 +906,7 @@ impl Default for DatabaseSettings {
             acquire_timeout_ms: 5_000,
             idle_timeout_ms: Some(600_000),
             max_lifetime_ms: Some(1_800_000),
-            ping_after_idle_ms: 1_000,
+            ping_after_idle_ms: 0,
             statement_timeout_ms: None,
             migrate_on_startup: false,
             readiness_check: true,

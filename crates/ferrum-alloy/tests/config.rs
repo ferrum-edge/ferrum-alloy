@@ -385,9 +385,12 @@ fn http_client_and_database_timeouts_must_be_positive_and_host_rules_valid() {
 }
 
 #[test]
-fn database_ping_after_idle_defaults_to_a_second_and_accepts_zero() {
+fn database_ping_after_idle_is_off_by_default_and_bounded() {
     let (config, _) = load_from(None, env(&[]), &Overrides::default()).unwrap();
-    assert_eq!(config.database.ping_after_idle_ms, 1_000);
+    assert_eq!(
+        config.database.ping_after_idle_ms, 0,
+        "1.x keeps pinging on every acquire unless told otherwise"
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let file = write(&dir, "alloy.toml", "[database]\nping_after_idle_ms = 250\n");

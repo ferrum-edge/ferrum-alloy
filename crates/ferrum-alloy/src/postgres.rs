@@ -16,11 +16,12 @@
 //! the service *not ready* rather than crash-looping; an invalid URL still
 //! fails at startup.
 //!
-//! An idle connection is pinged before it is handed out only when the pool
-//! reports it idle for at least `database.ping_after_idle_ms` (one second by
-//! default); a dead one is then replaced without an error. A dead connection
-//! handed out sooner fails the query that picks it up, and is discarded
-//! afterwards. `0` pings on every acquire.
+//! An idle connection is pinged before it is handed out, and a dead one is
+//! replaced without an error. `database.ping_after_idle_ms` limits that to
+//! connections the pool reports idle for at least that long, which saves a
+//! database round trip per acquire on a busy pool; a dead connection handed
+//! out sooner then fails the query that picks it up, and is discarded
+//! afterwards.
 //!
 //! TLS: for a host that is not local (a Unix socket or a literal loopback
 //! address; DNS names, `localhost` included, are not), `sslmode=prefer`,
@@ -53,7 +54,8 @@ use crate::health::{CheckError, CheckFuture, HealthCheck};
 /// Builds a lazily connecting pool from `[database]`. Must be called
 /// inside a Tokio runtime (the pool runs maintenance tasks).
 ///
-/// `database.ping_after_idle_ms` compares with the idle time SQLx reports.
+/// `database.ping_after_idle_ms = 0`, the default, pings on every acquire.
+/// Any other value compares with the idle time SQLx reports.
 /// SQLx pings a connection as it returns to the pool, so that is normally the
 /// time since it last answered. SQLx's maintenance pass, every
 /// `min(idle_timeout, max_lifetime)`, restarts it without a ping, though, so
@@ -251,8 +253,15 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 ///
 /// A pooled connection that died while idle says nothing about the database,
 /// so when one fails the query the check tries another, at most
-/// `max_connections` more times and within the check's timeout. Failing to
-/// obtain a connection, or an error on a working one, is final.
+/// `max_connections` more times. Failing to obtain a connection, or an error
+/// on a working one, is final.
+///
+/// The retry covers errors, not silence: on a connection that stays open but
+/// never answers, the check waits. When Alloy runs the check,
+/// `health.check_timeout_ms` bounds it as a whole, retries included, and
+/// reports it failed; the connection then keeps its place in the pool until
+/// SQLx's ping on return ends. Calling [`HealthCheck::check`] directly has
+/// no such bound.
 pub fn readiness(pool: PgPool) -> impl HealthCheck {
     PgReadiness(pool)
 }
