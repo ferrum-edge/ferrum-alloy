@@ -6,6 +6,19 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Added
+
+- **`database.ping_after_idle_ms`**
+  (`FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS`): ping a pooled PostgreSQL
+  connection when it is handed out only if the pool reports it idle for at
+  least this long, which saves a busy service one database round trip per
+  acquire. The default, `0`, pings on every acquire as before. `1000` is
+  recommended; a dead connection handed out without a ping then fails the query
+  that picks it up (see
+  [configuration](docs/configuration.md#database-feature-postgres)).
+- The `alloy.toml` that `ferrum-alloy new --with postgres` writes suggests
+  `ping_after_idle_ms = 1000`, commented out.
+
 ### Changed
 
 - **JSON logs scan for characters to escape a word at a time.** Field
@@ -23,6 +36,19 @@ under the [stability policy](docs/release.md#stability-policy).
   per record for its larger handle, so a store at its `max_bytes` keeps about 6%
   fewer small records. Measurements:
   [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
+- `postgres::readiness` acquires again and retries its `SELECT 1` when a pooled
+  connection returns a connection error, at most as often as the pool had idle
+  connections when the check started, so a dead connection alone no longer
+  reports a reachable database not ready. This applies whatever
+  `ping_after_idle_ms` is. `health.check_timeout_ms` still
+  bounds the whole check.
+- The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
+  finds a notification on a connection where `LISTEN` was run, and a nonzero
+  `ping_after_idle_ms` would expose that more often. **Upgrade note:** only for
+  a service whose lockfile still has 0.9.0. SQLx 0.9.1 keeps the host name when
+  `hostaddr` is set, where 0.9.0 replaced it. A URL with a DNS host name, a
+  loopback `hostaddr` and no `sslmode` therefore no longer counts as local and
+  needs TLS on the server, or an explicit `sslmode=disable`.
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the

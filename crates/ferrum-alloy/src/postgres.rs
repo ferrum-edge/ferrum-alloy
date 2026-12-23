@@ -16,6 +16,13 @@
 //! the service *not ready* rather than crash-looping; an invalid URL still
 //! fails at startup.
 //!
+//! An idle connection is pinged before it is handed out, and a dead one is
+//! replaced without an error. `database.ping_after_idle_ms` limits that to
+//! connections the pool reports idle for at least that long, which saves a
+//! database round trip per acquire on a busy pool; a dead connection handed
+//! out sooner then fails the query that picks it up, and is discarded
+//! afterwards.
+//!
 //! TLS: for a host that is not local (a Unix socket or a literal loopback
 //! address; DNS names, `localhost` included, are not), `sslmode=prefer`,
 //! libpq's and SQLx's default when the URL and `PGSSLMODE` name none, is
@@ -37,8 +44,8 @@ use std::time::{Duration, Instant};
 use ferrum_alloy_telemetry::operation::{Operation, record_pool_wait};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{PgPool, Postgres};
+use sqlx::postgres::{PgConnectOptions, PgDatabaseError, PgPoolOptions, PgSeverity, PgSslMode};
+use sqlx::{Connection, PgPool, Postgres};
 
 use crate::config::DatabaseSettings;
 use crate::error::AlloyError;
@@ -46,6 +53,14 @@ use crate::health::{CheckError, CheckFuture, HealthCheck};
 
 /// Builds a lazily connecting pool from `[database]`. Must be called
 /// inside a Tokio runtime (the pool runs maintenance tasks).
+///
+/// `database.ping_after_idle_ms = 0`, the default, pings on every acquire.
+/// Any other value compares with the idle time SQLx reports.
+/// SQLx pings a connection as it returns to the pool, so that is normally the
+/// time since it last answered. SQLx's maintenance pass, every
+/// `min(idle_timeout, max_lifetime)`, restarts it without a ping, though, so
+/// a connection that died earlier can be handed out unpinged just after one.
+/// Only acquires that wait are affected: `PgPool::try_acquire` never pings.
 pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<PgPool, AlloyError> {
     let url = settings
         .url
@@ -83,15 +98,28 @@ pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<Pg
             _ => {}
         }
     }
-    let pool = PgPoolOptions::new()
+    let ping_after_idle = Duration::from_millis(settings.ping_after_idle_ms);
+    let mut pool = PgPoolOptions::new()
         .max_connections(settings.max_connections)
         .min_connections(settings.min_connections)
         .acquire_timeout(Duration::from_millis(settings.acquire_timeout_ms))
         .idle_timeout(settings.idle_timeout_ms.map(Duration::from_millis))
         .max_lifetime(settings.max_lifetime_ms.map(Duration::from_millis))
-        .test_before_acquire(true)
-        .connect_lazy_with(options);
-    Ok(pool)
+        .test_before_acquire(ping_after_idle.is_zero());
+    if !ping_after_idle.is_zero() {
+        pool = pool.before_acquire(move |connection, meta| {
+            Box::pin(async move {
+                if meta.idle_for >= ping_after_idle {
+                    // An error, unlike `Ok(false)`, makes SQLx close the
+                    // connection without sending `Terminate` first, which
+                    // could stall and use up the acquire timeout.
+                    connection.ping().await?;
+                }
+                Ok(true)
+            })
+        });
+    }
+    Ok(pool.connect_lazy_with(options))
 }
 
 /// Query parameters SQLx 0.9 recognizes in a connection URL (its
@@ -222,8 +250,32 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 
 /// A readiness check running `SELECT 1`. Alloy caches its result, so
 /// health traffic never floods the database.
+///
+/// A pooled connection that died while idle says nothing about the database,
+/// so when one fails the query the check acquires again, at most as often as
+/// the pool had idle connections when the check started. Failing to obtain a
+/// connection, or an error on a working one, is final.
+///
+/// The retry covers errors, not silence: on a connection that stays open but
+/// never answers, the check waits. When Alloy runs the check,
+/// `health.check_timeout_ms` bounds it as a whole, retries included, and
+/// reports it failed. A connection that was handed out by then keeps its
+/// place in the pool until SQLx's ping on return ends. Calling
+/// [`HealthCheck::check`] directly has no such bound.
 pub fn readiness(pool: PgPool) -> impl HealthCheck {
     PgReadiness(pool)
+}
+
+/// Whether the error ended the connection it happened on.
+fn is_connection_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) => true,
+        // The server closes the session after reporting one of these.
+        sqlx::Error::Database(error) => error
+            .try_downcast_ref::<PgDatabaseError>()
+            .is_some_and(|e| matches!(e.severity(), PgSeverity::Fatal | PgSeverity::Panic)),
+        _ => false,
+    }
 }
 
 struct PgReadiness(PgPool);
@@ -232,13 +284,20 @@ impl HealthCheck for PgReadiness {
     fn check(&self) -> CheckFuture {
         let pool = self.0.clone();
         Box::pin(async move {
-            sqlx::query("SELECT 1")
-                .execute(&pool)
-                .await
-                .map(|_| ())
+            let unavailable = |e: sqlx::Error| CheckError::new(format!("postgres: {e}"));
+            // Only a connection that was idle can have died unnoticed. One in
+            // use now is pinged when it comes back.
+            let mut retries = pool.num_idle();
+            loop {
                 // Error text can include host names; it is shown only on the
                 // protected management listener.
-                .map_err(|e| CheckError::new(format!("postgres: {e}")))
+                let mut connection = pool.acquire().await.map_err(unavailable)?;
+                match sqlx::query("SELECT 1").execute(&mut *connection).await {
+                    Ok(_) => return Ok(()),
+                    Err(e) if retries > 0 && is_connection_error(&e) => retries -= 1,
+                    Err(e) => return Err(unavailable(e)),
+                }
+            }
         })
     }
 }

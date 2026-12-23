@@ -52,7 +52,8 @@ pub const MAX_JWKS_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// `server.write_stall_timeout_ms`, `server.body_read_stall_timeout_ms`,
 /// `server.request_timeout_ms`, `server.admission_wait_timeout_ms`,
 /// `server.tls.handshake_timeout_ms`, `shutdown.drain_timeout_ms`, and,
-/// with export enabled, `otlp.timeout_ms`): 24 hours. It exists so a units typo
+/// with export enabled, `otlp.timeout_ms`) and of
+/// `database.ping_after_idle_ms`: 24 hours. It exists so a units typo
 /// cannot silently negate a timeout; it is far above every default.
 pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -877,6 +878,10 @@ pub struct DatabaseSettings {
     pub idle_timeout_ms: Option<u64>,
     /// Recycle connections older than this.
     pub max_lifetime_ms: Option<u64>,
+    /// Ping an idle connection before handing it out only when the pool
+    /// reports it idle for at least this long; `0`, the default, pings on
+    /// every acquire. See `postgres::connect`.
+    pub ping_after_idle_ms: u64,
     /// Server-side `statement_timeout` applied to every connection.
     pub statement_timeout_ms: Option<u64>,
     /// Asks the application to run its embedded migrations at startup.
@@ -901,6 +906,7 @@ impl Default for DatabaseSettings {
             acquire_timeout_ms: 5_000,
             idle_timeout_ms: Some(600_000),
             max_lifetime_ms: Some(1_800_000),
+            ping_after_idle_ms: 0,
             statement_timeout_ms: None,
             migrate_on_startup: false,
             readiness_check: true,
@@ -1333,6 +1339,7 @@ env_vars! {
     "FERRUM_ALLOY_EDGE_MODE" => ["edge", "mode"]: Str,
     "FERRUM_ALLOY_DATABASE_URL" => ["database", "url"]: Secret,
     "FERRUM_ALLOY_DATABASE_MAX_CONNECTIONS" => ["database", "max_connections"]: Uint,
+    "FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS" => ["database", "ping_after_idle_ms"]: Uint,
     "FERRUM_ALLOY_DATABASE_MIGRATE_ON_STARTUP" => ["database", "migrate_on_startup"]: Bool,
     "FERRUM_ALLOY_JWT_ISSUER" => ["auth", "jwt", "issuer"]: Str,
     "FERRUM_ALLOY_JWT_AUDIENCES" => ["auth", "jwt", "audiences"]: List,
@@ -2235,6 +2242,11 @@ impl AlloyConfig {
         }
         if self.database.acquire_timeout_ms == 0 {
             error("database.acquire_timeout_ms must be greater than zero".into());
+        }
+        if self.database.ping_after_idle_ms > MAX_TIMEOUT_MS {
+            error(format!(
+                "database.ping_after_idle_ms must not exceed 24 hours ({MAX_TIMEOUT_MS})"
+            ));
         }
         if self.http_client.connect_timeout_ms == 0 {
             error("http_client.connect_timeout_ms must be greater than zero".into());
