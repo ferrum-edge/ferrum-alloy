@@ -385,6 +385,30 @@ fn http_client_and_database_timeouts_must_be_positive_and_host_rules_valid() {
 }
 
 #[test]
+fn database_ping_after_idle_defaults_to_a_second_and_accepts_zero() {
+    let (config, _) = load_from(None, env(&[]), &Overrides::default()).unwrap();
+    assert_eq!(config.database.ping_after_idle_ms, 1_000);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(&dir, "alloy.toml", "[database]\nping_after_idle_ms = 250\n");
+    let (config, _) = load_from(Some(&file), env(&[]), &Overrides::default()).unwrap();
+    assert_eq!(config.database.ping_after_idle_ms, 250);
+    let vars = env(&[("FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS", "0")]);
+    let (mut config, _) = load_from(Some(&file), vars, &Overrides::default()).unwrap();
+    assert_eq!(config.database.ping_after_idle_ms, 0);
+    config.validate(NO_FEATURES).unwrap();
+
+    config.database.ping_after_idle_ms = MAX_TIMEOUT_MS;
+    config.validate(NO_FEATURES).unwrap();
+    config.database.ping_after_idle_ms = MAX_TIMEOUT_MS + 1;
+    let error = validation_error(&config);
+    assert!(
+        error.contains("database.ping_after_idle_ms must not exceed 24 hours"),
+        "{error}"
+    );
+}
+
+#[test]
 fn jwks_url_credentials_are_never_printed() {
     let mut jwt = JwtSettings::new("https://issuer.test", vec!["orders-api".into()]);
     jwt.jwks_url = Some("https://user:hunter2@idp.example.com/jwks?key=querysecret".into());

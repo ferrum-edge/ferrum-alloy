@@ -6,17 +6,30 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Added
+
+- **`database.ping_after_idle_ms`**
+  (`FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS`, default `1000`): how long the
+  pool must report a PostgreSQL connection idle before it is pinged when
+  handed out. `0` pings on every acquire, as before.
+
 ### Changed
 
 - **A recently used PostgreSQL connection is handed out without a ping.**
   `postgres::connect` pinged every idle connection it handed out, one database
-  round trip on every acquire. It now pings only a connection that has been
-  idle for at least one second. A connection that dies within that second
-  fails the query that picks it up instead of being replaced silently, so a
-  database restart under load can fail up to one more query per pooled
-  connection (see [configuration](docs/configuration.md#database-feature-postgres)).
-  Replacing a dead idle connection is logged at `info` under
-  `ferrum_alloy::postgres` instead of `sqlx_core::pool::inner`.
+  round trip on every acquire. By default it now pings only a connection idle
+  for at least one second. A dead connection handed out without a ping fails
+  the query that picks it up instead of being replaced silently, so a database
+  restart under load can fail up to one more query per pooled connection. Set
+  `database.ping_after_idle_ms = 0` to keep the old behaviour (see
+  [configuration](docs/configuration.md#database-feature-postgres)).
+- An idle connection that fails its ping is now logged by SQLx at `WARN`
+  (``error from `before_acquire` ``) instead of `INFO` (`ping on idle
+  connection returned error`), under the same target, `sqlx_core::pool::inner`.
+  With `ping_after_idle_ms = 0` the `INFO` line is unchanged.
+- `postgres::readiness` retries its `SELECT 1` on another connection when a
+  pooled connection turns out to be dead, within the check's timeout, so one
+  dead connection no longer reports a reachable database not ready.
 
 ## [1.2.0] - 2026-12-22
 

@@ -16,10 +16,11 @@
 //! the service *not ready* rather than crash-looping; an invalid URL still
 //! fails at startup.
 //!
-//! An idle connection is pinged before it is handed out only when it has
-//! been idle for at least one second; a dead one is then replaced without
-//! an error. A connection that dies within its first idle second fails the
-//! query that picks it up, and is discarded afterwards.
+//! An idle connection is pinged before it is handed out only when the pool
+//! reports it idle for at least `database.ping_after_idle_ms` (one second by
+//! default); a dead one is then replaced without an error. A dead connection
+//! handed out sooner fails the query that picks it up, and is discarded
+//! afterwards. `0` pings on every acquire.
 //!
 //! TLS: for a host that is not local (a Unix socket or a literal loopback
 //! address; DNS names, `localhost` included, are not), `sslmode=prefer`,
@@ -42,30 +43,22 @@ use std::time::{Duration, Instant};
 use ferrum_alloy_telemetry::operation::{Operation, record_pool_wait};
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgDatabaseError, PgPoolOptions, PgSeverity, PgSslMode};
 use sqlx::{Connection, PgPool, Postgres};
 
 use crate::config::DatabaseSettings;
 use crate::error::AlloyError;
 use crate::health::{CheckError, CheckFuture, HealthCheck};
 
-/// How long a connection may sit idle before it is pinged when acquired.
-///
-/// SQLx pings every connection as it returns to the pool, so a shorter idle
-/// time means it answered that recently, and a ping would cost each acquire
-/// on a busy pool a round trip to learn little. The price: a connection that
-/// dies within this window fails one query instead of being replaced
-/// silently. One second keeps a full pool of 10 mostly free of pings above
-/// about 10 queries a second (idle connections are used in turn), and stays
-/// far below the idle timeouts of proxies and firewalls, the usual killers
-/// of idle connections.
-///
-/// SQLx's maintenance pass, every `min(idle_timeout, max_lifetime)`, restarts
-/// the idle time without a ping, so the window also follows each pass.
-const PING_AFTER_IDLE: Duration = Duration::from_secs(1);
-
 /// Builds a lazily connecting pool from `[database]`. Must be called
 /// inside a Tokio runtime (the pool runs maintenance tasks).
+///
+/// `database.ping_after_idle_ms` compares with the idle time SQLx reports.
+/// SQLx pings a connection as it returns to the pool, so that is normally the
+/// time since it last answered. SQLx's maintenance pass, every
+/// `min(idle_timeout, max_lifetime)`, restarts it without a ping, though, so
+/// a connection that died earlier can be handed out unpinged just after one.
+/// Only acquires that wait are affected: `PgPool::try_acquire` never pings.
 pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<PgPool, AlloyError> {
     let url = settings
         .url
@@ -103,35 +96,28 @@ pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<Pg
             _ => {}
         }
     }
-    let pool = PgPoolOptions::new()
+    let ping_after_idle = Duration::from_millis(settings.ping_after_idle_ms);
+    let mut pool = PgPoolOptions::new()
         .max_connections(settings.max_connections)
         .min_connections(settings.min_connections)
         .acquire_timeout(Duration::from_millis(settings.acquire_timeout_ms))
         .idle_timeout(settings.idle_timeout_ms.map(Duration::from_millis))
         .max_lifetime(settings.max_lifetime_ms.map(Duration::from_millis))
-        .test_before_acquire(false)
-        .before_acquire(|connection, meta| {
+        .test_before_acquire(ping_after_idle.is_zero());
+    if !ping_after_idle.is_zero() {
+        pool = pool.before_acquire(move |connection, meta| {
             Box::pin(async move {
-                if meta.idle_for < PING_AFTER_IDLE {
-                    return Ok(true);
+                if meta.idle_for >= ping_after_idle {
+                    // An error, unlike `Ok(false)`, makes SQLx close the
+                    // connection without sending `Terminate` first, which
+                    // could stall and use up the acquire timeout.
+                    connection.ping().await?;
                 }
-                // `Ok(false)` replaces the connection, as an error would, but
-                // without SQLx's warning: a dead idle connection is routine.
-                match connection.ping().await {
-                    Ok(()) => Ok(true),
-                    Err(error) => {
-                        tracing::info!(
-                            target: "ferrum_alloy::postgres",
-                            %error,
-                            "replacing an idle database connection that failed its ping"
-                        );
-                        Ok(false)
-                    }
-                }
+                Ok(true)
             })
-        })
-        .connect_lazy_with(options);
-    Ok(pool)
+        });
+    }
+    Ok(pool.connect_lazy_with(options))
 }
 
 /// Query parameters SQLx 0.9 recognizes in a connection URL (its
@@ -262,8 +248,25 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 
 /// A readiness check running `SELECT 1`. Alloy caches its result, so
 /// health traffic never floods the database.
+///
+/// A pooled connection that died while idle says nothing about the database,
+/// so when one fails the query the check tries another, at most
+/// `max_connections` more times and within the check's timeout. Failing to
+/// obtain a connection, or an error on a working one, is final.
 pub fn readiness(pool: PgPool) -> impl HealthCheck {
     PgReadiness(pool)
+}
+
+/// Whether the error ended the connection it happened on.
+fn is_connection_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) => true,
+        // The server closes the session after reporting one of these.
+        sqlx::Error::Database(error) => error
+            .try_downcast_ref::<PgDatabaseError>()
+            .is_some_and(|e| matches!(e.severity(), PgSeverity::Fatal | PgSeverity::Panic)),
+        _ => false,
+    }
 }
 
 struct PgReadiness(PgPool);
@@ -272,13 +275,18 @@ impl HealthCheck for PgReadiness {
     fn check(&self) -> CheckFuture {
         let pool = self.0.clone();
         Box::pin(async move {
-            sqlx::query("SELECT 1")
-                .execute(&pool)
-                .await
-                .map(|_| ())
+            let unavailable = |e: sqlx::Error| CheckError::new(format!("postgres: {e}"));
+            let mut retries = pool.options().get_max_connections();
+            loop {
                 // Error text can include host names; it is shown only on the
                 // protected management listener.
-                .map_err(|e| CheckError::new(format!("postgres: {e}")))
+                let mut connection = pool.acquire().await.map_err(unavailable)?;
+                match sqlx::query("SELECT 1").execute(&mut *connection).await {
+                    Ok(_) => return Ok(()),
+                    Err(e) if retries > 0 && is_connection_error(&e) => retries -= 1,
+                    Err(e) => return Err(unavailable(e)),
+                }
+            }
         })
     }
 }

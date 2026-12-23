@@ -779,26 +779,41 @@ async fn a_terminated_backend_fails_the_call_and_the_pool_recovers() {
     admin.close().await.unwrap();
 }
 
-/// Relays connections to the test database and counts the `Sync` messages
-/// clients send. Each ends one round trip: SQLx sends one per ping and one
-/// per execution of a prepared statement it has cached.
-struct SyncCounter {
+/// Relays connections to the test database and counts messages clients send.
+/// Every `Sync` ends one round trip: SQLx sends one per ping and one per
+/// execution of a prepared statement it has cached.
+struct Relay {
     url: String,
-    syncs: Arc<AtomicU64>,
+    counts: Arc<MessageCounts>,
 }
 
-impl SyncCounter {
+#[derive(Default)]
+struct MessageCounts {
+    sync: AtomicU64,
+    terminate: AtomicU64,
+}
+
+impl Relay {
     async fn start() -> Self {
         let mut url = url::Url::parse(&database_url()).unwrap();
-        let target = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap_or(5432));
+        // The relay reads the messages, so it needs plaintext on both sides.
+        // Never downgrade a connection that leaves this host.
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+        assert!(
+            ip.is_ok_and(|ip| ip.is_loopback()),
+            "this test relays the PostgreSQL session in plaintext, so \
+             FERRUM_ALLOY_TEST_DATABASE_URL must name a loopback address \
+             such as 127.0.0.1, not {host:?}"
+        );
+        let target = format!("{host}:{}", url.port().unwrap_or(5432));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         url.set_host(Some("127.0.0.1")).unwrap();
         url.set_port(Some(listener.local_addr().unwrap().port()))
             .unwrap();
-        // Plaintext, so the relay can read the messages.
         url.set_query(Some("sslmode=disable"));
-        let syncs = Arc::new(AtomicU64::new(0));
-        let counter = Arc::clone(&syncs);
+        let counts = Arc::new(MessageCounts::default());
+        let shared = Arc::clone(&counts);
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 let server = TcpStream::connect(&target).await.unwrap();
@@ -809,7 +824,7 @@ impl SyncCounter {
                 tokio::spawn(relay_client_messages(
                     from_client,
                     to_server,
-                    Arc::clone(&counter),
+                    Arc::clone(&shared),
                 ));
                 tokio::spawn(async move {
                     let _ = tokio::io::copy(&mut from_server, &mut to_client).await;
@@ -818,12 +833,16 @@ impl SyncCounter {
         });
         Self {
             url: url.to_string(),
-            syncs,
+            counts,
         }
     }
 
-    fn count(&self) -> u64 {
-        self.syncs.load(Ordering::SeqCst)
+    fn syncs(&self) -> u64 {
+        self.counts.sync.load(Ordering::SeqCst)
+    }
+
+    fn terminates(&self) -> u64 {
+        self.counts.terminate.load(Ordering::SeqCst)
     }
 }
 
@@ -832,7 +851,7 @@ impl SyncCounter {
 async fn relay_client_messages(
     mut client: tokio::net::tcp::OwnedReadHalf,
     mut server: tokio::net::tcp::OwnedWriteHalf,
-    syncs: Arc<AtomicU64>,
+    counts: Arc<MessageCounts>,
 ) -> std::io::Result<()> {
     let mut startup = true;
     loop {
@@ -846,108 +865,243 @@ async fn relay_client_messages(
         // The length counts itself.
         message.resize(body + length as usize - 4, 0);
         client.read_exact(&mut message[body..]).await?;
-        if !startup && message[0] == b'S' {
-            syncs.fetch_add(1, Ordering::SeqCst);
+        match message[0] {
+            _ if startup => {}
+            b'S' => _ = counts.sync.fetch_add(1, Ordering::SeqCst),
+            b'X' => _ = counts.terminate.fetch_add(1, Ordering::SeqCst),
+            _ => {}
         }
         startup = false;
-        server.write_all(&message).await?;
+        // Keep counting after the server hung up.
+        let _ = server.write_all(&message).await;
     }
 }
 
-/// Waits until the pool's only connection is back and idle. SQLx returns it
-/// from a spawned task, after a ping of its own.
-async fn returned(pool: &PgPool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while pool.num_idle() == 0 {
-        assert!(Instant::now() < deadline, "the connection never came back");
+/// `ping_after_idle_ms` values that make the outcome independent of how
+/// fast the test runs: no idle time in a test reaches the first, and a short
+/// sleep always passes the second.
+const NEVER_PING: u64 = 3_600_000;
+const PING_PAST_1_MS: u64 = 1;
+
+async fn idle_past_1_ms() {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+}
+
+fn liveness_settings(url: &str, max_connections: u32, ping_after_idle_ms: u64) -> DatabaseSettings {
+    let mut settings = settings(url);
+    settings.max_connections = max_connections;
+    settings.acquire_timeout_ms = 30_000;
+    settings.ping_after_idle_ms = ping_after_idle_ms;
+    settings
+}
+
+/// Waits until `connections` are idle. SQLx returns a connection from a
+/// spawned task, after a ping of its own.
+async fn idle(pool: &PgPool, connections: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while pool.num_idle() < connections {
+        assert!(Instant::now() < deadline, "a connection never came back");
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 
-/// Longer than the idle time after which `connect`'s pool pings.
-const PAST_PING_THRESHOLD: Duration = Duration::from_millis(1_200);
+/// Fills the pool, returns every connection to it, and then terminates all
+/// of their backends. Returns the backend pids.
+async fn kill_idle_backends(pool: &PgPool) -> Vec<i32> {
+    let mut admin = sqlx::PgConnection::connect(&database_url()).await.unwrap();
+    let mut held = Vec::new();
+    let mut victims = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        let mut connection = pool.acquire().await.unwrap();
+        victims.push(backend_pid(&mut connection).await);
+        held.push(connection);
+    }
+    drop(held);
+    idle(pool, victims.len()).await;
+    for victim in &victims {
+        assert!(terminate_backend(&mut admin, *victim).await);
+    }
+    admin.close().await.unwrap();
+    victims
+}
+
+async fn pooled_backend_pid(pool: &PgPool) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(pool)
+        .await
+}
+
+/// `Sync`s sent by one acquire of the pool's only, idle connection.
+async fn acquire_syncs(relay: &Relay, pool: &PgPool) -> u64 {
+    idle(pool, 1).await;
+    let before = relay.syncs();
+    let connection = postgres::acquire(pool).await.unwrap();
+    let syncs = relay.syncs() - before;
+    drop(connection);
+    syncs
+}
 
 #[tokio::test]
 #[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
 async fn a_recently_used_connection_is_acquired_without_a_round_trip() {
-    let relay = SyncCounter::start().await;
-    let mut cfg = settings(&relay.url);
-    cfg.max_connections = 1;
-    cfg.acquire_timeout_ms = 5_000;
+    let relay = Relay::start().await;
+    let cfg = liveness_settings(&relay.url, 1, NEVER_PING);
     let pool = postgres::connect(&cfg, "ferrum-alloy-hot-acquire").unwrap();
     // Connect and cache the statement.
     sqlx::query("SELECT 1").execute(&pool).await.unwrap();
 
     for _ in 0..3 {
-        returned(&pool).await;
-        let before = relay.count();
+        idle(&pool, 1).await;
+        let before = relay.syncs();
         let mut connection = postgres::acquire(&pool).await.unwrap();
-        assert_eq!(relay.count() - before, 0, "no ping on a hot acquire");
+        assert_eq!(relay.syncs() - before, 0, "no ping on a hot acquire");
         sqlx::query("SELECT 1")
             .execute(&mut *connection)
             .await
             .unwrap();
-        assert_eq!(relay.count() - before, 1, "only the query");
+        assert_eq!(relay.syncs() - before, 1, "only the query");
         drop(connection);
-        returned(&pool).await;
+        idle(&pool, 1).await;
         assert_eq!(
-            relay.count() - before,
+            relay.syncs() - before,
             2,
             "the ping on return, which vouches for the next hot acquire"
         );
     }
+}
 
-    tokio::time::sleep(PAST_PING_THRESHOLD).await;
-    let before = relay.count();
-    let connection = postgres::acquire(&pool).await.unwrap();
-    assert_eq!(relay.count() - before, 1, "one ping after a longer idle");
-    drop(connection);
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn an_acquire_past_the_idle_threshold_or_with_zero_pings_once() {
+    let relay = Relay::start().await;
+    let cfg = liveness_settings(&relay.url, 1, PING_PAST_1_MS);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-idle-acquire").unwrap();
+    sqlx::query("SELECT 1").execute(&pool).await.unwrap();
+    idle(&pool, 1).await;
+    idle_past_1_ms().await;
+    assert_eq!(acquire_syncs(&relay, &pool).await, 1);
+    pool.close().await;
+
+    let cfg = liveness_settings(&relay.url, 1, 0);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-always-ping").unwrap();
+    assert!(pool.options().get_test_before_acquire(), "SQLx's own check");
+    sqlx::query("SELECT 1").execute(&pool).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(acquire_syncs(&relay, &pool).await, 1);
+    }
 }
 
 #[tokio::test]
 #[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
 async fn a_backend_terminated_while_idle_is_replaced_without_an_error() {
-    let mut cfg = settings(&database_url());
-    cfg.max_connections = 1;
-    cfg.acquire_timeout_ms = 5_000;
-    let pool = postgres::connect(&cfg, "ferrum-alloy-idle-reset").unwrap();
-    let mut admin = sqlx::PgConnection::connect(&database_url()).await.unwrap();
-    let victim = backend_pid(&mut pool.acquire().await.unwrap()).await;
-    returned(&pool).await;
-    assert!(terminate_backend(&mut admin, victim).await);
-    tokio::time::sleep(PAST_PING_THRESHOLD).await;
+    let relay = Relay::start().await;
+    for ping_after_idle_ms in [PING_PAST_1_MS, 0] {
+        let cfg = liveness_settings(&relay.url, 1, ping_after_idle_ms);
+        let pool = postgres::connect(&cfg, "ferrum-alloy-idle-reset").unwrap();
+        let victims = kill_idle_backends(&pool).await;
+        idle_past_1_ms().await;
+        let terminates = relay.terminates();
 
-    let replacement: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_ne!(replacement, victim, "a fresh backend");
-    assert_eq!(pool.size(), 1);
-    admin.close().await.unwrap();
+        let replacement = pooled_backend_pid(&pool).await.unwrap();
+        assert!(!victims.contains(&replacement), "a fresh backend");
+        assert_eq!(pool.size(), 1);
+        // A graceful close would write to the dead connection, which can
+        // stall and use up the acquire timeout.
+        assert_eq!(relay.terminates(), terminates, "closed without a goodbye");
+    }
 }
 
-/// The documented price of skipping the ping: a connection that dies within
-/// the first idle second fails the one query that picks it up.
+/// The documented price of skipping the ping: each dead connection fails the
+/// one query that picks it up, and nothing after that.
 #[tokio::test]
 #[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
-async fn a_backend_terminated_just_after_use_fails_one_query() {
-    let mut cfg = settings(&database_url());
-    cfg.max_connections = 1;
-    cfg.acquire_timeout_ms = 5_000;
-    let pool = postgres::connect(&cfg, "ferrum-alloy-hot-reset").unwrap();
-    let mut admin = sqlx::PgConnection::connect(&database_url()).await.unwrap();
-    let victim = backend_pid(&mut pool.acquire().await.unwrap()).await;
-    returned(&pool).await;
-    assert!(terminate_backend(&mut admin, victim).await);
+async fn dead_connections_acquired_without_a_ping_fail_one_query_each() {
+    for connections in [1, 4] {
+        let cfg = liveness_settings(&database_url(), connections, NEVER_PING);
+        let pool = postgres::connect(&cfg, "ferrum-alloy-hot-reset").unwrap();
+        let victims = kill_idle_backends(&pool).await;
 
-    let error = sqlx::query("SELECT 1").execute(&pool).await.unwrap_err();
+        for _ in 0..connections {
+            let error = pooled_backend_pid(&pool).await.unwrap_err();
+            assert!(is_connection_reset(&error), "{error:?}");
+        }
+        for _ in 0..2 * connections {
+            let pid = pooled_backend_pid(&pool).await.unwrap();
+            assert!(!victims.contains(&pid), "a dead connection was kept");
+        }
+        assert!(pool.size() <= connections);
+    }
+}
+
+/// SQLx's maintenance pass restarts the idle time without a ping, so just
+/// after one a connection that has been dead for longer than
+/// `ping_after_idle_ms` is still handed out. If SQLx stops doing that, the
+/// window described in docs/configuration.md is smaller and can say so.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn a_maintenance_pass_restarts_the_idle_time() {
+    // Passes run every 6 s from the pool's creation. The one at 6 s finds a
+    // connection idle for about 4 s, under the idle timeout, and keeps it;
+    // the acquire at 6.5 s then sees 0.5 s. Each step has 2 s to spare.
+    let threshold = Duration::from_secs(3);
+    let mut cfg = liveness_settings(&database_url(), 1, 3_000);
+    cfg.idle_timeout_ms = Some(6_000);
+    cfg.max_lifetime_ms = None;
+    let created = Instant::now();
+    let pool = postgres::connect(&cfg, "ferrum-alloy-maintenance").unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    kill_idle_backends(&pool).await;
+    let dead_since = Instant::now();
+    tokio::time::sleep_until((created + Duration::from_millis(6_500)).into()).await;
+
+    assert!(dead_since.elapsed() > threshold, "the runner stalled");
+    let error = pooled_backend_pid(&pool).await.unwrap_err();
     assert!(is_connection_reset(&error), "{error:?}");
+    pooled_backend_pid(&pool).await.unwrap();
+}
 
-    let replacement: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_ne!(replacement, victim, "the dead connection was discarded");
-    assert_eq!(pool.size(), 1);
-    admin.close().await.unwrap();
+/// Every pooled connection is dead and none would be pinged, but the
+/// database is reachable, so readiness must not fail (and be cached).
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn dead_pooled_connections_do_not_make_a_reachable_database_not_ready() {
+    let cfg = liveness_settings(&database_url(), 4, NEVER_PING);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-reset").unwrap();
+    let mut config = support::config();
+    config.health.check_timeout_ms = 30_000;
+    let app = AlloyApp::new("fault-injection")
+        .router(Router::new())
+        .readiness_check("postgres", postgres::readiness(pool.clone()));
+    let server = support::start(app, config).await;
+    kill_idle_backends(&pool).await;
+
+    let reply = support::fetch(&server.url("/readyz")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    server.shutdown().await.unwrap();
+}
+
+/// Only a dead connection is retried: a `SELECT 1` the server refuses on a
+/// working one fails the check.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+async fn readiness_does_not_retry_an_error_on_a_working_connection() {
+    let relay = Relay::start().await;
+    let cfg = liveness_settings(&relay.url, 1, NEVER_PING);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-error").unwrap();
+    // An aborted transaction refuses every statement (25P02).
+    sqlx::raw_sql("BEGIN").execute(&pool).await.unwrap();
+    assert!(sqlx::raw_sql("SELECT 1/0").execute(&pool).await.is_err());
+    idle(&pool, 1).await;
+
+    let before = relay.syncs();
+    sqlx::query("SELECT 1").execute(&pool).await.unwrap_err();
+    idle(&pool, 1).await;
+    let one_attempt = relay.syncs() - before;
+
+    let before = relay.syncs();
+    let error = postgres::readiness(pool.clone()).check().await.unwrap_err();
+    let message = error.message();
+    assert!(message.contains("transaction is aborted"), "{message}");
+    idle(&pool, 1).await;
+    assert_eq!(relay.syncs() - before, one_attempt);
 }
