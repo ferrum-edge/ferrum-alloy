@@ -85,7 +85,10 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
-        Box::pin(self.call_unboxed(request))
+        match self.call_unboxed(request) {
+            BodyLimitFuture::Inner { future } => Box::pin(future),
+            refused => Box::pin(refused),
+        }
     }
 }
 
@@ -208,7 +211,7 @@ where
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         match self.call_unboxed(request) {
             AdmissionFuture::Limited { future } => future,
-            unlimited => Box::pin(unlimited),
+            AdmissionFuture::Unlimited { future } => Box::pin(future),
         }
     }
 }
@@ -328,7 +331,10 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
-        Box::pin(self.call_unboxed(request))
+        match self.call_unboxed(request) {
+            HeadersDeadlineFuture::Unbounded { future } => Box::pin(future),
+            bounded => Box::pin(bounded),
+        }
     }
 }
 

@@ -537,7 +537,7 @@ Four of Alloy's own layers (the body limit, admission, the headers deadline, and
 
 The first runner shows about 3% less service CPU, clear of its noise. On the other two the difference is within the noise. These are shared runners, so the figures are diagnostic.
 
-**What was measured:** every request in these cells is a `GET` without a body, over kept-alive connections. A request that sends a body still has it wrapped twice. The allocation and instruction figures come from commit `a66c960`, which also gave each connection its own shutdown token (one allocation per connection). The CPU table is the arm without that token, which is what was kept: the two arms did not differ beyond noise. A later fix that drops a timed-out handler at once does not change the path of a request that meets its deadline.
+**What was measured:** every request in these cells is a `GET` without a body, over kept-alive connections. A request that sends a body still has it wrapped twice. The allocation and instruction figures come from commit `a66c960`, which also gave each connection its own shutdown token (one allocation per connection). The CPU table is a third arm, the same commit without that token, which is what was kept: the two did not differ beyond noise. All figures predate two later fixes, which drop the handler future as soon as its deadline is decided and read the route once at headers. Their cost was not measured.
 
 ## Discarded run
 
