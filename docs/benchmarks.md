@@ -527,15 +527,17 @@ Four of Alloy's own layers (the body limit, admission, the headers deadline, and
 
 **Instructions** (Callgrind, `small`, one thread, per request): the composed router in process with spans disabled went from 21,427 to 19,912 (−7.1%), the bare router stayed at 5,702, and Alloy's server over HTTP/1.1, including a minimal raw client, went from 46,059 to 44,205 (−4.0%).
 
-**Service CPU** (`small`, 12 interleaved rounds of 4 seconds per build, in each of three jobs on its own shared runner; median of the per-round after/before ratios):
+**Service CPU** (`small`, 12 interleaved rounds of 4 seconds per build, in each of three jobs on its own shared runner; median of the per-round after/before ratios, with the lowest and highest round):
 
 | Runner CPU | `alloy` / `h1` | `alloy` / `h2c` | `plain` / `h1` (unchanged code) |
 |---|---:|---:|---:|
-| Intel Xeon 6975P-C | 0.962 (0.941 – 0.971) | 0.967 (0.944 – 0.982) | 1.000 (0.996 – 1.009) |
-| Intel Xeon 6973P-C | 0.958 (0.933 – 0.987) | 0.949 (0.923 – 1.024) | 0.987 (0.919 – 1.026) |
-| AMD EPYC 9V45 | 0.990 (0.976 – 1.008) | 0.992 (0.980 – 1.014) | 0.995 (0.938 – 1.055) |
+| Intel Xeon 6975P-C | 0.967 (0.947 – 0.979) | 0.975 (0.948 – 1.000) | 1.003 (0.999 – 1.008) |
+| Intel Xeon 6973P-C | 0.978 (0.948 – 1.014) | 0.947 (0.919 – 1.033) | 1.000 (0.927 – 1.034) |
+| AMD EPYC 9V45 | 0.987 (0.963 – 1.007) | 1.008 (0.979 – 1.029) | 1.000 (0.931 – 1.032) |
 
-The first runner shows about 3 to 4% less service CPU, clear of its noise. On the second the `h1` ratios are below 1 in every round, but `plain` moved by 1.3% there. On the AMD runner the difference is within the noise. These are shared runners, so the figures are diagnostic.
+The first runner shows about 3% less service CPU, clear of its noise. On the other two the difference is within the noise. These are shared runners, so the figures are diagnostic.
+
+**What was measured:** every request in these cells is a `GET` without a body, over kept-alive connections. A request that sends a body still has it wrapped twice. The allocation and instruction figures come from commit `a66c960`, which also gave each connection its own shutdown token (one allocation per connection). The CPU table is the arm without that token, which is what was kept: the two arms did not differ beyond noise. A later fix that drops a timed-out handler at once does not change the path of a request that meets its deadline.
 
 ## Discarded run
 

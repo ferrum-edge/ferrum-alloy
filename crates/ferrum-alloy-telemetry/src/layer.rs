@@ -840,6 +840,12 @@ impl Finalizer {
             .map_or(NOT_ROUTED, RouteLabel::as_str)
     }
 
+    /// The label of the route read once at headers. Metrics and the access log
+    /// share it, also if the slot is filled later.
+    fn route_at_headers(&self) -> &str {
+        self.route.as_ref().map_or(NOT_ROUTED, RouteLabel::as_str)
+    }
+
     fn on_headers(&mut self, status: StatusCode) -> Duration {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.start);
@@ -849,7 +855,7 @@ impl Finalizer {
         let series =
             self.shared
                 .metrics
-                .series_for(self.method, self.route_label(), status.as_u16());
+                .series_for(self.method, self.route_at_headers(), status.as_u16());
         let template = match &self.route {
             Some(RouteLabel::Template(template)) => Some(&**template),
             _ => None,
@@ -912,7 +918,7 @@ impl Finalizer {
         // Borrow the route label resolved at headers; only a request
         // that never produced headers resolves it here.
         let route: &str = match &self.series {
-            Some(_) => self.route.as_ref().map_or(NOT_ROUTED, RouteLabel::as_str),
+            Some(_) => self.route_at_headers(),
             None => self.route_label(),
         };
 

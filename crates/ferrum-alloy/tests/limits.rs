@@ -8,7 +8,7 @@ mod support;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use ferrum_alloy::limits::{
 };
 use ferrum_alloy::normalize::Normalize;
 use futures_util::future::BoxFuture;
-use http::{Request, StatusCode};
+use http::{HeaderMap, HeaderValue, Request, StatusCode};
 use http_body::{Frame, SizeHint};
 use http_body_util::BodyExt;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -191,6 +191,68 @@ async fn an_understated_or_absent_http2_length_does_not_pass_the_limit() {
     server.shutdown().await.unwrap();
 }
 
+/// A body of optional data followed by a trailer, with no length reported.
+struct WithTrailer {
+    data: Option<Bytes>,
+    trailers: Option<HeaderMap>,
+}
+
+impl http_body::Body for WithTrailer {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        let data = self.data.take().map(Frame::data);
+        let frame = data.or_else(|| self.trailers.take().map(Frame::trailers));
+        Poll::Ready(frame.map(Ok))
+    }
+}
+
+/// A request that carries trailers has not ended at its headers, also when it
+/// has no data, so its body must not be taken for an empty one.
+#[tokio::test]
+async fn http2_request_trailers_reach_the_handler() {
+    let router = Router::new().route(
+        "/trailers",
+        post(|body: Body| async move {
+            let body = body.collect().await.unwrap();
+            let trailer = body
+                .trailers()
+                .and_then(|trailers| trailers.get("x-check"))
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("none")
+                .to_owned();
+            format!("{} {trailer}", body.to_bytes().len())
+        }),
+    );
+    let server = start(AlloyApp::new("limits").router(router), config()).await;
+    let stream = TcpStream::connect(server.addr).await.unwrap();
+    let (mut sender, connection) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+            .await
+            .unwrap();
+    let connection = tokio::spawn(connection);
+    for (data, expected) in [(None, "0 sent"), (Some(Bytes::from("abcd")), "4 sent")] {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-check", HeaderValue::from_static("sent"));
+        let body = WithTrailer {
+            data,
+            trailers: Some(trailers),
+        };
+        let request = Request::post(format!("http://{}/trailers", server.addr))
+            .body(body)
+            .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        let text = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(text, expected);
+    }
+    connection.abort();
+    server.shutdown().await.unwrap();
+}
+
 /// `AlloyApp` uses unboxed futures internally; the public services keep the
 /// future type they were released with.
 #[test]
@@ -226,6 +288,36 @@ async fn the_headers_deadline_runs_from_the_first_poll() {
     assert_eq!(in_time.await.unwrap().status(), StatusCode::OK);
     let late = late.await.unwrap();
     assert_eq!(late.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A handler that misses the deadline is dropped by the poll that reports it,
+/// not when the caller drops the response future: until then it would keep
+/// what it holds, such as a pooled connection.
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_handler_is_dropped_with_the_timeout() {
+    struct SetOnDrop(Arc<AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    let mut service = HeadersDeadlineLayer::new(Duration::from_secs(1)).layer(service_fn(
+        move |_: Request<Body>| {
+            let held = SetOnDrop(Arc::clone(&flag));
+            async move {
+                let _held = held;
+                std::future::pending::<Result<Response, Infallible>>().await
+            }
+        },
+    ));
+    let mut response = service.call(Request::new(Body::empty()));
+    let status = (&mut response).await.unwrap().status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(dropped.load(Ordering::Relaxed));
+    drop(response);
 }
 
 /// Disabled limits still run the service.

@@ -206,7 +206,10 @@ where
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
-        Box::pin(self.call_unboxed(request))
+        match self.call_unboxed(request) {
+            AdmissionFuture::Limited { future } => future,
+            unlimited => Box::pin(unlimited),
+        }
     }
 }
 
@@ -357,6 +360,7 @@ pin_project! {
         // `None` only while the first poll moves the future out.
         Unstarted { future: Option<F>, timeout: Duration },
         Bounded { #[pin] future: Timeout<F> },
+        Done,
     }
 }
 
@@ -373,22 +377,23 @@ where
             let future = tokio::time::timeout(*timeout, future);
             self.set(Self::Bounded { future });
         }
-        match self.project() {
-            HeadersDeadlineProjection::Unbounded { future } => future.poll(cx),
-            // Unreachable: the first poll left this state above.
-            HeadersDeadlineProjection::Unstarted { .. } => {
-                Poll::Ready(Ok(Problem::new(ProblemKind::Internal).into_response()))
+        let outcome = match self.as_mut().project() {
+            HeadersDeadlineProjection::Unbounded { future } => return future.poll(cx),
+            HeadersDeadlineProjection::Bounded { future } => ready!(future.poll(cx)),
+            // Polled again after it completed. `Unstarted` is unreachable: the
+            // first poll left it above.
+            HeadersDeadlineProjection::Unstarted { .. } | HeadersDeadlineProjection::Done => {
+                return Poll::Ready(Ok(Problem::new(ProblemKind::Internal).into_response()));
             }
-            HeadersDeadlineProjection::Bounded { future } => {
-                Poll::Ready(match ready!(future.poll(cx)) {
-                    Ok(result) => result,
-                    // Dropping the handler future cancels cooperative work; it
-                    // cannot guarantee that a remote side effect was undone.
-                    Err(_) => Ok(Problem::new(ProblemKind::RequestTimeout)
-                        .with_detail("The service did not produce a response in time.")
-                        .into_response()),
-                })
-            }
-        }
+        };
+        // Drops the handler future now, not when the caller drops this one: it
+        // may hold a pooled connection or a permit. That cancels cooperative
+        // work; it cannot guarantee that a remote side effect was undone.
+        self.set(Self::Done);
+        Poll::Ready(outcome.unwrap_or_else(|_| {
+            Ok(Problem::new(ProblemKind::RequestTimeout)
+                .with_detail("The service did not produce a response in time.")
+                .into_response())
+        }))
     }
 }

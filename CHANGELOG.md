@@ -6,14 +6,15 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
-- **Fewer allocations per request.** `AlloyApp`'s defaults make 13 fewer heap
-  allocations per HTTP/1.1 request (48 to 35 for a small response, 15 of them
-  without Alloy) and 14 fewer per HTTP/2 request: its limit and normalization
-  layers no longer box their futures, an empty request body is no longer
-  wrapped, and the request id, route label and span name are shared instead of
-  copied. The public services in `limits` and `normalize` keep their boxed
-  future types, and the body limit still counts every body that has not ended,
-  whatever length it reports. Measurements:
+- **Fewer allocations per request.** In the benchmark's small `GET` over a
+  kept-alive connection, `AlloyApp`'s defaults make 13 fewer heap allocations
+  per HTTP/1.1 request (48 to 35, 15 of them without Alloy) and 14 fewer over
+  h2c. Its limit and normalization layers no longer box their futures, an empty
+  request body is no longer wrapped, and the request id, route label and span
+  name are shared instead of copied. The public services in `limits` and
+  `normalize` keep their boxed future types, and the body limit still counts
+  every body that has not ended, whatever length it reports. The diagnostics
+  store charges a request id by the length of its text. Measurements:
   [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
 
 ## [1.2.0] - 2026-12-22
