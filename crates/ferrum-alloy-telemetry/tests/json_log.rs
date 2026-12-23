@@ -289,7 +289,7 @@ fn probe_characters() -> Vec<char> {
 }
 
 #[test]
-fn every_character_is_escaped_at_every_offset_and_length() {
+fn representative_characters_are_escaped_at_every_offset_and_length() {
     // Around each probe: unremarkable text, then the unescaped bytes next to
     // the escaped ones, which an inexact word scan would confuse.
     let fillers = [
