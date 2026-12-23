@@ -6,6 +6,20 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Changed
+
+- JWT verification (`jwt`) no longer checks the signature of a token in
+  repeated use on every request. A token that verified twice is remembered by
+  its SHA-256 digest, at most 1,024 tokens per verifier, and only for the key
+  set that verified it. Key-set freshness and refreshes, `exp`, `nbf` and the
+  authorizer are still applied to every request, and every outcome and problem
+  response is unchanged. On hosted CI runners a remembered token takes 2.4 to
+  3.0 µs, where verification takes 54 to 81 µs for RS256, 145 to 281 µs for
+  ES256 and 34 to 46 µs for EdDSA. The claims of remembered tokens stay in
+  process memory ([security](docs/security.md#jwt--jwks-feature-jwt)). There is
+  no new setting, and `jwt` now depends on `ring` directly, which it already
+  used through `http-client`.
+
 ## [1.2.0] - 2026-12-22
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
