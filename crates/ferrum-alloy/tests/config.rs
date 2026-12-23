@@ -340,6 +340,10 @@ fn jwt_fetch_bounds_and_leeway_are_validated() {
             |jwt: &mut JwtSettings| jwt.jwks_timeout_ms = 0,
             "auth.jwt.jwks_timeout_ms must be within",
         ),
+        (
+            |jwt: &mut JwtSettings| jwt.max_remembered_tokens = 16_385,
+            "auth.jwt.max_remembered_tokens must not exceed 16384",
+        ),
     ] {
         let mut jwt = jwt.clone();
         mutate(&mut jwt);
@@ -722,6 +726,29 @@ fn jwt_key_lifetime_settings_are_validated() {
     day.push(("FERRUM_ALLOY_JWT_JWKS_MAX_STALE_MS", "86400000"));
     let (config, _) = load_from(None, env(&day), &Overrides::default()).unwrap();
     config.validate(&["jwt"]).unwrap();
+}
+
+#[test]
+fn the_number_of_remembered_tokens_is_configurable() {
+    let jwt = [
+        ("FERRUM_ALLOY_JWT_ISSUER", "https://issuer.test"),
+        ("FERRUM_ALLOY_JWT_AUDIENCES", "orders-api"),
+        ("FERRUM_ALLOY_JWT_JWKS_URL", "https://issuer.test/jwks"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(&dir, "jwt.toml", "[auth.jwt]\nmax_remembered_tokens = 64\n");
+    let configured = |file: Option<&PathBuf>, value: Option<&'static str>| {
+        let mut vars = jwt.to_vec();
+        vars.extend(value.map(|value| ("FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS", value)));
+        let file = file.map(PathBuf::as_path);
+        let (config, _) = load_from(file, env(&vars), &Overrides::default()).unwrap();
+        config.validate(&["jwt"]).unwrap();
+        config.auth.jwt.unwrap().max_remembered_tokens
+    };
+    assert_eq!(configured(None, None), 0, "off by default");
+    assert_eq!(configured(Some(&file), None), 64);
+    assert_eq!(configured(Some(&file), Some("0")), 0, "0 turns it off");
+    assert_eq!(configured(None, Some("16384")), 16_384);
 }
 
 #[test]

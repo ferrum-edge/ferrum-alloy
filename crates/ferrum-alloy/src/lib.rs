@@ -35,6 +35,8 @@ mod rate_limit;
 mod server;
 mod shadow;
 mod unboxed;
+#[cfg(feature = "jwt")]
+mod verified_tokens;
 
 #[cfg(feature = "openapi")]
 pub mod agents;

@@ -18,6 +18,24 @@ under the [stability policy](docs/release.md#stability-policy).
   [configuration](docs/configuration.md#database-feature-postgres)).
 - The `alloy.toml` that `ferrum-alloy new --with postgres` writes suggests
   `ping_after_idle_ms = 1000`, commented out.
+- `auth.jwt.max_remembered_tokens`
+  (`FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS`) lets JWT verification (`jwt`)
+  remember verified tokens, so that a token in repeated use needs no signature
+  check on every request. **It is off by default (`0`)**: every request is
+  verified in full, as before, and nothing is retained. `1024` is the
+  recommended value to turn it on, 16,384 the most.
+  - An accepted token can be remembered once it is used again, by its SHA-256
+    digest and only for the key set that verified it. Key-set freshness and
+    refreshes, `exp`, `nbf` and the authorizer still apply to every request.
+  - In a benchmark that repeats one token on hosted CI runners, verification
+    took 2 to 4 µs instead of about 55 to 90 µs for RS256, 145 to 305 µs for
+    ES256 and 35 to 50 µs for EdDSA. A token seen for the first time costs
+    slightly more than with the setting off.
+  - The claims of remembered tokens stay in process memory until another
+    token takes their place or the key set is refreshed. Leave it off if that
+    is not acceptable, or if your application installs its own `jsonwebtoken`
+    `CryptoProvider` whose verifier may change its answer for the same key and
+    token ([security](docs/security.md#jwt--jwks-feature-jwt)).
 
 ### Changed
 
@@ -49,6 +67,8 @@ under the [stability policy](docs/release.md#stability-policy).
   `hostaddr` is set, where 0.9.0 replaced it. A URL with a DNS host name, a
   loopback `hostaddr` and no `sslmode` therefore no longer counts as local and
   needs TLS on the server, or an explicit `sslmode=disable`.
+- `jwt` now depends on `ring` directly, which it already used through
+  `http-client`.
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
