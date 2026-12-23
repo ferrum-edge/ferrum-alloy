@@ -16,14 +16,16 @@
 //! the service *not ready* rather than crash-looping; an invalid URL still
 //! fails at startup.
 //!
-//! TLS: for a host that is not local (a Unix socket or a literal loopback
+//! TLS: for a server that is not local (a Unix socket or a literal loopback
 //! address; DNS names, `localhost` included, are not), `sslmode=prefer`,
 //! libpq's and SQLx's default when the URL and `PGSSLMODE` name none, is
 //! raised to `require`, so a server or attacker that
 //! declines TLS gets an error instead of a silent plaintext fallback. Use
 //! `verify-full` (with `sslrootcert` for a private CA) to authenticate the
 //! server too. Plaintext to a remote host needs an explicit `sslmode=disable`
-//! or `allow`, and logs a warning when the pool is built.
+//! or `allow`, and logs a warning when the pool is built. `hostaddr` in the
+//! URL, or `PGHOSTADDR`, is the address SQLx connects to, so when one is set it
+//! decides whether the server is local, not the host.
 //!
 //! URL query parameters SQLx does not recognize are rejected before SQLx
 //! parses the URL: SQLx would log each one with its value (a libpq
@@ -31,6 +33,7 @@
 //! `sslmod=verify-full` would not apply). The error names the parameter,
 //! never its value.
 
+use std::net::IpAddr;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -71,7 +74,7 @@ pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<Pg
     if let Some(timeout) = settings.statement_timeout_ms {
         options = options.options([("statement_timeout", timeout.to_string())]);
     }
-    if !is_local(&options) {
+    if !is_local(&options, host_address(text)) {
         match options.get_ssl_mode() {
             // No plaintext fallback off this host (#182).
             PgSslMode::Prefer => options = options.ssl_mode(PgSslMode::Require),
@@ -167,20 +170,38 @@ fn is_plain_parameter_name(key: &str) -> bool {
 /// Whether the connection stays on this host: a Unix socket or a literal
 /// loopback address. DNS names, `localhost` included, do not qualify: the
 /// resolver decides where they connect (the same rule as `auth.jwt.jwks_url`).
-fn is_local(options: &PgConnectOptions) -> bool {
-    if options.get_socket().is_some() {
+/// `host_address` is what SQLx dials instead of the host, except for a socket.
+fn is_local(options: &PgConnectOptions, host_address: Option<IpAddr>) -> bool {
+    let host = options.get_host();
+    if options.get_socket().is_some() || host.starts_with('/') {
         return true;
     }
-    let host = options.get_host();
+    if let Some(address) = host_address {
+        return address.is_loopback();
+    }
     // SQLx keeps the brackets of an IPv6 literal.
     let literal = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
-    host.starts_with('/')
-        || literal
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    literal.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The address SQLx connects to in place of the host: the last `hostaddr` in
+/// the URL, else `PGHOSTADDR`. SQLx keeps it without a getter, so this repeats
+/// its rule: a malformed address in the URL has already failed there, and one
+/// in the environment is ignored.
+fn host_address(text: &str) -> Option<IpAddr> {
+    let url = url::Url::parse(text).ok()?;
+    let in_url = url
+        .query_pairs()
+        .filter(|(key, _)| key == "hostaddr")
+        .last()
+        .map(|(_, address)| address.into_owned());
+    in_url
+        .or_else(|| std::env::var("PGHOSTADDR").ok())?
+        .parse()
+        .ok()
 }
 
 /// Acquires a connection and records the wait on the current operation span.
