@@ -546,8 +546,9 @@ fn write_escaped(buf: &mut Vec<u8>, value: &str) {
     buf.extend_from_slice(bytes.get(start..).unwrap_or_default());
 }
 
-/// The first index at or after `index` whose byte may start an escape, or the
-/// length of `bytes`. Reads a word at a time where it can.
+/// An index at or after `index` with no escape before it: that of a byte that
+/// may start one, or the length of `bytes`. The caller still has to look at
+/// the byte. Reads a word at a time where it can.
 fn next_candidate(bytes: &[u8], mut index: usize) -> usize {
     while let Some(word) = bytes.get(index..).and_then(<[u8]>::first_chunk::<8>) {
         let flags = flag_candidates(u64::from_le_bytes(*word));
@@ -559,7 +560,8 @@ fn next_candidate(bytes: &[u8], mut index: usize) -> usize {
     let rest = bytes.get(index..).unwrap_or_default();
     match bytes.last_chunk::<8>() {
         // The last word again, with the flags of bytes before `index` shifted
-        // out.
+        // out. A candidate among those bytes can have lent its borrow to the
+        // byte at `index`, so here even the lowest flag can be a false one.
         Some(word) if !rest.is_empty() => {
             let flags = flag_candidates(u64::from_le_bytes(*word)) >> (8 * (8 - rest.len()));
             if flags == 0 {
@@ -578,7 +580,8 @@ fn next_candidate(bytes: &[u8], mut index: usize) -> usize {
 /// Sets the high bit of each byte of `word` that may start an escape: below
 /// 0x20, `"`, `\`, or the UTF-8 lead bytes 0xc2 (U+0085) and 0xe2 (U+2028 and
 /// U+2029). A flagged byte can borrow from the next higher one and flag it
-/// too, so no candidate is missed but only the lowest flag is certain.
+/// too, so no candidate is missed but only the lowest flag of the whole word
+/// is certain.
 fn flag_candidates(word: u64) -> u64 {
     const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
     const HIGH_BITS: u64 = u64::from_ne_bytes([0x80; 8]);

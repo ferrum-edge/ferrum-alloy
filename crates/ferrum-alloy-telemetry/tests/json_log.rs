@@ -317,6 +317,28 @@ fn every_character_is_escaped_at_every_offset_and_length() {
     assert_escaped_like_the_reference(&values);
 }
 
+/// Four adjacent characters that are each escaped or one above an escaped
+/// byte, at every position around the end of the last full word. An escape
+/// there can make the byte after it look like one, also when the escape itself
+/// was already handled.
+#[test]
+fn adjacent_escapes_and_their_neighbors_are_told_apart_near_the_end() {
+    let characters = ['"', '#', '\\', ']', '\u{1f}', ' '];
+    let mut values = Vec::new();
+    for clean in 4..=12 {
+        for index in 0..characters.len().pow(4) {
+            let mut value = "a".repeat(clean);
+            let mut rest = index;
+            for _ in 0..4 {
+                value.push(characters[rest % characters.len()]);
+                rest /= characters.len();
+            }
+            values.push(value);
+        }
+    }
+    assert_escaped_like_the_reference(&values);
+}
+
 #[test]
 fn pseudo_random_strings_are_escaped_like_the_reference() {
     let probes = probe_characters();
