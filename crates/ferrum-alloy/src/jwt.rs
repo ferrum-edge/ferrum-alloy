@@ -27,11 +27,12 @@
 //!   refreshes fail, then verification fails closed;
 //! * a JWKS outage is `503 auth-unavailable`, not `401`, also when a failed
 //!   refresh leaves a cached key set that holds no key for the token;
-//! * an accepted token that is used again can be remembered by its digest,
-//!   so that further uses need no signature check. It is accepted again only
-//!   under the same key set, while that may still be used, and after `exp`
-//!   and `nbf` are checked again. Rejected tokens are never remembered.
-//!   `max_remembered_tokens` bounds how many are, and `0` turns this off;
+//! * every request verifies its token in full, unless
+//!   `max_remembered_tokens` is set. An accepted token that is used again can
+//!   then be remembered by its digest, so that further uses need no signature
+//!   check. It is accepted again only under the same key set, while that may
+//!   still be used, and after `exp` and `nbf` are checked again. Rejected
+//!   tokens are never remembered;
 //! * the token comes from the request's only `Authorization` header: several
 //!   are refused (`401`, `error="invalid_request"`) without verifying any,
 //!   and `Bearer` with an empty credential counts as no token.
@@ -725,7 +726,9 @@ impl JwtVerifier {
         fetched: Result<(KeySet, Duration), AuthError>,
         sender: &watch::Sender<Outcome>,
     ) {
-        let replaced = self.cached().keys;
+        // Holds a replaced set until the state lock is released: freeing its
+        // tokens may start a thread, and a panic there would poison the lock.
+        let _replaced = self.cached().keys;
         let outcome = match self.inner.state.write() {
             Ok(mut state) => state.complete(started, fetched),
             // A poisoned lock fails closed, as in `cached`.
@@ -741,9 +744,6 @@ impl JwtVerifier {
             }
         }
         sender.send_replace(Some(outcome));
-        // Freeing the tokens a replaced set remembers can take milliseconds:
-        // too long under the state lock or on a thread that serves requests.
-        tokio::task::spawn_blocking(move || drop(replaced));
     }
 
     /// Waits for a refresh (single flight, rate limited) and returns the
@@ -887,7 +887,8 @@ impl JwtVerifier {
         // above, refreshes included, exactly like any other.
         let verified = &keys.keys.verified;
         let digest = verified.digest(token);
-        if let (Some(digest), Some(clock)) = (&digest, self.clock())
+        if let Some(digest) = &digest
+            && let Some(clock) = self.clock()
             && let Some(principal) = verified.get(digest, clock)
         {
             return Ok(Principal::clone(&principal));
@@ -945,7 +946,9 @@ impl JwtVerifier {
             scopes,
             claims,
         };
-        if let (Some(digest), Some(clock)) = (digest, self.clock()) {
+        if let Some(digest) = digest
+            && let Some(clock) = self.clock()
+        {
             verified.insert(digest, &principal, clock);
         }
         Ok(principal)
@@ -1206,7 +1209,7 @@ impl JwtSettings {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
     use std::time::{Duration, Instant};
 
     use http::header::{AGE, CACHE_CONTROL, HeaderMap, HeaderValue};
@@ -1286,15 +1289,23 @@ mod tests {
         store(&keys, digest, &principal, clock);
     }
 
-    /// Waits for a replaced key set, which is freed in the background.
-    async fn eventually(freed: impl Fn() -> bool) {
+    /// The remembered principal of `token`, which does not keep it.
+    fn remembered(verifier: &JwtVerifier, token: &str) -> Weak<Principal> {
+        let keys = verifier.cached().keys;
+        let digest = keys.verified.digest(token).unwrap();
+        let stored = keys.verified.get(&digest, verifier.clock().unwrap());
+        Arc::downgrade(&stored.expect("the token is remembered"))
+    }
+
+    /// Waits for a principal that is freed in the background.
+    async fn freed(principal: &Weak<Principal>) {
         for _ in 0..500 {
-            if freed() {
+            if principal.upgrade().is_none() {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("the key set is still in use");
+        panic!("the principal is still in memory");
     }
 
     async fn subject(verifier: &JwtVerifier, token: &str) -> Result<String, AuthError> {
@@ -1350,7 +1361,7 @@ mod tests {
         assert_eq!(retired.verified.stored(), Some(8));
         assert_eq!(subject(&verifier, &token).await.unwrap(), "remembered");
 
-        eventually(|| Arc::strong_count(&retired) == 1).await;
+        assert_eq!(Arc::strong_count(&retired), 1, "freed with this request");
     }
 
     /// A refresh frees the claims of the tokens the replaced keys verified.
@@ -1359,16 +1370,39 @@ mod tests {
         let key = signing_key();
         let (verifier, token) = (verifier(&key), sign(&key));
         remember(&verifier, &token).await;
-        let principal = {
-            let keys = verifier.cached().keys;
-            let digest = keys.verified.digest(&token).unwrap();
-            let stored = keys.verified.get(&digest, verifier.clock().unwrap());
-            Arc::downgrade(&stored.unwrap())
-        };
+        let principal = remembered(&verifier, &token);
         assert!(principal.upgrade().is_some());
         publish(&verifier, &key);
         assert_eq!(verifier.cached().keys.verified.stored(), None);
-        eventually(|| principal.upgrade().is_none()).await;
+        freed(&principal).await;
+    }
+
+    /// The request that uses a replaced key set last hands its tokens to the
+    /// blocking pool, whose only thread is busy here, instead of freeing them
+    /// itself. A failed refresh replaces nothing and leaves nothing to free.
+    #[test]
+    fn the_last_reader_of_a_replaced_key_set_does_not_free_its_tokens() {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_all().max_blocking_threads(1).build();
+        runtime.unwrap().block_on(async {
+            let key = signing_key();
+            let (verifier, token) = (verifier(&key), sign(&key));
+            remember(&verifier, &token).await;
+            let principal = remembered(&verifier, &token);
+            let (release, busy) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || busy.recv());
+
+            let reader = verifier.cached().keys;
+            let failed = Err(AuthError::KeysUnavailable);
+            verifier.record(Instant::now(), failed, &watch::Sender::new(None));
+            assert_eq!(Arc::strong_count(&reader), 2, "still the current set");
+            publish(&verifier, &key);
+            assert_eq!(Arc::strong_count(&reader), 1, "held by the reader only");
+            drop(reader);
+            assert!(principal.upgrade().is_some(), "left to the pool");
+            drop(release);
+            freed(&principal).await;
+        });
     }
 
     /// The token was remembered while the clock read an hour later. Set back,

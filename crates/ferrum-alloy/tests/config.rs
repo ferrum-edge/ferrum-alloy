@@ -718,7 +718,7 @@ fn the_number_of_remembered_tokens_is_configurable() {
         config.validate(&["jwt"]).unwrap();
         config.auth.jwt.unwrap().max_remembered_tokens
     };
-    assert_eq!(configured(None, None), 1_024, "on by default");
+    assert_eq!(configured(None, None), 0, "off by default");
     assert_eq!(configured(Some(&file), None), 64);
     assert_eq!(configured(Some(&file), Some("0")), 0, "0 turns it off");
     assert_eq!(configured(None, Some("16384")), 16_384);

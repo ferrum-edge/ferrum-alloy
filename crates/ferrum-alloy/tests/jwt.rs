@@ -338,6 +338,13 @@ fn settings(jwks: SocketAddr, refresh_ms: u64) -> JwtSettings {
     jwt
 }
 
+/// `settings` that also remember verified tokens.
+fn remembering(jwks: SocketAddr, refresh_ms: u64) -> JwtSettings {
+    let mut jwt = settings(jwks, refresh_ms);
+    jwt.max_remembered_tokens = 1_024;
+    jwt
+}
+
 fn protected(verifier: &JwtVerifier) -> Router {
     Router::new()
         .route(
@@ -578,7 +585,15 @@ async fn rotated_keys_are_picked_up_after_the_refresh_interval() {
 
 /// A verifier with a short key-set lifetime for the expiry tests.
 fn short_lived(jwks: SocketAddr, max_age_ms: u64, max_stale_ms: u64) -> JwtVerifier {
-    let mut config = settings(jwks, max_age_ms.min(500));
+    aging(
+        settings(jwks, max_age_ms.min(500)),
+        max_age_ms,
+        max_stale_ms,
+    )
+}
+
+/// The verifier `config` describes, with this key-set lifetime.
+fn aging(mut config: JwtSettings, max_age_ms: u64, max_stale_ms: u64) -> JwtVerifier {
     config.jwks_max_age_ms = max_age_ms;
     config.jwks_max_stale_ms = max_stale_ms;
     JwtVerifier::new(&config).unwrap()
@@ -623,7 +638,7 @@ async fn a_withdrawn_key_ends_the_repeated_use_of_its_tokens() {
     for removed in [true, false] {
         let (gone, kept) = (SigningKey::new("gone"), SigningKey::new("kept"));
         let jwks = jwks_server(&[&gone, &kept]).await;
-        let verifier = short_lived(jwks.addr, 2_000, 0);
+        let verifier = aging(remembering(jwks.addr, 500), 2_000, 0);
         let gone_token = gone.sign(&claims(), Some("gone"));
         let kept_token = kept.sign(&claims(), Some("kept"));
         for _ in 0..3 {
@@ -1248,7 +1263,7 @@ async fn the_authorizer_decides_after_authentication() {
 async fn the_authorizer_decides_on_every_request_with_one_token() {
     let key = SigningKey::new("k1");
     let jwks = jwks_server(&[&key]).await;
-    let verifier = JwtVerifier::new(&settings(jwks.addr, 60_000)).unwrap();
+    let verifier = JwtVerifier::new(&remembering(jwks.addr, 60_000)).unwrap();
     let decisions = Arc::new(AtomicUsize::new(0));
     let decided = Arc::clone(&decisions);
     let router = Router::new()
@@ -1273,7 +1288,7 @@ async fn a_repeated_token_yields_an_equal_principal() {
     let (ec, ed) = (SigningKey::new("ec"), SigningKey::ed25519("ed"));
     let jwks = jwks_server(&[]).await;
     jwks.serve_jwks(&[ec.jwk(), ed.jwk(), rsa_jwk(Some("rsa"), Some("RS256"))]);
-    let mut config = settings(jwks.addr, 60_000);
+    let mut config = remembering(jwks.addr, 60_000);
     config.algorithms = ["RS256", "ES256", "EdDSA"].map(str::to_owned).to_vec();
     let verifier = JwtVerifier::new(&config).unwrap();
     let mut detailed = claims();
@@ -1306,7 +1321,7 @@ async fn a_repeated_token_yields_an_equal_principal() {
 async fn a_verified_token_is_refused_once_it_expires() {
     let key = SigningKey::new("k1");
     let jwks = jwks_server(&[&key]).await;
-    let verifier = JwtVerifier::new(&settings(jwks.addr, 60_000)).unwrap();
+    let verifier = JwtVerifier::new(&remembering(jwks.addr, 60_000)).unwrap();
     let mut expiring = claims();
     expiring["exp"] = json!(now() + 3);
     let token = key.sign(&expiring, Some("k1"));
@@ -1324,7 +1339,7 @@ async fn a_verified_token_is_refused_once_it_expires() {
 async fn a_token_refused_before_its_nbf_is_accepted_after_it() {
     let key = SigningKey::new("k1");
     let jwks = jwks_server(&[&key]).await;
-    let verifier = JwtVerifier::new(&settings(jwks.addr, 60_000)).unwrap();
+    let verifier = JwtVerifier::new(&remembering(jwks.addr, 60_000)).unwrap();
     let mut early = claims();
     early["nbf"] = json!(now() + 3);
     let token = key.sign(&early, Some("k1"));
@@ -1340,7 +1355,7 @@ async fn a_token_refused_before_its_nbf_is_accepted_after_it() {
 async fn a_replaced_key_ends_acceptance_for_every_concurrent_caller() {
     let (old, new) = (SigningKey::new("k1"), SigningKey::new("k1"));
     let jwks = jwks_server(&[&old]).await;
-    let verifier = short_lived(jwks.addr, 100, 0);
+    let verifier = aging(remembering(jwks.addr, 100), 100, 0);
     let old_token = old.sign(&claims(), Some("k1"));
     let new_token = new.sign(&claims(), Some("k1"));
     verifier.verify(&old_token).await.unwrap();

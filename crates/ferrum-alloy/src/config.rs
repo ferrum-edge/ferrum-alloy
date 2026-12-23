@@ -965,14 +965,16 @@ pub struct JwtSettings {
     #[serde(default = "default_leeway")]
     pub leeway_seconds: u64,
     /// The most verified tokens remembered per key set, so that a token in
-    /// repeated use needs no signature check each time. Their claims stay in
-    /// memory until the key set is replaced. `0` verifies every request in
-    /// full and keeps nothing. At most [`MAX_JWT_REMEMBERED_TOKENS`].
+    /// repeated use needs no signature check each time. `0`, the default,
+    /// verifies every request in full and keeps nothing; 1,024 is the
+    /// recommended size. At most [`MAX_JWT_REMEMBERED_TOKENS`].
     ///
-    /// Remembering assumes that the process's `jsonwebtoken` crypto provider
-    /// gives one answer for one key and token. Set `0` when a custom provider
-    /// consults anything that can change, such as a revocation list.
-    #[serde(default = "default_max_remembered_tokens")]
+    /// The claims of remembered tokens stay in memory until the key set is
+    /// replaced. Remembering assumes that the process's `jsonwebtoken` crypto
+    /// provider gives one answer for one key and token. Keep `0` when a
+    /// custom provider consults anything that can change, such as a
+    /// revocation list.
+    #[serde(default)]
     pub max_remembered_tokens: usize,
 }
 
@@ -1015,7 +1017,7 @@ impl JwtSettings {
             jwks_max_bytes: default_jwks_max_bytes(),
             jwks_timeout_ms: default_jwks_timeout_ms(),
             leeway_seconds: default_leeway(),
-            max_remembered_tokens: default_max_remembered_tokens(),
+            max_remembered_tokens: 0,
         }
     }
 }
@@ -1176,9 +1178,6 @@ fn default_jwks_timeout_ms() -> u64 {
 }
 fn default_leeway() -> u64 {
     30
-}
-fn default_max_remembered_tokens() -> usize {
-    1_024
 }
 
 /// Outbound HTTP client settings.

@@ -21,10 +21,15 @@
 //! new one with each request, slower than without the table. Storing a token
 //! uses up its tag, so that more tokens than fit do not evict each other on
 //! every request.
+//!
+//! Freeing a full table takes milliseconds. Whoever drops it last, usually a
+//! refresh or a request that outlived its key set, leaves that to a blocking
+//! thread.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Map, Value};
+use tokio::runtime::Handle;
 
 use crate::jwt::Principal;
 
@@ -83,8 +88,8 @@ struct Set {
     /// In insertion order.
     entries: Vec<Entry>,
     /// Parts of the digests of tokens that verified and were not stored,
-    /// latest first. Two tokens may share one: that only stores the second a
-    /// use early.
+    /// latest first; 0 where there is none. Two tokens may share one: that
+    /// only stores the second a use early.
     tags: [u32; TAGS],
 }
 
@@ -138,11 +143,12 @@ impl VerifiedTokens {
         std::iter::repeat_with(Mutex::default).take(count).collect()
     }
 
-    /// The set and the tag of a token.
+    /// The set and the tag of a token. A tag is never 0, which stands for
+    /// none.
     fn locate<'s>(sets: &'s [Mutex<Set>], digest: &TokenDigest) -> (&'s Mutex<Set>, u32) {
         let [a, b, c, d, e, f, g, h, ..] = *digest;
         let index = u32::from_be_bytes([a, b, c, d]) as usize % sets.len();
-        (&sets[index], u32::from_be_bytes([e, f, g, h]))
+        (&sets[index], u32::from_be_bytes([e, f, g, h]).max(1))
     }
 
     /// The principal of a token that verified before and would verify again
@@ -218,6 +224,16 @@ impl VerifiedTokens {
                 assert!(holder.join().is_err());
             }
         });
+    }
+}
+
+impl Drop for VerifiedTokens {
+    fn drop(&mut self) {
+        if let Some(sets) = self.sets.take()
+            && let Ok(runtime) = Handle::try_current()
+        {
+            runtime.spawn_blocking(move || drop(sets));
+        }
     }
 }
 
@@ -380,6 +396,28 @@ mod tests {
         }
         // Too many others came in between.
         assert_eq!(verified(1), 1);
+    }
+
+    /// The places for tags start out 0, which no token's tag may match.
+    #[test]
+    fn a_tag_of_zero_is_not_known_from_the_start() {
+        let tokens = VerifiedTokens::new(1_024);
+        let mut digest = digest_in(0, 0);
+        digest[4..8].fill(0);
+        for stored in [0, 1] {
+            tokens.insert(digest, &expiring(2_000), at(1_000));
+            assert_eq!(tokens.stored(), Some(stored));
+        }
+    }
+
+    /// Without a runtime there is no blocking thread to leave it to.
+    #[test]
+    fn outside_a_runtime_the_table_is_freed_in_place() {
+        let tokens = VerifiedTokens::new(1_024);
+        store(&tokens, digest_in(0, 0), &expiring(2_000), at(1_000));
+        let stored = tokens.get(&digest_in(0, 0), at(1_000)).unwrap();
+        drop(tokens);
+        assert_eq!(Arc::strong_count(&stored), 1);
     }
 
     /// Storing a token uses up its tag, so once evicted it has to come back
