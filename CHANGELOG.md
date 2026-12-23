@@ -26,6 +26,19 @@ under the [stability policy](docs/release.md#stability-policy).
   dead connection alone no longer reports a reachable database not ready. This
   applies whatever `ping_after_idle_ms` is. `health.check_timeout_ms` still
   bounds the whole check.
+- Moved the Ferrum Edge support window to `v1.2.1`
+  (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
+  `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
+  generated configuration headers and `contract::EDGE_RELEASE` follow the new
+  baseline. A static re-audit of `v1.2.0..v1.2.1` found no change to any
+  `X-Gateway-Error` token or meaning, gateway header, span attribute,
+  request-ID grammar, rejection phase or exported field
+  ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Adopted `contracts-edge-1.2.1` across the same 35 pinned files. Only the
+  three Edge vocabularies changed, in Edge provenance and version numbers.
+- The error `openapi export` gives for the root route of a public path that
+  ends in `/` no longer names the supported releases. What it refuses is
+  unchanged.
 
 ## [1.2.0] - 2026-12-22
 
