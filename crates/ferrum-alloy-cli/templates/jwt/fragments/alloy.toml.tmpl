@@ -23,5 +23,6 @@ jwks_timeout_ms = 5000
 # Off (0) by default. 1024 is the recommended value to remember verified
 # tokens in repeated use, with their claims, until the key set is refreshed,
 # so that they need no signature check each time.
-# FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS overrides it.
+# FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS overrides it. Alloy 1.2.0 and older
+# reject this key.
 # max_remembered_tokens = 1024
