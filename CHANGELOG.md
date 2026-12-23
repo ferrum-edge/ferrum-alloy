@@ -12,20 +12,20 @@ under the [stability policy](docs/release.md#stability-policy).
   (`FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS`): ping a pooled PostgreSQL
   connection when it is handed out only if the pool reports it idle for at
   least this long, which saves a busy service one database round trip per
-  acquire. The default, `0`, pings on every acquire as before, so nothing
-  changes unless it is set. `1000` is recommended; a dead connection handed
-  out without a ping then fails the query that picks it up (see
+  acquire. The default, `0`, pings on every acquire as before. `1000` is
+  recommended; a dead connection handed out without a ping then fails the query
+  that picks it up (see
   [configuration](docs/configuration.md#database-feature-postgres)).
-- `ferrum-alloy new --with postgres` writes `ping_after_idle_ms = 1000` into
-  the new project's `alloy.toml`. When `--alloy-tag`, `--alloy-branch` or
-  `--alloy-rev` may select an Alloy without the setting, the line is commented
-  out, because older releases reject unknown keys.
+- The `alloy.toml` that `ferrum-alloy new --with postgres` writes suggests
+  `ping_after_idle_ms = 1000`, commented out.
 
 ### Changed
 
-- `postgres::readiness` retries its `SELECT 1` on another connection when a
-  pooled connection returns a connection error, so a dead connection alone no
-  longer reports a reachable database not ready.
+- `postgres::readiness` acquires again and retries its `SELECT 1` when a pooled
+  connection returns a connection error, up to `max_connections` times, so a
+  dead connection alone no longer reports a reachable database not ready. This
+  applies whatever `ping_after_idle_ms` is. `health.check_timeout_ms` still
+  bounds the whole check.
 
 ## [1.2.0] - 2026-12-22
 

@@ -252,7 +252,7 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 /// health traffic never floods the database.
 ///
 /// A pooled connection that died while idle says nothing about the database,
-/// so when one fails the query the check tries another, at most
+/// so when one fails the query the check acquires again, at most
 /// `max_connections` more times. Failing to obtain a connection, or an error
 /// on a working one, is final.
 ///

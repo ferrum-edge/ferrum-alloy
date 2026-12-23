@@ -49,7 +49,7 @@ Options combine. CI generates a plain project, one each with `openapi`, `postgre
 
 The `postgres` starter never migrates implicitly. `cargo run -- migrate` applies the embedded migrations and exits; run it once per release, before the new version serves traffic. `database.migrate_on_startup = true` migrates at every start instead, which is for local development only. Queries are checked at runtime, so building needs neither a database nor `.sqlx/` offline metadata. Only the tests that need a database do: they are ignored unless you set `TEST_DATABASE_URL` and pass `--include-ignored`, which the generated CI workflow does against a PostgreSQL service container.
 
-The `postgres` starter's `alloy.toml` sets `database.ping_after_idle_ms = 1000`, which spares a busy pool one database round trip per acquire; `0` pings on every acquire ([what it costs](configuration.md#database-feature-postgres)). Releases before 1.3.0 reject the key, so the line is commented out when `--alloy-tag` names an older release, or when `--alloy-tag`, `--alloy-branch`, or `--alloy-rev` names a ref whose version the command cannot tell.
+For a busy service, uncomment `database.ping_after_idle_ms = 1000` in the `postgres` starter's `alloy.toml`: it spares the pool one database round trip per acquire ([what it costs](configuration.md#database-feature-postgres)). Alloy 1.2.0 and older reject the key.
 
 The `jwt` starter's `alloy.toml` sets the JWKS lifetime explicitly, using the defaults: `jwks_max_age_ms = 300000` (a shorter `Cache-Control: max-age` wins), `jwks_max_stale_ms = 300000`, and `jwks_min_refresh_interval_ms = 60000`. Replace the example issuer, audience, and JWKS URL, or set `FERRUM_ALLOY_JWT_ISSUER`, `FERRUM_ALLOY_JWT_AUDIENCES`, and `FERRUM_ALLOY_JWT_JWKS_URL`.
 

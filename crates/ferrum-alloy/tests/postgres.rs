@@ -714,7 +714,7 @@ async fn backend_pid(connection: &mut sqlx::PgConnection) -> i32 {
 }
 
 /// Terminates a backend from a separate, unpooled connection and waits
-/// until it is gone.
+/// until it is gone. The timeout argument needs PostgreSQL 14 or later.
 async fn terminate_backend(admin: &mut sqlx::PgConnection, pid: i32) -> bool {
     sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
         .bind(pid)
@@ -974,7 +974,7 @@ async fn acquire_syncs(relay: &Relay, pool: &PgPool) -> u64 {
 }
 
 #[tokio::test]
-#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
 async fn a_recently_used_connection_is_acquired_without_a_round_trip() {
     let relay = Relay::start().await;
     let cfg = liveness_settings(&relay.url, 1, NEVER_PING);
@@ -1003,7 +1003,7 @@ async fn a_recently_used_connection_is_acquired_without_a_round_trip() {
 }
 
 #[tokio::test]
-#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
 async fn an_acquire_past_the_idle_threshold_or_with_zero_pings_once() {
     let relay = Relay::start().await;
     let cfg = liveness_settings(&relay.url, 1, PING_PAST_1_MS);
@@ -1024,7 +1024,7 @@ async fn an_acquire_past_the_idle_threshold_or_with_zero_pings_once() {
 }
 
 #[tokio::test]
-#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
 async fn a_backend_terminated_while_idle_is_replaced_without_an_error() {
     for ping_after_idle_ms in [PING_PAST_1_MS, 0] {
         let relay = Relay::start().await;
@@ -1087,7 +1087,7 @@ async fn dead_pooled_connections_do_not_make_a_reachable_database_not_ready() {
 /// Only a dead connection is retried: a `SELECT 1` the server refuses on a
 /// working one fails the check.
 #[tokio::test]
-#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL"]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
 async fn readiness_does_not_retry_an_error_on_a_working_connection() {
     let relay = Relay::start().await;
     let cfg = liveness_settings(&relay.url, 1, NEVER_PING);
