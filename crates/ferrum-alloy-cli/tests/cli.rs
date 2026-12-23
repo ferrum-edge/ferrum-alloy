@@ -4049,6 +4049,9 @@ fn new_generates_database_auth_and_client_starters() {
     assert!(ci.contains("cargo test -- --include-ignored"), "{ci}");
     let readme = read(&target, "README.md");
     assert!(readme.contains("cargo run -- migrate"), "{readme}");
+    let alloy = read(&target, "alloy.toml");
+    // Commented out: the selected Alloy may predate the key and reject it.
+    assert!(alloy.contains("\n# ping_after_idle_ms = 1000\n"), "{alloy}");
     // The generated configuration passes the tool's own validation.
     let config = target.join("alloy.toml").to_string_lossy().into_owned();
     let check = run(&["check", "--config", &config, "--no-env"]);

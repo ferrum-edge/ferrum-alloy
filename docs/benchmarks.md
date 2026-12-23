@@ -503,13 +503,41 @@ No further logging change is proposed from this evidence. The profile shows no r
 | `large` / `h1` | 16 | 90 → 50 | 100 → 60 | 122 → 82 |
 | `stream` / `h1` | 14 | 89 → 49 | 99 → 59 | 121 → 81 |
 
-The other measured cells (`large` and `stream` over `h2c` and `h1-tls`) show the same 40-allocation drop. Allocation counts do not depend on machine load. Bytes per request fall by about 3 KB in most cells; over `h2c` with `stream`, bytes vary by tens of KB between repeated runs of one build, so that cell's bytes are not comparable. `alloy_defaults_add_a_bounded_number_of_allocations_per_request` in `examples/bench/src/alloc.rs` serves `small` in process and fails if the defaults add more than 45 allocations per request over the bare router. When it was added they added 30 with the benchmark's `ferrum-alloy` features (`otel`, `tls`, `diagnostics`, none of which adds a layer by default) and 34 under `cargo test --workspace --all-features` (the `edge` layer), against 70 with the benchmark's features before the change.
+The other measured cells (`large` and `stream` over `h2c` and `h1-tls`) show the same 40-allocation drop. Allocation counts do not depend on machine load. Bytes per request fall by about 3 KB in most cells; over `h2c` with `stream`, bytes vary by tens of KB between repeated runs of one build, so that cell's bytes are not comparable. `alloy_defaults_add_a_bounded_number_of_allocations_per_request` in `examples/bench/src/alloc.rs` serves `small` in process and fails if the defaults add too many allocations per request over the bare router: at first more than 45, now more than 24 (see [request allocations](#request-allocations-2026-12-22)). When it was added they added 30 with the benchmark's `ferrum-alloy` features (`otel`, `tls`, `diagnostics`, none of which adds a layer by default) and 34 under `cargo test --workspace --all-features` (the `edge` layer), against 70 with the benchmark's features before the change.
 
 **Service time in process:** a single-threaded loop served `small` through the composed router 100 requests at a time, 400 batches per measurement, and kept the fastest batch. The figures came from a scratch version of the loop; the same loop and batch sizes are committed as `cargo test --release -p example-bench in_process_service_time -- --ignored --nocapture`, to be run in each build. The fastest batch is the one least disturbed by other load. Builds alternated four times, with three measurements each. `alloy` took 4.97 to 5.01 µs per request before and 3.95 to 4.00 µs after (−20%), and the bare router took 0.53 to 0.58 µs throughout. That excludes the connection, hyper, and the client.
 
 **Throughput:** 5 interleaved repetitions of `plain`, `alloy`, and `alloy-logs` with `small` over `h1` and `h2c`, at a 1-minute load average of 14 to 32 on 10 cores. Unchanged `plain` code moved by 0.90 (0.83 – 0.95) on `h1` and 1.05 (0.55 – 1.34) on `h2c` between builds, so these runs cannot show a throughput change. Medians, after/before: `alloy` 1.14 on `h1` and 1.30 on `h2c`; `alloy-logs` 1.01 and 1.03. These are noise-level observations, not a claimed improvement; the [regression gate](#regression-gate) on hosted runners is where a throughput change can be resolved.
 
 **Raw data:** `examples/bench/results/2026-10-31-macos-m4-layer-composition-alloc.jsonl`, `…-ab.jsonl`, and `…-in-process.txt`.
+
+## Request allocations (2026-12-22)
+
+Four of Alloy's own layers (the body limit, admission, the headers deadline, and normalization) boxed their future on every request, also when their limit was disabled; every request body was boxed twice, also when it was empty; and the telemetry layer copied the request id for each use and built the route label and the span name as new strings. `AlloyApp` now uses named futures for those layers, replaces an ended request body with an empty one, shares one buffer between the request id and its header values, and borrows the route label and the span name. A request body that has not ended is still counted against the limit, whatever length it reports.
+
+**Allocations** (`--alloc-counting`, 2-second window, `ad52b04` and the change built in the same hosted job; [run 51198922575](https://github.com/ferrum-edge/ferrum-alloy/actions/runs/51198922575)); `plain` is unchanged:
+
+| Cell | `plain` | `alloy` before → after | `alloy-logs` before → after | `alloy-diagnostics` before → after | `otel-sampled` before → after |
+|---|---:|---:|---:|---:|---:|
+| `small` / `h1` | 15 | 48 → 35 | 58 → 45 | 74 → 54 | 78 → 66 |
+| `small` / `h2c` | 13 | 48 → 34 | 58 → 44 | 74 → 53 | 79 → 66 |
+| `small` / `h1-tls` | 18 | 51 → 38 | 61 → 48 | 77 → 57 | 81 → 69 |
+| `large` / `h1` | 16 | 50 → 37 | 60 → 47 | 78 → 58 | 80 → 68 |
+| `stream` / `h1` | 14 | 49 → 36 | 59 → 46 | 75 → 55 | 79 → 67 |
+
+**Instructions** (Callgrind, `small`, one thread, per request): the composed router in process with spans disabled went from 21,427 to 19,912 (−7.1%), the bare router stayed at 5,702, and Alloy's server over HTTP/1.1, including a minimal raw client, went from 46,059 to 44,205 (−4.0%).
+
+**Service CPU** (`small`, 12 interleaved rounds of 4 seconds per build, in each of three jobs on its own shared runner; median of the per-round after/before ratios, with the lowest and highest round):
+
+| Runner CPU | `alloy` / `h1` | `alloy` / `h2c` | `plain` / `h1` (unchanged code) |
+|---|---:|---:|---:|
+| Intel Xeon 6975P-C | 0.967 (0.947 – 0.979) | 0.975 (0.948 – 1.000) | 1.003 (0.999 – 1.008) |
+| Intel Xeon 6973P-C | 0.978 (0.948 – 1.014) | 0.947 (0.919 – 1.033) | 1.000 (0.927 – 1.034) |
+| AMD EPYC 9V45 | 0.987 (0.963 – 1.007) | 1.008 (0.979 – 1.029) | 1.000 (0.931 – 1.032) |
+
+The first runner shows about 3% less service CPU, clear of its noise. On the other two the difference is within the noise. These are shared runners, so the figures are diagnostic.
+
+**What was measured:** every request in these cells is a `GET` without a body, over kept-alive connections. A request that sends a body still has it wrapped twice. The allocation and instruction figures come from commit `a66c960`, which also gave each connection its own shutdown token (one allocation per connection). The CPU table is a third arm, the same commit without that token, which is what was kept: the two did not differ beyond noise. All figures predate three later fixes, which drop the handler future as soon as it completes or its deadline is decided, box a smaller future for a refused body, and read the route once at headers. Their cost was not measured. The result lines of the run are in [`2026-12-22-hosted-request-allocations.txt`](../examples/bench/results/2026-12-22-hosted-request-allocations.txt). The CPU script printed one summary per build, so the single rounds are not kept, and the Callgrind probes were not added to the repository.
 
 ## Discarded run
 

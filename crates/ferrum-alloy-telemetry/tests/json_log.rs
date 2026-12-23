@@ -228,6 +228,146 @@ fn escapes_line_separators_next_to_multibyte_characters() {
     assert_eq!(value["span"]["v"], "é\u{2028}€\u{85}");
 }
 
+/// The escaping rules one character at a time, with no word scan to get wrong.
+fn reference_escape(value: &str) -> String {
+    let mut escaped = String::new();
+    for c in value.chars() {
+        match c {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\u{8}' => escaped.push_str("\\b"),
+            '\t' => escaped.push_str("\\t"),
+            '\n' => escaped.push_str("\\n"),
+            '\u{c}' => escaped.push_str("\\f"),
+            '\r' => escaped.push_str("\\r"),
+            '\0'..='\u{1f}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
+            }
+            _ => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+/// Logs each value in its own event and compares the bytes with
+/// [`reference_escape`].
+fn assert_escaped_like_the_reference(values: &[String]) {
+    let (subscriber, alloy) = alloy_only();
+    tracing::subscriber::with_default(subscriber, || {
+        for value in values {
+            tracing::info!(target: "t", v = value.as_str());
+        }
+    });
+    let text = alloy.text();
+    let mut lines = text.split_terminator('\n');
+    for value in values {
+        let expected = format!(
+            r#"{{"timestamp":"2026-09-27T12:00:00.000000Z","level":"INFO","v":"{}","target":"t"}}"#,
+            reference_escape(value)
+        );
+        assert_eq!(lines.next(), Some(expected.as_str()), "{value:?}");
+    }
+    assert_eq!(lines.next(), None);
+}
+
+/// Every ASCII byte, every two-byte character up to U+00FF (so every
+/// continuation byte), and characters covering every other UTF-8 lead byte,
+/// the escaped separators, and their neighbors.
+fn probe_characters() -> Vec<char> {
+    let two_byte_leads = (0x100..0x800).step_by(0x40);
+    let three_byte_leads = (0x1000..=0xf000).step_by(0x1000);
+    let others = [
+        0x800, 0x1085, 0x2027, 0x2028, 0x2029, 0x202a, 0x2068, 0x20ac, 0xd7ff, 0xffff, 0x1_0000,
+        0x1_f680, 0x4_0000, 0x8_0000, 0xc_0000, 0x10_ffff,
+    ];
+    (0..0x100)
+        .chain(two_byte_leads)
+        .chain(three_byte_leads)
+        .chain(others)
+        .map(|code| char::from_u32(code).unwrap())
+        .collect()
+}
+
+#[test]
+fn representative_characters_are_escaped_at_every_offset_and_length() {
+    // Around each probe: unremarkable text, then the unescaped bytes next to
+    // the escaped ones, which an inexact word scan would confuse.
+    let fillers = [
+        "abcdefghijklmnopqrstuvwxyz",
+        " !#[]\u{7f} !#[]\u{7f} !#[]\u{7f} !#[]\u{7f}",
+    ];
+    let probes = probe_characters();
+    let mut values = Vec::new();
+    for filler in fillers {
+        for length in 0..=24 {
+            values.push(filler[..length].to_owned());
+            for offset in (0..=17).take_while(|&offset| offset < length) {
+                for &probe in &probes {
+                    let mut value = filler[..offset].to_owned();
+                    value.push(probe);
+                    // Longer than `length` only when a multi-byte probe does
+                    // not fit in what is left.
+                    let end = length.saturating_sub(probe.len_utf8()).max(offset);
+                    value.push_str(&filler[offset..end]);
+                    values.push(value);
+                }
+            }
+        }
+    }
+    assert_escaped_like_the_reference(&values);
+}
+
+/// Four adjacent characters that are each escaped or one above an escaped
+/// byte, at every position around the end of the last full word. An escape
+/// there can make the byte after it look like one, also when the escape itself
+/// was already handled.
+#[test]
+fn adjacent_escapes_and_their_neighbors_are_told_apart_near_the_end() {
+    let characters = ['"', '#', '\\', ']', '\u{1f}', ' '];
+    let mut values = Vec::new();
+    for clean in 4..=12 {
+        for index in 0..characters.len().pow(4) {
+            let mut value = "a".repeat(clean);
+            let mut rest = index;
+            for _ in 0..4 {
+                value.push(characters[rest % characters.len()]);
+                rest /= characters.len();
+            }
+            values.push(value);
+        }
+    }
+    assert_escaped_like_the_reference(&values);
+}
+
+#[test]
+fn pseudo_random_strings_are_escaped_like_the_reference() {
+    let probes = probe_characters();
+    // SplitMix64 with a fixed seed, so a failure reproduces.
+    let mut state = 0x5eed_u64;
+    let mut below = |bound: usize| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % bound as u64) as usize
+    };
+    let mut values = Vec::new();
+    for _ in 0..50_000 {
+        // From no probes, for long clean runs, to only probes, for dense ones.
+        let density = below(9);
+        let mut value = String::new();
+        for _ in 0..below(48) {
+            value.push(if below(8) < density {
+                probes[below(probes.len())]
+            } else {
+                char::from(b'a' + below(26) as u8)
+            });
+        }
+        values.push(value);
+    }
+    assert_escaped_like_the_reference(&values);
+}
+
 #[test]
 fn escapes_debug_output_and_field_names() {
     let (subscriber, alloy) = alloy_only();

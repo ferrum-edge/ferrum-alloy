@@ -6,8 +6,69 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Added
+
+- **`database.ping_after_idle_ms`**
+  (`FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS`): ping a pooled PostgreSQL
+  connection when it is handed out only if the pool reports it idle for at
+  least this long, which saves a busy service one database round trip per
+  acquire. The default, `0`, pings on every acquire as before. `1000` is
+  recommended; a dead connection handed out without a ping then fails the query
+  that picks it up (see
+  [configuration](docs/configuration.md#database-feature-postgres)).
+- The `alloy.toml` that `ferrum-alloy new --with postgres` writes suggests
+  `ping_after_idle_ms = 1000`, commented out.
+- `auth.jwt.max_remembered_tokens`
+  (`FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS`) lets JWT verification (`jwt`)
+  remember verified tokens, so that a token in repeated use needs no signature
+  check on every request. **It is off by default (`0`)**: every request is
+  verified in full, as before, and nothing is retained. `1024` is the
+  recommended value to turn it on, 16,384 the most.
+  - An accepted token can be remembered once it is used again, by its SHA-256
+    digest and only for the key set that verified it. Key-set freshness and
+    refreshes, `exp`, `nbf` and the authorizer still apply to every request.
+  - In a benchmark that repeats one token on hosted CI runners, verification
+    took 2 to 4 µs instead of about 55 to 90 µs for RS256, 145 to 305 µs for
+    ES256 and 35 to 50 µs for EdDSA. A token seen for the first time costs
+    slightly more than with the setting off.
+  - The claims of remembered tokens stay in process memory until another
+    token takes their place or the key set is refreshed. Leave it off if that
+    is not acceptable, or if your application installs its own `jsonwebtoken`
+    `CryptoProvider` whose verifier may change its answer for the same key and
+    token ([security](docs/security.md#jwt--jwks-feature-jwt)).
+
 ### Changed
 
+- **JSON logs scan for characters to escape a word at a time.** Field
+  names, values, targets, and span names are checked eight bytes at once
+  instead of one. The log lines are unchanged.
+- **Fewer allocations per request.** In the benchmark's small `GET` over a
+  kept-alive connection, `AlloyApp`'s defaults make 13 fewer heap allocations
+  per HTTP/1.1 request (48 to 35, 15 of them without Alloy) and 14 fewer over
+  h2c. Its limit and normalization layers no longer box their futures, an empty
+  request body is no longer wrapped, and the request id, route label and span
+  name are shared instead of copied. The public services in `limits` and
+  `normalize` keep their boxed future types, and the body limit still counts
+  every body that has not ended, whatever length it reports. The diagnostics
+  store charges a request id by the length of its text, and about 90 bytes more
+  per record for its larger handle, so a store at its `max_bytes` keeps about 6%
+  fewer small records. Measurements:
+  [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
+- `postgres::readiness` acquires again and retries its `SELECT 1` when a pooled
+  connection returns a connection error, at most as often as the pool had idle
+  connections when the check started, so a dead connection alone no longer
+  reports a reachable database not ready. This applies whatever
+  `ping_after_idle_ms` is. `health.check_timeout_ms` still
+  bounds the whole check.
+- The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
+  finds a notification on a connection where `LISTEN` was run, and a nonzero
+  `ping_after_idle_ms` would expose that more often. **Upgrade note:** only for
+  a service whose lockfile still has 0.9.0. SQLx 0.9.1 keeps the host name when
+  `hostaddr` is set, where 0.9.0 replaced it. A URL with a DNS host name, a
+  loopback `hostaddr` and no `sslmode` therefore no longer counts as local and
+  needs TLS on the server, or an explicit `sslmode=disable`.
+- `jwt` now depends on `ring` directly, which it already used through
+  `http-client`.
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
@@ -21,6 +82,16 @@ under the [stability policy](docs/release.md#stability-policy).
 - The error `openapi export` gives for the root route of a public path that
   ends in `/` no longer names the supported releases. What it refuses is
   unchanged.
+
+### Fixed
+
+- `postgres::connect` no longer treats a remote server as local when the URL has
+  a loopback host but `hostaddr` in the URL, or `PGHOSTADDR` in the environment,
+  names another machine (#416). SQLx connects to that address, so a server that
+  declined TLS got a plaintext session without a warning. **Upgrade note:** with
+  such a configuration, an unset `sslmode` or `sslmode=prefer` is now raised to
+  `require`. If the server has no TLS, add it, or set `sslmode=disable`
+  explicitly.
 
 ## [1.2.0] - 2026-12-22
 

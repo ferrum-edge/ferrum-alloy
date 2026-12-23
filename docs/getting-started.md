@@ -49,6 +49,8 @@ Options combine. CI generates a plain project, one each with `openapi`, `postgre
 
 The `postgres` starter never migrates implicitly. `cargo run -- migrate` applies the embedded migrations and exits; run it once per release, before the new version serves traffic. `database.migrate_on_startup = true` migrates at every start instead, which is for local development only. Queries are checked at runtime, so building needs neither a database nor `.sqlx/` offline metadata. Only the tests that need a database do: they are ignored unless you set `TEST_DATABASE_URL` and pass `--include-ignored`, which the generated CI workflow does against a PostgreSQL service container.
 
+For a busy service, uncomment `database.ping_after_idle_ms = 1000` in the `postgres` starter's `alloy.toml`: it spares the pool one database round trip per acquire ([what it costs](configuration.md#database-feature-postgres)). Alloy 1.2.0 and older reject the key.
+
 The `jwt` starter's `alloy.toml` sets the JWKS lifetime explicitly, using the defaults: `jwks_max_age_ms = 300000` (a shorter `Cache-Control: max-age` wins), `jwks_max_stale_ms = 300000`, and `jwks_min_refresh_interval_ms = 60000`. Replace the example issuer, audience, and JWKS URL, or set `FERRUM_ALLOY_JWT_ISSUER`, `FERRUM_ALLOY_JWT_AUDIENCES`, and `FERRUM_ALLOY_JWT_JWKS_URL`.
 
 The generated `Cargo.toml` follows the `main` branch by default. Use `--alloy-branch <name>` to select a branch, `--alloy-tag <name>` to select a tag, or `--alloy-rev <commit>` to select a 7–40 character hexadecimal commit ID. These options are mutually exclusive. Pin a commit for reproducible builds. Use `--alloy-path <checkout>/crates/ferrum-alloy` to use a local checkout.
@@ -390,7 +392,7 @@ for the trust assumptions and limits.
 | `postgres` | SQLx pool, readiness, measured acquisition, migrations | sqlx 0.9 (postgres, rustls/ring) |
 | `openapi` | Serve a registered utoipa document; re-exports utoipa and utoipa-axum | utoipa 6, utoipa-axum 0.3 |
 | `openapi-ui` | A documentation UI for that document, under the same access policy (implies `openapi`; off until `openapi.ui = true`) | Swagger UI 5.33.0, embedded (Apache-2.0) |
-| `jwt` | JWT/JWKS verification and an authorization hook (implies `http-client`) | jsonwebtoken 12 (rust_crypto) |
+| `jwt` | JWT/JWKS verification and an authorization hook (implies `http-client`) | jsonwebtoken 12 (rust_crypto), ring |
 | `http-client` | Instrumented outbound client | reqwest 0.13 (rustls/ring), rustls-platform-verifier |
 | `compression` | gzip/br, never for SSE, `Set-Cookie`, or `no-store` responses | tower-http |
 | `cors` | Explicit allowlist CORS | tower-http |

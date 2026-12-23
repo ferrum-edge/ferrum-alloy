@@ -52,7 +52,8 @@ pub const MAX_JWKS_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// `server.write_stall_timeout_ms`, `server.body_read_stall_timeout_ms`,
 /// `server.request_timeout_ms`, `server.admission_wait_timeout_ms`,
 /// `server.tls.handshake_timeout_ms`, `shutdown.drain_timeout_ms`, and,
-/// with export enabled, `otlp.timeout_ms`): 24 hours. It exists so a units typo
+/// with export enabled, `otlp.timeout_ms`) and of
+/// `database.ping_after_idle_ms`: 24 hours. It exists so a units typo
 /// cannot silently negate a timeout; it is far above every default.
 pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -72,6 +73,11 @@ pub const MAX_HTTP2_CONCURRENT_STREAMS: u32 = 16_384;
 /// extends `exp`/`nbf` acceptance, so an unbounded value (for example a
 /// milliseconds-as-seconds typo) must not be accepted.
 pub const MAX_JWT_LEEWAY_SECONDS: u64 = 3_600;
+
+/// Upper bound of `auth.jwt.max_remembered_tokens`. A remembered token's
+/// principal is estimated at 16 KiB at most, so this many take at most about
+/// 256 MiB.
+pub const MAX_JWT_REMEMBERED_TOKENS: usize = 16_384;
 
 /// Upper bound of `auth.jwt.jwks_max_bytes`: 16 MiB.
 pub const MAX_JWKS_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -877,6 +883,10 @@ pub struct DatabaseSettings {
     pub idle_timeout_ms: Option<u64>,
     /// Recycle connections older than this.
     pub max_lifetime_ms: Option<u64>,
+    /// Ping an idle connection before handing it out only when the pool
+    /// reports it idle for at least this long; `0`, the default, pings on
+    /// every acquire. See `postgres::connect`.
+    pub ping_after_idle_ms: u64,
     /// Server-side `statement_timeout` applied to every connection.
     pub statement_timeout_ms: Option<u64>,
     /// Asks the application to run its embedded migrations at startup.
@@ -901,6 +911,7 @@ impl Default for DatabaseSettings {
             acquire_timeout_ms: 5_000,
             idle_timeout_ms: Some(600_000),
             max_lifetime_ms: Some(1_800_000),
+            ping_after_idle_ms: 0,
             statement_timeout_ms: None,
             migrate_on_startup: false,
             readiness_check: true,
@@ -959,6 +970,18 @@ pub struct JwtSettings {
     /// [`MAX_JWT_LEEWAY_SECONDS`].
     #[serde(default = "default_leeway")]
     pub leeway_seconds: u64,
+    /// The most verified tokens remembered per key set, so that a token in
+    /// repeated use needs no signature check each time. `0`, the default,
+    /// verifies every request in full and keeps nothing; 1,024 is the
+    /// recommended size. At most [`MAX_JWT_REMEMBERED_TOKENS`].
+    ///
+    /// The claims of remembered tokens stay in memory until the key set is
+    /// replaced. Remembering assumes that the process's `jsonwebtoken` crypto
+    /// provider gives one answer for one key and token. Keep `0` when a
+    /// custom provider consults anything that can change, such as a
+    /// revocation list.
+    #[serde(default)]
+    pub max_remembered_tokens: usize,
 }
 
 /// The JWKS URL may carry gateway credentials (userinfo or a query key),
@@ -979,6 +1002,7 @@ impl fmt::Debug for JwtSettings {
             .field("jwks_max_bytes", &self.jwks_max_bytes)
             .field("jwks_timeout_ms", &self.jwks_timeout_ms)
             .field("leeway_seconds", &self.leeway_seconds)
+            .field("max_remembered_tokens", &self.max_remembered_tokens)
             .finish()
     }
 }
@@ -999,6 +1023,7 @@ impl JwtSettings {
             jwks_max_bytes: default_jwks_max_bytes(),
             jwks_timeout_ms: default_jwks_timeout_ms(),
             leeway_seconds: default_leeway(),
+            max_remembered_tokens: 0,
         }
     }
 }
@@ -1333,12 +1358,14 @@ env_vars! {
     "FERRUM_ALLOY_EDGE_MODE" => ["edge", "mode"]: Str,
     "FERRUM_ALLOY_DATABASE_URL" => ["database", "url"]: Secret,
     "FERRUM_ALLOY_DATABASE_MAX_CONNECTIONS" => ["database", "max_connections"]: Uint,
+    "FERRUM_ALLOY_DATABASE_PING_AFTER_IDLE_MS" => ["database", "ping_after_idle_ms"]: Uint,
     "FERRUM_ALLOY_DATABASE_MIGRATE_ON_STARTUP" => ["database", "migrate_on_startup"]: Bool,
     "FERRUM_ALLOY_JWT_ISSUER" => ["auth", "jwt", "issuer"]: Str,
     "FERRUM_ALLOY_JWT_AUDIENCES" => ["auth", "jwt", "audiences"]: List,
     "FERRUM_ALLOY_JWT_JWKS_URL" => ["auth", "jwt", "jwks_url"]: Str,
     "FERRUM_ALLOY_JWT_JWKS_MAX_AGE_MS" => ["auth", "jwt", "jwks_max_age_ms"]: Uint,
     "FERRUM_ALLOY_JWT_JWKS_MAX_STALE_MS" => ["auth", "jwt", "jwks_max_stale_ms"]: Uint,
+    "FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS" => ["auth", "jwt", "max_remembered_tokens"]: Uint,
     "FERRUM_ALLOY_CORS_ALLOWED_ORIGINS" => ["cors", "allowed_origins"]: List,
     "FERRUM_ALLOY_DIAGNOSTICS_MAX_RECORDS" => ["diagnostics", "max_records"]: Uint,
     "FERRUM_ALLOY_DIAGNOSTICS_MAX_BYTES" => ["diagnostics", "max_bytes"]: Uint,
@@ -2236,6 +2263,11 @@ impl AlloyConfig {
         if self.database.acquire_timeout_ms == 0 {
             error("database.acquire_timeout_ms must be greater than zero".into());
         }
+        if self.database.ping_after_idle_ms > MAX_TIMEOUT_MS {
+            error(format!(
+                "database.ping_after_idle_ms must not exceed 24 hours ({MAX_TIMEOUT_MS})"
+            ));
+        }
         if self.http_client.connect_timeout_ms == 0 {
             error("http_client.connect_timeout_ms must be greater than zero".into());
         }
@@ -2298,6 +2330,11 @@ impl AlloyConfig {
             if jwt.leeway_seconds > MAX_JWT_LEEWAY_SECONDS {
                 error(format!(
                     "auth.jwt.leeway_seconds must not exceed {MAX_JWT_LEEWAY_SECONDS}"
+                ));
+            }
+            if jwt.max_remembered_tokens > MAX_JWT_REMEMBERED_TOKENS {
+                error(format!(
+                    "auth.jwt.max_remembered_tokens must not exceed {MAX_JWT_REMEMBERED_TOKENS}"
                 ));
             }
             match &jwt.jwks_url {
