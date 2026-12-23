@@ -6,6 +6,8 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Changed
+
 - **Fewer allocations per request.** In the benchmark's small `GET` over a
   kept-alive connection, `AlloyApp`'s defaults make 13 fewer heap allocations
   per HTTP/1.1 request (48 to 35, 15 of them without Alloy) and 14 fewer over
@@ -16,6 +18,19 @@ under the [stability policy](docs/release.md#stability-policy).
   every body that has not ended, whatever length it reports. The diagnostics
   store charges a request id by the length of its text. Measurements:
   [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
+- Moved the Ferrum Edge support window to `v1.2.1`
+  (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
+  `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
+  generated configuration headers and `contract::EDGE_RELEASE` follow the new
+  baseline. A static re-audit of `v1.2.0..v1.2.1` found no change to any
+  `X-Gateway-Error` token or meaning, gateway header, span attribute,
+  request-ID grammar, rejection phase or exported field
+  ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Adopted `contracts-edge-1.2.1` across the same 35 pinned files. Only the
+  three Edge vocabularies changed, in Edge provenance and version numbers.
+- The error `openapi export` gives for the root route of a public path that
+  ends in `/` no longer names the supported releases. What it refuses is
+  unchanged.
 
 ## [1.2.0] - 2026-12-22
 
