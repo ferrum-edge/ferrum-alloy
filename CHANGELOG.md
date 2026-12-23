@@ -29,7 +29,11 @@ under the [stability policy](docs/release.md#stability-policy).
   bounds the whole check.
 - The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
   finds a notification on a connection where `LISTEN` was run, and a nonzero
-  `ping_after_idle_ms` would expose that more often.
+  `ping_after_idle_ms` would expose that more often. **Upgrade note:** only for
+  a service whose lockfile still has 0.9.0. SQLx 0.9.1 keeps the host name when
+  `hostaddr` is set, where 0.9.0 replaced it. A URL with a DNS host name, a
+  loopback `hostaddr` and no `sslmode` therefore no longer counts as local and
+  needs TLS on the server, or an explicit `sslmode=disable`.
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
