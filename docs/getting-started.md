@@ -229,8 +229,8 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
    fails). A non-root `public_path` that ends in `/`, such as `/api/`, with stripping disabled
    has no exportable root route at all: Edge routes only `/api/` and below, answering 404 for
-   `/api`, and no key composes `/api/` on every supported release (Edge v1.2.0 composes `/` as
-   `/api/` there, v1.1.1 as `/api`), so both `/api` and `/api/` fail the export. Remove the
+   `/api`, and no key composes `/api/` on every Edge `1.x` release (from v1.2.0 Edge composes `/` as
+   `/api/` there, before as `/api`), so both `/api` and `/api/` fail the export. Remove the
    trailing `/` from `public_path`, or give the operation a path below it.
 
    Path Item and operation `servers` replace the root `servers`, so they would send clients
@@ -265,7 +265,7 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
 
    Build with `features = ["tls", "edge"]`, and add `"otel"` for trace export. Handlers can take `Option<ferrum_alloy::edge::GatewayContext>` for Edge's authenticated consumer.
 
-3. `examples/edge-observability` runs Edge v1.2.0 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
+3. `examples/edge-observability` runs Edge v1.2.1 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
 
    ```bash
    docker compose -f examples/edge-observability/compose.yaml up -d --build
