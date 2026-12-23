@@ -87,7 +87,7 @@ admission constant, or gateway header entry changed; every vendored schema and
 fixture is byte-identical, and the local report `x-contract`
 `contracts_tag`/`contracts_commit` name the new pin.
 
-For Alloy `v1.2.0`, the repository adopts signed
+For Alloy `v1.2.0`, the repository adopted signed
 [`contracts-edge-1.2.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.0)
 at `119cafd9bb306fb0bad461cd97b5189134538935` (SSH-signed tag object `96e98bc5935049d0175bcb95838042c555bc9994`)
 paired with Ferrum Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`,
@@ -104,6 +104,20 @@ and note text. No
 name, role, or direction changed; every vendored fixture is byte-identical, and
 the local report `x-contract` `contracts_tag`/`contracts_commit` name the new
 pin.
+
+After Alloy `v1.2.0`, the repository adopts signed
+[`contracts-edge-1.2.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.1)
+at `3566db430163a24b4ec45b6f536f1d6592cdac85` (SSH-signed tag object `ea0cd2dd571993ca98b7afb4f8a3abbd1f999979`)
+paired with Ferrum Edge `v1.2.1` (`39f4422d16d24aac8e246648900b9c58b72f1d1d`,
+baseline) and `v1.2.0` (previous), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(the same 35 pinned files). Relative to `contracts-edge-1.2.0`, only the three
+vocabularies change, in their Edge provenance, `edge_release`, and the version
+numbers and commits in `main_branch_delta` and note text. No `X-Gateway-Error`
+token, token meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
+gateway header entry changed; every vendored schema and fixture is
+byte-identical, and the local report `x-contract`
+`contracts_tag`/`contracts_commit` name the new pin.
 
 ## v0.9.12 adoption (2026-10-05, historical)
 
