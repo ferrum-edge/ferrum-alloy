@@ -20,7 +20,7 @@ ferrum-alloy-diagnostics   serde only: schema, parser, rules, OTLP import
         ▲
 ferrum-alloy-telemetry     http/tower/tracing; optional axum, subscriber, x509, otel
         ▲
-ferrum-alloy-edge          telemetry + diagnostics; optional axum
+ferrum-alloy-edge          telemetry; optional axum (diagnostics in tests only)
         ▲ (feature `edge`)
 ferrum-alloy               AlloyApp, config, server, batteries (all optional features)
         ▲

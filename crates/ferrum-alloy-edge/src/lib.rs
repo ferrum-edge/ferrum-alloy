@@ -9,9 +9,10 @@
 //! * [`agents`]: the `x-ferrum-mcp` OpenAPI extension (Edge v0.9.9's OpenAPI
 //!   to MCP bridge) that `ferrum-alloy openapi export` stamps and checks.
 //!
-//! The adapter depends on the telemetry crate (for transport trust) and the
-//! diagnostics crate, never on the `ferrum-alloy` umbrella crate or on Edge's
-//! implementation.
+//! The adapter depends on the telemetry crate (for transport trust), never on
+//! the `ferrum-alloy` umbrella crate or on Edge's implementation. Only its
+//! tests use the diagnostics crate, to check that both name the same Edge
+//! contract.
 
 pub mod agents;
 pub mod contract;
