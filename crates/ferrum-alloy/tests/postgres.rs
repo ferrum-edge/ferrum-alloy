@@ -145,6 +145,8 @@ async fn a_remote_host_never_falls_back_to_plaintext_by_default() {
         "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=203.0.113.9",
         "postgres://u:p@[::1]/x?hostaddr=2001:db8::9&sslmode=prefer",
         "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=127.0.0.1&hostaddr=203.0.113.9",
+        // A tunnel on this host may lead to another one.
+        "postgres://u:p@db.example/x?sslmode=prefer&hostaddr=127.0.0.1",
     ] {
         assert_eq!(mode(remote), name(PgSslMode::Require), "{remote}");
     }
@@ -186,9 +188,8 @@ async fn a_remote_host_never_falls_back_to_plaintext_by_default() {
         "postgres://u:p@127.0.0.2/x?sslmode=prefer",
         "postgres://u:p@[::1]:5432/x?sslmode=prefer",
         "postgres:///x?host=/var/run/postgresql&sslmode=prefer",
-        // A tunnel on this host. A socket ignores `hostaddr`.
-        "postgres://u:p@db.example/x?sslmode=prefer&hostaddr=127.0.0.1",
-        "postgres://u:p@db.example/x?sslmode=prefer&hostaddr=::1",
+        "postgres://u:p@127.0.0.1/x?sslmode=prefer&hostaddr=::1",
+        // A socket ignores `hostaddr`.
         "postgres:///x?host=/var/run/postgresql&hostaddr=203.0.113.9&sslmode=prefer",
     ] {
         assert_eq!(mode(local), name(PgSslMode::Prefer), "{local}");
@@ -209,6 +210,8 @@ async fn pghostaddr_decides_whether_the_server_is_local() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("1 passed"), "{stdout}");
         return;
     }
     for (url, expected) in [

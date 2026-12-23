@@ -23,9 +23,9 @@
 //! declines TLS gets an error instead of a silent plaintext fallback. Use
 //! `verify-full` (with `sslrootcert` for a private CA) to authenticate the
 //! server too. Plaintext to a remote host needs an explicit `sslmode=disable`
-//! or `allow`, and logs a warning when the pool is built. `hostaddr` in the
-//! URL, or `PGHOSTADDR`, is the address SQLx connects to, so when one is set it
-//! decides whether the server is local, not the host.
+//! or `allow`, and logs a warning when the pool is built. If `hostaddr` in the
+//! URL or `PGHOSTADDR` is set, SQLx connects there, so a server counts as local
+//! only if that address and the host are both loopback.
 //!
 //! URL query parameters SQLx does not recognize are rejected before SQLx
 //! parses the URL: SQLx would log each one with its value (a libpq
@@ -170,14 +170,13 @@ fn is_plain_parameter_name(key: &str) -> bool {
 /// Whether the connection stays on this host: a Unix socket or a literal
 /// loopback address. DNS names, `localhost` included, do not qualify: the
 /// resolver decides where they connect (the same rule as `auth.jwt.jwks_url`).
-/// `host_address` is what SQLx dials instead of the host, except for a socket.
+/// SQLx dials `host_address` instead of the host when there is one, except for
+/// a socket. A DNS name with a loopback address, such as a tunnel, keeps needing
+/// TLS: the session may not end on this host.
 fn is_local(options: &PgConnectOptions, host_address: Option<IpAddr>) -> bool {
     let host = options.get_host();
     if options.get_socket().is_some() || host.starts_with('/') {
         return true;
-    }
-    if let Some(address) = host_address {
-        return address.is_loopback();
     }
     // SQLx keeps the brackets of an IPv6 literal.
     let literal = host
@@ -185,6 +184,7 @@ fn is_local(options: &PgConnectOptions, host_address: Option<IpAddr>) -> bool {
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
     literal.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        && host_address.is_none_or(|ip| ip.is_loopback())
 }
 
 /// The address SQLx connects to in place of the host: the last `hostaddr` in

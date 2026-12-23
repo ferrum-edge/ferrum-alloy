@@ -21,18 +21,16 @@ under the [stability policy](docs/release.md#stability-policy).
 - The error `openapi export` gives for the root route of a public path that
   ends in `/` no longer names the supported releases. What it refuses is
   unchanged.
-- The `postgres` feature requires SQLx 0.9.1, which `Cargo.lock` already used.
-  SQLx 0.9.0 reads `hostaddr` differently.
 
 ### Fixed
 
-- `postgres::connect` decides whether the server is local from the address SQLx
-  connects to (#416). With `hostaddr` in `database.url`, or `PGHOSTADDR` in the
-  environment, that is not the host. A URL with a loopback host and a remote
-  address counted as local, so a server that declined TLS got a plaintext
-  session without a warning. **Upgrade note:** such a service now needs TLS on
-  the server or an explicit `sslmode=disable`. A loopback address, for example
-  a tunnel on this host, now counts as local whatever the host is.
+- `postgres::connect` no longer treats a remote server as local when the URL has
+  a loopback host but `hostaddr` in the URL, or `PGHOSTADDR` in the environment,
+  names another machine (#416). SQLx connects to that address, so a server that
+  declined TLS got a plaintext session without a warning. **Upgrade note:** with
+  such a configuration, an unset `sslmode` or `sslmode=prefer` is now raised to
+  `require`. If the server has no TLS, add it, or set `sslmode=disable`
+  explicitly.
 
 ## [1.2.0] - 2026-12-22
 

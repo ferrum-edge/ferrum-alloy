@@ -104,7 +104,7 @@ Crate versions are the minimum requirements in `Cargo.toml`; `Cargo.lock` at the
 | opentelemetry / opentelemetry_sdk / opentelemetry-otlp | 0.33.0 | The OpenTelemetry Rust tracing API and SDK are documented upstream as **beta**, not stable. |
 | tracing-opentelemetry | 0.34.0 | |
 | rustls / tokio-rustls | 0.23.48 / 0.26.5 | `ring` provider only |
-| sqlx | 0.9.1 | PostgreSQL, runtime queries, `migrate!` |
+| sqlx | 0.9.0 | PostgreSQL, runtime queries, `migrate!` |
 | utoipa / utoipa-axum | 6.0.0 / 0.3.0 | OpenAPI 3.1 documents |
 | Swagger UI (`swagger-ui-dist`) | 5.33.0 | Feature `openapi-ui`. JavaScript and CSS vendored in `crates/ferrum-alloy/assets/swagger-ui/5.33.0/` (Apache-2.0), checked against the npm `dist.integrity` and pinned by SHA-256. Not a Cargo dependency, so `cargo deny` does not cover it. |
 | jsonwebtoken | 12.0.0 | `rust_crypto` backend. |

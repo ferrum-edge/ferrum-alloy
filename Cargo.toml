@@ -71,9 +71,7 @@ opentelemetry-otlp = { version = "0.33.0", default-features = false }
 tracing-opentelemetry = { version = "0.34.0", default-features = false }
 
 # Optional batteries
-# 0.9.0 fails a query on a connection with a pending `LISTEN` notification, and
-# reads `hostaddr` as a replacement for the host.
-sqlx = { version = "0.9.1", default-features = false }
+sqlx = { version = "0.9.0", default-features = false }
 utoipa = { version = "6.0.0", default-features = false }
 utoipa-axum = { version = "0.3.0", default-features = false }
 jsonwebtoken = { version = "12.0.0", default-features = false }
