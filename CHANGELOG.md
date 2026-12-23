@@ -17,9 +17,10 @@ under the [stability policy](docs/release.md#stability-policy).
   - An accepted token can be remembered once it is used again, by its SHA-256
     digest and only for the key set that verified it. Key-set freshness and
     refreshes, `exp`, `nbf` and the authorizer still apply to every request.
-  - On hosted CI runners a remembered token takes 2 to 4 µs, where a full
-    verification takes about 55 to 90 µs for RS256, 145 to 305 µs for ES256
-    and 35 to 50 µs for EdDSA.
+  - In a benchmark that repeats one token on hosted CI runners, verification
+    took 2 to 4 µs instead of about 55 to 90 µs for RS256, 145 to 305 µs for
+    ES256 and 35 to 50 µs for EdDSA. A token seen for the first time costs
+    slightly more than with the setting off.
   - The claims of remembered tokens stay in process memory until another
     token takes their place or the key set is refreshed. Leave it off if that
     is not acceptable, or if your application installs its own `jsonwebtoken`

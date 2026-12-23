@@ -21,15 +21,10 @@
 //! new one with each request, slower than without the table. Storing a token
 //! uses up its tag, so that more tokens than fit do not evict each other on
 //! every request.
-//!
-//! Freeing a full table takes milliseconds. Whoever drops it last, usually a
-//! refresh or a request that outlived its key set, leaves that to a blocking
-//! thread.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Map, Value};
-use tokio::runtime::Handle;
 
 use crate::jwt::Principal;
 
@@ -227,16 +222,6 @@ impl VerifiedTokens {
     }
 }
 
-impl Drop for VerifiedTokens {
-    fn drop(&mut self) {
-        if let Some(sets) = self.sets.take()
-            && let Ok(runtime) = Handle::try_current()
-        {
-            runtime.spawn_blocking(move || drop(sets));
-        }
-    }
-}
-
 /// A NumericDate claim in whole seconds, read as jsonwebtoken's validation
 /// reads it.
 fn numeric_date(claim: &Value) -> Option<u64> {
@@ -408,16 +393,6 @@ mod tests {
             tokens.insert(digest, &expiring(2_000), at(1_000));
             assert_eq!(tokens.stored(), Some(stored));
         }
-    }
-
-    /// Without a runtime there is no blocking thread to leave it to.
-    #[test]
-    fn outside_a_runtime_the_table_is_freed_in_place() {
-        let tokens = VerifiedTokens::new(1_024);
-        store(&tokens, digest_in(0, 0), &expiring(2_000), at(1_000));
-        let stored = tokens.get(&digest_in(0, 0), at(1_000)).unwrap();
-        drop(tokens);
-        assert_eq!(Arc::strong_count(&stored), 1);
     }
 
     /// Storing a token uses up its tag, so once evicted it has to come back
