@@ -8,6 +8,9 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Changed
 
+- **JSON logs scan for characters to escape a word at a time.** Field
+  names, values, targets, and span names are checked eight bytes at once
+  instead of one. The log lines are unchanged.
 - Moved the Ferrum Edge support window to `v1.2.1`
   (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
   `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
