@@ -104,6 +104,13 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Fixed
 
+- An HTTP/2 request body that the client cuts short by resetting the stream with
+  `NO_ERROR` now fails the read. Hyper 1.13.0 and older reported it as the end of
+  the body, so a handler could take the part that had arrived for the complete
+  body, whatever `Content-Length` declared. `Json` answers `400`, as for any
+  other body it cannot read. A reset after the end of the stream still leaves the
+  body complete. Alloy now requires Hyper 1.13.1. **Upgrade note:** a service on
+  Alloy 1.2.0 gets the same fix with `cargo update -p hyper`.
 - `postgres::connect` no longer treats a remote server as local when the URL has
   a loopback host but `hostaddr` in the URL, or `PGHOSTADDR` in the environment,
   names another machine (#416). SQLx connects to that address, so a server that

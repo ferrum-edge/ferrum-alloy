@@ -97,7 +97,7 @@ Crate versions are the minimum requirements in `Cargo.toml`; `Cargo.lock` at the
 | Rust (development and CI) | 1.100.1 (`rust-toolchain.toml`) | |
 | Rust MSRV | 1.94 (`rust-version`) | Set by sqlx 0.9. Checked in CI by the `MSRV (1.94)` job: every target and test built with all and with default features, and each library crate checked alone with its default features. |
 | axum | 0.8.9 | |
-| hyper / hyper-util | 1.11.1 / 0.1.21 | |
+| hyper / hyper-util | 1.13.1 / 0.1.21 | |
 | tokio | 1.53.1 | |
 | tower / tower-http | 0.5.3 / 0.7.1 | |
 | tracing / tracing-subscriber | 0.1.44 / 0.3.23 | |
