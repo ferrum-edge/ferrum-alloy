@@ -80,16 +80,24 @@ under the [stability policy](docs/release.md#stability-policy).
   `http-client`.
 - `ferrum-alloy-edge` no longer depends on `ferrum-alloy-diagnostics`, which
   only its tests use. Its public API is unchanged.
-- Moved the Ferrum Edge support window to `v1.2.1`
-  (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the contract baseline) and
-  `v1.2.0` (previous); `v1.1.1` leaves the window. The demo stack, the
-  generated configuration headers and `contract::EDGE_RELEASE` follow the new
-  baseline. A static re-audit of `v1.2.0..v1.2.1` found no change to any
+- Moved the Ferrum Edge support window to `v1.3.0`
+  (`31b54427a73511f4702121b35bbc8f4b194f2718`, the contract baseline) and
+  `v1.2.1` (previous); `v1.2.0` and `v1.1.1` leave the window. The demo stack,
+  the generated configuration headers and `contract::EDGE_RELEASE` follow the
+  new baseline. A static re-audit of `v1.2.0..v1.3.0` found no change to any
   `X-Gateway-Error` token or meaning, gateway header, span attribute,
   request-ID grammar, rejection phase or exported field
   ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
-- Adopted `contracts-edge-1.2.1` across the same 35 pinned files. Only the
-  three Edge vocabularies changed, in Edge provenance and version numbers.
+- Edge `v1.3.0` uses two error classes in more cases, and Alloy's explanations
+  hold for both supported releases: a backend HTTP/2 reset with `NO_ERROR` that
+  cuts a response short is `protocol_error` (`v1.2.1` passed the shortened
+  response on as complete), and a new HTTP/1.1 connection that the backend
+  closes before the request is sent is `connection_pool_error` with the token
+  `connection_failure`, where `v1.2.1` could report `connection_closed` or
+  `connection_reset` with `backend_error`.
+- Adopted `contracts-edge-1.3.0` across the same 35 pinned files. Only the
+  three Edge vocabularies changed: the meanings of these two classes, notes,
+  Edge provenance and version numbers.
 - The error `openapi export` gives for the root route of a public path that
   ends in `/` no longer names the supported releases. What it refuses is
   unchanged.
@@ -120,9 +128,10 @@ under the [stability policy](docs/release.md#stability-policy).
   could be held for slightly longer than the request.
 - Diagnostic findings: the `connection_failure` explanation (`alloy.r007`) no
   longer says that the gateway got no connection, since Ferrum Edge also sends
-  the token when a connected backend refuses the request unprocessed. Rules
-  `alloy.r001` and `alloy.r009` have new versions, 4 and 2: Alloy `v1.2.0`
-  recognized more rejection phases and error classes under the old ones.
+  the token when a connected backend refuses the request unprocessed or closes
+  the connection before the request is sent. Rules `alloy.r001` and
+  `alloy.r009` have new versions, 4 and 2: Alloy `v1.2.0` recognized more
+  rejection phases and error classes under the old ones.
 - `ferrum-alloy openapi export` names the public path with its trailing `/` when
   it refuses a root route under a `public_path` such as `/api/`, as the supported
   Ferrum Edge releases compose it.

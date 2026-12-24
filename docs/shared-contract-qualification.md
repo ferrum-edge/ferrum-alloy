@@ -107,16 +107,30 @@ name, role, or direction changed; every vendored fixture is byte-identical, and
 the local report `x-contract` `contracts_tag`/`contracts_commit` name the new
 pin.
 
-After Alloy `v1.2.0`, the repository adopts signed
+After Alloy `v1.2.0`, the repository adopted signed
 [`contracts-edge-1.2.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.1)
 at `3566db430163a24b4ec45b6f536f1d6592cdac85` (SSH-signed tag object `ea0cd2dd571993ca98b7afb4f8a3abbd1f999979`)
 paired with Ferrum Edge `v1.2.1` (`39f4422d16d24aac8e246648900b9c58b72f1d1d`,
-baseline) and `v1.2.0` (previous), as recorded in
-[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+baseline) and `v1.2.0` (previous)
 (the same 35 pinned files). Relative to `contracts-edge-1.2.0`, only the three
 vocabularies change, in their Edge provenance, `edge_release`, and the version
 numbers and commits in `main_branch_delta`. No `X-Gateway-Error` token, token
 meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
+gateway header entry changed; every vendored schema and fixture was
+byte-identical.
+
+The repository then adopted signed
+[`contracts-edge-1.3.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.3.0)
+at `33e9ca2d530faca2a30895f0fa1908b16701b23b` (SSH-signed tag object `f82b8ba1b1c327681c0698e83913bcee80da48f8`)
+paired with Ferrum Edge `v1.3.0` (`31b54427a73511f4702121b35bbc8f4b194f2718`,
+baseline) and `v1.2.1` (previous), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(the same 35 pinned files). Relative to `contracts-edge-1.2.1`, only the three
+vocabularies change. `gateway-errors.json` widens the meanings of the
+`ErrorClass` values `protocol_error` and `connection_pool_error` (Edge #8244) and
+extends its notes; all three move their Edge provenance and `edge_release`, and
+the two gateway vocabularies their `main_branch_delta`. No `X-Gateway-Error`
+token, token meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
 gateway header entry changed; every vendored schema and fixture is
 byte-identical, and the local report `x-contract`
 `contracts_tag`/`contracts_commit` name the new pin.

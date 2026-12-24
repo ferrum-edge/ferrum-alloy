@@ -909,7 +909,7 @@ fn does_not_prove_for_token(token: &str) -> &'static [&'static str] {
             "that TLS failed",
             "that the service is down",
             "that the backend refused or failed the connection: the gateway's own limits or egress policy can refuse first",
-            "that no connection was made: a connected backend can refuse the request unprocessed",
+            "that no connection was made: a connected backend can refuse the request unprocessed or close the connection before it is sent",
         ],
         "backend_timeout" => &[
             "that the service received the request",

@@ -323,7 +323,7 @@ pub const EDGE_PRE_UPSTREAM_PHASES: &[&str] = &[
 pub const EDGE_GATEWAY_ERROR_TOKENS: &[(&str, &str)] = &[
     (
         "connection_failure",
-        "The gateway could not hand the request to the configured backend: DNS, TCP connect (refused or timed out), TLS or pool failure, a connected backend that does not serve the needed HTTP version or refused the request unprocessed, or the gateway's own connection limit, pending-request limit or egress policy. The service did not process that attempt.",
+        "The gateway could not hand the request to the configured backend: DNS, TCP connect (refused or timed out), TLS or pool failure, a connected backend that does not serve the needed HTTP version, refused the request unprocessed or closed the connection before the request was sent, or the gateway's own connection limit, pending-request limit or egress policy. The service did not process that attempt.",
     ),
     (
         "backend_timeout",
