@@ -39,7 +39,7 @@ use tower_layer::Layer;
 use tower_service::Service;
 
 use crate::problem::{Problem, ProblemKind};
-use crate::unboxed::CallUnboxed;
+use crate::unboxed::{CallUnboxed, empty_on_unwind};
 
 /// Enforces the request body limit.
 #[derive(Debug, Clone, Copy)]
@@ -387,15 +387,20 @@ where
             let future = tokio::time::timeout(*timeout, future);
             self.set(Self::Bounded { future });
         }
-        let outcome = match self.as_mut().project() {
-            HeadersDeadlineProjection::Unbounded { future } => return future.poll(cx),
-            HeadersDeadlineProjection::Bounded { future } => ready!(future.poll(cx)),
-            // Polled again after it completed. `Unstarted` is unreachable: the
-            // first poll left it above.
-            HeadersDeadlineProjection::Unstarted { .. } | HeadersDeadlineProjection::Done => {
-                return Poll::Ready(Ok(Problem::new(ProblemKind::Internal).into_response()));
-            }
-        };
+        let polled = empty_on_unwind(
+            self.as_mut(),
+            || Self::Done,
+            |this| match this.project() {
+                HeadersDeadlineProjection::Unbounded { future } => future.poll(cx).map(Ok),
+                HeadersDeadlineProjection::Bounded { future } => future.poll(cx),
+                // Polled again after it completed. `Unstarted` is unreachable:
+                // the first poll left it above.
+                HeadersDeadlineProjection::Unstarted { .. } | HeadersDeadlineProjection::Done => {
+                    Poll::Ready(Ok(Ok(Problem::new(ProblemKind::Internal).into_response())))
+                }
+            },
+        );
+        let outcome = ready!(polled);
         // Drops the handler future now, not when the caller drops this one: it
         // may hold a pooled connection or a permit. That cancels cooperative
         // work; it cannot guarantee that a remote side effect was undone.
