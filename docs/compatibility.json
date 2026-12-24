@@ -45,7 +45,7 @@
     "client_auth": "optional"
   },
   "rust": {
-    "toolchain": "1.98.1",
+    "toolchain": "1.100.1",
     "msrv": "1.94"
   },
   "semantic_conventions": {

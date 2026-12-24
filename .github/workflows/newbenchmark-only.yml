@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
       # No cache, secrets, reusable workflow, or privileged PR event. Fork
       # source runs only on an ephemeral GitHub-hosted VM with read access.
       - name: Record immutable source and environment
