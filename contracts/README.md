@@ -81,7 +81,7 @@ pins Ferrum Edge `v1.3.0` (`31b54427a73511f4702121b35bbc8f4b194f2718`) across 35
 vendored files: the two gateway vocabularies, the `mcp-openapi-bridge`
 vocabulary with its schema and four fixtures, the `diagnostic-ref`,
 `diagnostic-report`, and `service-manifest` v1 schemas, and the 24 shared
-diagnostic-finding, diagnostic-ref, and service-manifest fixtures. Relative to
+diagnostic-finding, diagnostic-ref, and service-manifest fixtures. This is the pin of Alloy `v1.3.0`. Relative to
 the prior `contracts-edge-1.2.1` pin (`3566db430163a24b4ec45b6f536f1d6592cdac85`,
 Edge `v1.2.1`), only the three vocabularies changed. `gateway-errors.json`
 widens the meanings of the `ErrorClass` values `protocol_error` and
@@ -90,7 +90,7 @@ Edge provenance `ref`/`commit` and `edge_release`, and the two gateway
 vocabularies their `main_branch_delta`. No `X-Gateway-Error` token, token
 meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or gateway
 header entry changed, and every vendored schema and fixture is byte-identical.
-The `contracts-edge-1.2.1` adoption (after Alloy `v1.2.0`) moved from the
+The `contracts-edge-1.2.1` adoption (between Alloy `v1.2.0` and `v1.3.0`) moved from the
 `contracts-edge-1.2.0` pin and changed only Edge provenance and version numbers.
 The `contracts-edge-1.2.0` adoption (Alloy `v1.2.0`) moved from the
 `contracts-edge-1.1.1` pin (`10dd907b8051372b69cac1e699ba6bada4ac8688`,

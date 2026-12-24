@@ -1,6 +1,6 @@
 # Compatibility
 
-This page records the supported pairing and its qualification limits. From Alloy `1.0.0`, Alloy's qualified Ferrum Edge support window covers only the configured Ferrum Edge `1.x` release(s) in [compatibility.json](compatibility.json) (`0.x` Edge releases are unsupported); the initial `1.0.0` pairing was Ferrum Edge **v1.0.1** with the `contracts-edge-1.0.1` pin, Alloy `1.1.0` paired Ferrum Edge **v1.1.0** (baseline) and **v1.0.1** (previous) with the `contracts-edge-1.1.0` pin, and Alloy `1.2.0` pairs Ferrum Edge **v1.2.0** (baseline) and **v1.1.1** (previous) with the `contracts-edge-1.2.0` pin. After that release, `main` moved to Ferrum Edge **v1.3.0** (baseline) and **v1.2.1** (previous) with the `contracts-edge-1.3.0` pin; the pairing tables below describe this checkout. Coverage listed below describes the existing gates. Edge's broader protocol support, such as HTTP/3, gRPC, and mesh modes, does **not** imply Alloy support.
+This page records the supported pairing and its qualification limits. From Alloy `1.0.0`, Alloy's qualified Ferrum Edge support window covers only the configured Ferrum Edge `1.x` release(s) in [compatibility.json](compatibility.json) (`0.x` Edge releases are unsupported); the initial `1.0.0` pairing was Ferrum Edge **v1.0.1** with the `contracts-edge-1.0.1` pin, Alloy `1.1.0` paired Ferrum Edge **v1.1.0** (baseline) and **v1.0.1** (previous) with the `contracts-edge-1.1.0` pin, Alloy `1.2.0` paired Ferrum Edge **v1.2.0** (baseline) and **v1.1.1** (previous) with the `contracts-edge-1.2.0` pin, and Alloy `1.3.0` pairs Ferrum Edge **v1.3.0** (baseline) and **v1.2.1** (previous) with the `contracts-edge-1.3.0` pin. Coverage listed below describes the existing gates. Edge's broader protocol support, such as HTTP/3, gRPC, and mesh modes, does **not** imply Alloy support.
 
 The same pairing in machine-readable form is in [compatibility.json](compatibility.json).
 
@@ -8,11 +8,11 @@ The same pairing in machine-readable form is in [compatibility.json](compatibili
 
 | Item | Value |
 |---|---|
-| Alloy version | **1.2.0**, released as the annotated Git tag `v1.2.0` ([release notes](releases/v1.2.0.md)) |
+| Alloy version | **1.3.0**, released as the annotated Git tag `v1.3.0` ([release notes](releases/v1.3.0.md)) |
 | Distribution | Git tags, and crates.io from `v1.1.0` (the five library and CLI crates; `v1.0.0` shipped from Git only; [distribution decision](release.md#distribution-decision)) |
 | MSRV | Rust 1.94 |
-| Edge support window at release | v1.2.0 (baseline) and v1.1.1 (previous); 1.0-only support floor |
-| Edge contract pin at release | `contracts-edge-1.2.0` at `119cafd9bb306fb0bad461cd97b5189134538935` (signed tag object `96e98bc5935049d0175bcb95838042c555bc9994`) |
+| Edge support window at release | v1.3.0 (baseline) and v1.2.1 (previous); 1.0-only support floor |
+| Edge contract pin at release | `contracts-edge-1.3.0` at `33e9ca2d530faca2a30895f0fa1908b16701b23b` (signed tag object `f82b8ba1b1c327681c0698e83913bcee80da48f8`) |
 
 ## Ferrum Edge pairing
 

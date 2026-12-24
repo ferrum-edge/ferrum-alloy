@@ -5,7 +5,7 @@ From `v1.1.0`, Ferrum Alloy is published to crates.io (`cargo add ferrum-alloy`)
 ```toml
 [dependencies]
 # A release tag (1.0.0+) ...
-ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.2.0" }
+ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.3.0" }
 # ... or a commit.
 # ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", rev = "<commit>" }
 # Alloy does not re-export Axum or Tokio. Handlers and `main` use them directly.
@@ -20,8 +20,8 @@ Alloy 1.x is built on Axum 0.8, so keep `axum` on the `0.8` line. Cargo resolves
 ### With the CLI
 
 ```bash
-cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.2.0 ferrum-alloy-cli
-ferrum-alloy new orders-api --with openapi --alloy-tag v1.2.0
+cargo install --locked --git https://github.com/ferrum-edge/ferrum-alloy --tag v1.3.0 ferrum-alloy-cli
+ferrum-alloy new orders-api --with openapi --alloy-tag v1.3.0
 cd orders-api
 cargo test
 cargo run
@@ -139,7 +139,7 @@ Add only the telemetry crate and keep your runtime, subscriber, state, middlewar
 
 ```toml
 [dependencies]
-ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.2.0" }
+ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.3.0" }
 ```
 
 ```rust
