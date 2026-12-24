@@ -28,7 +28,6 @@ axum = ["dep:axum"]
 
 [dependencies]
 ferrum-alloy-telemetry = { workspace = true }
-ferrum-alloy-diagnostics = { workspace = true }
 http = { workspace = true }
 ipnet = { workspace = true }
 serde = { workspace = true }
@@ -42,6 +41,7 @@ axum = { workspace = true, optional = true }
 toml = { workspace = true, features = ["parse", "serde"] }
 
 [dev-dependencies]
+ferrum-alloy-diagnostics = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower = { workspace = true, features = ["util"] }
