@@ -11,8 +11,8 @@
 //!
 //! The adapter depends on the telemetry crate (for transport trust), never on
 //! the `ferrum-alloy` umbrella crate or on Edge's implementation. Only its
-//! tests use the diagnostics crate, to check that both name the same Edge
-//! contract.
+//! tests use the diagnostics crate, to check both against the pinned Edge
+//! contracts.
 
 pub mod agents;
 pub mod contract;

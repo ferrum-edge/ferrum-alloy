@@ -22,7 +22,8 @@ ferrum-alloy-telemetry     http/tower/tracing; optional axum, subscriber, x509, 
         ▲
 ferrum-alloy-edge          telemetry; optional axum (diagnostics in tests only)
         ▲ (feature `edge`)
-ferrum-alloy               AlloyApp, config, server, batteries (all optional features)
+ferrum-alloy               AlloyApp, config, server, batteries (all optional features);
+                           diagnostics with feature `diagnostics`
         ▲
 ferrum-alloy-cli           umbrella (no features) + edge + diagnostics
 ```
