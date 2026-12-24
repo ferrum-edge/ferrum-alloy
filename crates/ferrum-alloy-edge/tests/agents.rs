@@ -567,6 +567,15 @@ fn the_endpoint_stays_under_the_public_path_and_clear_of_operations() {
         &lint(&document, Some("/shop")),
         "paths./orders.get is served at \"/shop/orders\", inside the MCP endpoint",
     );
+    // Edge serves the key `/` at the public path as written.
+    document[X_FERRUM_MCP] = json!({ "endpoint": { "path": "/shop" } });
+    document["paths"]["/"] = json!({ "get": operation("root", Value::Null) });
+    for public_path in ["/shop", "/shop/"] {
+        assert_problem(
+            &lint(&document, Some(public_path)),
+            &format!("paths./.get is served at {public_path:?}, inside the MCP endpoint"),
+        );
+    }
     // The default endpoint is the public path plus `/mcp`.
     document[X_FERRUM_MCP] = json!(true);
     document["paths"]["/mcp/tools"] = json!({ "get": operation("tools", Value::Null) });

@@ -1592,10 +1592,10 @@ fn endpoint_problems<'a>(
                 return;
             }
             let spec_path = join_server_base_and_path(base, path);
-            // Edge composes the key `/` as the listen path alone; v1.2.0 keeps
-            // its trailing slash (Edge #7683), which claims the same scope.
+            // Edge composes the key `/` as the listen path as written, with
+            // its trailing slash if it has one (Edge #7683).
             let rest = if !prefix.is_empty() && spec_path == "/" {
-                ""
+                &public_path[prefix.len()..]
             } else {
                 spec_path.as_str()
             };
