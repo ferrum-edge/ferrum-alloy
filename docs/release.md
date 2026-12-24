@@ -144,7 +144,7 @@ Each crate declares an `include` list in its `Cargo.toml`: `src/`, its `README.m
 
 The four library crates set `[package.metadata.docs.rs]` with `all-features = true` (and `rustdoc-args = ["--cfg", "docsrs"]`), so docs.rs documents every optional integration rather than the default feature set, which is empty for `ferrum-alloy`. `ci/tests/test_docsrs_metadata.py` enforces this for every published library crate. The metadata takes effect from the next published version; only docs.rs itself shows the result, so after a release check that the feature-gated modules (for example `ferrum_alloy::jwt` and `ferrum_alloy_telemetry::otel`) are on docs.rs.
 
-The internal workspace dependencies carry `version = "1.2.0"` next to `path`, so that the packaged manifests contain a registry dependency on each sibling. Builds in this repository still use the path.
+The internal workspace dependencies carry `version = "1.3.0"` next to `path`, so that the packaged manifests contain a registry dependency on each sibling. Builds in this repository still use the path.
 
 ## Automated GitHub release workflow
 

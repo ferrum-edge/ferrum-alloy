@@ -107,7 +107,7 @@ name, role, or direction changed; every vendored fixture is byte-identical, and
 the local report `x-contract` `contracts_tag`/`contracts_commit` name the new
 pin.
 
-After Alloy `v1.2.0`, the repository adopted signed
+Between Alloy `v1.2.0` and `v1.3.0`, the repository adopted signed
 [`contracts-edge-1.2.1`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.1)
 at `3566db430163a24b4ec45b6f536f1d6592cdac85` (SSH-signed tag object `ea0cd2dd571993ca98b7afb4f8a3abbd1f999979`)
 paired with Ferrum Edge `v1.2.1` (`39f4422d16d24aac8e246648900b9c58b72f1d1d`,
@@ -119,7 +119,7 @@ meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
 gateway header entry changed; every vendored schema and fixture was
 byte-identical.
 
-The repository then adopted signed
+For Alloy `v1.3.0`, the repository adopted signed
 [`contracts-edge-1.3.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.3.0)
 at `33e9ca2d530faca2a30895f0fa1908b16701b23b` (SSH-signed tag object `f82b8ba1b1c327681c0698e83913bcee80da48f8`)
 paired with Ferrum Edge `v1.3.0` (`31b54427a73511f4702121b35bbc8f4b194f2718`,

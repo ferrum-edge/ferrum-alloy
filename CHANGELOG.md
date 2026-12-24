@@ -6,6 +6,90 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-24
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.3.0` and on crates.io (the five library and CLI crates). Release
+notes: [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.3.0` supports Ferrum Edge `v1.3.0`
+  (`31b54427a73511f4702121b35bbc8f4b194f2718`, the new contract baseline) and
+  `v1.2.1` (`39f4422d16d24aac8e246648900b9c58b72f1d1d`, the previous release),
+  with the `contracts-edge-1.3.0` pin. `v1.2.0` and `v1.1.1` leave the window,
+  and Ferrum Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI option, configuration
+  key or wire contract is removed or deprecated in this release.
+
+### Upgrade notes
+
+These requests, connections and documents are refused or read differently than
+in `1.2.0`. A configuration file that `1.2.0` accepts still loads, and every
+new setting is off by default.
+
+- **An HTTP/2 request body cut short with `NO_ERROR` fails the read.** When a
+  client resets the stream with that code before the end of the body, `1.2.0`
+  with Hyper 1.13.0 or older reported the end of the body. Hyper 1.13.1, now
+  required, reports an error. `Json` answers `400`, and a handler that reads
+  the body itself gets the error. Complete bodies are read as before. A client
+  that relied on the old behaviour must end its stream. A service that stays
+  on Alloy `1.2.0` gets the same change with `cargo update -p hyper`.
+- **`database.url` with a loopback host and another machine's address needs
+  TLS.** SQLx connects to `hostaddr` in the URL or, without one, to
+  `PGHOSTADDR` in the environment, not to the host. `1.2.0` looked only at the
+  host, took such a server for local and did not require TLS. Now an unset
+  `sslmode` or `sslmode=prefer` is raised to `require`, as for any other remote
+  server, and `disable` or `allow` logs the plaintext warning. If the server
+  has no TLS, add it, or set `sslmode=disable` explicitly.
+- **`hostaddr` and `PGHOSTADDR` win over a socket that nobody named.** With a
+  URL without a host, such as `postgres:///orders?hostaddr=192.0.2.10`, `1.2.0`
+  with SQLx 0.9.1 opened a PostgreSQL socket it found in one of the usual
+  directories. Alloy now connects to the address, and the TLS rule above
+  applies. To use the socket, name its directory in the URL
+  (`?host=/var/run/postgresql`) or in `PGHOST`.
+- **Only if your lockfile holds SQLx 0.9.0:** Alloy now requires 0.9.1, which
+  reads these differently.
+  - `hostaddr` in the URL no longer replaces the host name. `verify-full` checks
+    the certificate against the host name instead of the address, and the
+    password file is searched for the host name. A URL with a DNS host name, a
+    loopback `hostaddr` and no `sslmode` no longer counts as local, so it needs
+    TLS on the server or an explicit `sslmode=disable`.
+  - `PGHOSTADDR` now also applies to a URL that names a host; 0.9.0 ignored it
+    there. A value that is not an IP address is now ignored; 0.9.0 used it as
+    the host. Remove the variable, or set it to the address you mean.
+  - A migrations folder with a `.sql` file that is not named
+    `<version>_<description>.sql` is refused, and `sqlx::migrate!` no longer
+    compiles. 0.9.0 skipped the file. Move such scripts to another folder, and
+    leave applied migrations as they are.
+- **Only if your lockfile holds Hyper older than 1.13.0:** the update also
+  brings the fixes of Hyper 1.12.0 and 1.13.0
+  ([changelog](https://github.com/hyperium/hyper/blob/v1.13.1/CHANGELOG.md)).
+  Two can be seen by HTTP/1.1 clients. A `Connection: close` line now closes the
+  connection even if a later line says `keep-alive`. A response sent in one
+  piece that is shorter than the `Content-Length` the handler set now closes the
+  connection, where the client could wait for the rest. Set the right length,
+  or none.
+- **The checks on `servers` cover every document with agent tools
+  (`x-ferrum-mcp`).** `agents::lint` and `ferrum-alloy openapi export` skipped
+  them in an export without a manifest, and for `servers` lists that no
+  operation uses, and wrote documents that Ferrum Edge refuses. They now
+  refuse, in every list, a server URL over 2,048 bytes, as written or once its
+  variables are replaced; more than 16 MiB for all server URLs together; and a
+  variable default with `{`, `}`, `?` or `#`. The export, also with `--check`,
+  exits with 3 and names the place. Shorten the URL, or write the final value
+  as the default.
+- **`diagnostics.max_bytes` holds slightly fewer records.** The store counts
+  about 90 bytes more per record, so a store at its limit keeps about 6% fewer
+  small records. Raise the value if you need the old number.
+- **Set the new keys only once every instance and the CLI run `1.3.0`.** Older
+  releases refuse `database.ping_after_idle_ms`,
+  `auth.jwt.max_remembered_tokens` and their environment variables as unknown.
+  Remove them before you roll back.
+- **Ferrum Edge `v1.2.0` and `v1.1.1` are outside the support window.** Upgrade
+  the gateway to `v1.3.0` or `v1.2.1`. Generated Edge configuration names
+  `v1.3.0` in its header comment; the generated resources are unchanged.
+- **Finding rules have new versions:** `alloy.r001` is 4, `alloy.r007` is 6 and
+  `alloy.r009` is 2. Update anything that compares `rule_version`.
+
 ### Added
 
 - **`database.ping_after_idle_ms`**
@@ -15,10 +99,10 @@ under the [stability policy](docs/release.md#stability-policy).
   acquire. The default, `0`, pings on every acquire as before. `1000` is
   recommended; a dead connection handed out without a ping then fails the query
   that picks it up (see
-  [configuration](docs/configuration.md#database-feature-postgres)).
-- The `alloy.toml` that `ferrum-alloy new --with postgres` writes suggests
-  `ping_after_idle_ms = 1000`, commented out.
-- `auth.jwt.max_remembered_tokens`
+  [configuration](docs/configuration.md#database-feature-postgres)). The
+  `alloy.toml` that `ferrum-alloy new --with postgres` writes suggests it,
+  commented out.
+- **`auth.jwt.max_remembered_tokens`**
   (`FERRUM_ALLOY_JWT_MAX_REMEMBERED_TOKENS`) lets JWT verification (`jwt`)
   remember verified tokens, so that a token in repeated use needs no signature
   check on every request. **It is off by default (`0`)**: every request is
@@ -27,10 +111,11 @@ under the [stability policy](docs/release.md#stability-policy).
   - An accepted token can be remembered once it is used again, by its SHA-256
     digest and only for the key set that verified it. Key-set freshness and
     refreshes, `exp`, `nbf` and the authorizer still apply to every request.
-  - In a benchmark that repeats one token on hosted CI runners, verification
-    took 2 to 4 µs instead of about 55 to 90 µs for RS256, 145 to 305 µs for
-    ES256 and 35 to 50 µs for EdDSA. A token seen for the first time costs
-    slightly more than with the setting off.
+  - In benchmarks on hosted CI runners, an endpoint that does almost nothing
+    else used 81% to 82% less service CPU per request for one repeated RS256
+    token, 92% less for ES256 and 68% to 73% less for EdDSA. With tokens that
+    were never found again, it used up to about 1.4% more than with the setting
+    off.
   - The claims of remembered tokens stay in process memory until another
     token takes their place or the key set is refreshed. Leave it off if that
     is not acceptable, or if your application installs its own `jsonwebtoken`
@@ -39,53 +124,10 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Changed
 
-- CI, releases and the demo image build with Rust 1.100.1 (was 1.98.1). The
-  MSRV stays 1.94.
-- **JSON logs scan for characters to escape a word at a time.** Field
-  names, values, targets, and span names are checked eight bytes at once
-  instead of one. The log lines are unchanged.
-- **Fewer allocations per request.** In the benchmark's small `GET` over a
-  kept-alive connection, `AlloyApp`'s defaults make 13 fewer heap allocations
-  per HTTP/1.1 request (48 to 35, 15 of them without Alloy) and 14 fewer over
-  h2c. Its limit and normalization layers no longer box their futures, an empty
-  request body is no longer wrapped, and the request id, route label and span
-  name are shared instead of copied. The public services in `limits` and
-  `normalize` keep their boxed future types, and the body limit still counts
-  every body that has not ended, whatever length it reports. The diagnostics
-  store charges a request id by the length of its text, and about 90 bytes more
-  per record for its larger handle, so a store at its `max_bytes` keeps about 6%
-  fewer small records. Measurements:
-  [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
-- `postgres::readiness` acquires again and retries its `SELECT 1` when a reused
-  connection returns a connection error, so a dead connection alone no longer
-  reports a reachable database not ready. An error on a connection opened for
-  the check is final. In a pool that `postgres::connect` did not build, the
-  check cannot tell the two apart and retries at most as often as the pool had
-  idle connections when it started. This applies whatever
-  `ping_after_idle_ms` is. `health.check_timeout_ms` still
-  bounds the whole check.
-- The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
-  finds a notification on a connection where `LISTEN` was run, and a nonzero
-  `ping_after_idle_ms` would expose that more often. **Upgrade notes:** only for
-  a service whose lockfile still has 0.9.0.
-  - SQLx 0.9.1 keeps the host name when `hostaddr` is set, where 0.9.0 replaced
-    it. A URL with a DNS host name, a loopback `hostaddr` and no `sslmode`
-    therefore no longer counts as local and needs TLS on the server, or an
-    explicit `sslmode=disable`.
-  - SQLx 0.9.1 refuses to embed a migrations folder that holds a `.sql` file not
-    named `<version>_<description>.sql`, where 0.9.0 skipped it. The project
-    then no longer compiles. Move such scripts to another folder, and leave
-    applied migrations as they are.
-- `jwt` now depends on `ring` directly, which it already used through
-  `http-client`.
-- `ferrum-alloy-edge` no longer depends on `ferrum-alloy-diagnostics`, which
-  only its tests use. Its public API is unchanged.
-- Moved the Ferrum Edge support window to `v1.3.0`
-  (`31b54427a73511f4702121b35bbc8f4b194f2718`, the contract baseline) and
-  `v1.2.1` (previous); `v1.2.0` and `v1.1.1` leave the window. The demo stack,
-  the generated configuration headers and `contract::EDGE_RELEASE` follow the
-  new baseline. A static re-audit of `v1.2.0..v1.3.0` found no change to any
-  `X-Gateway-Error` token or meaning, gateway header, span attribute,
+- Moved the Ferrum Edge support window to `v1.3.0` and `v1.2.1` (above). The
+  demo stack, the generated configuration headers and `contract::EDGE_RELEASE`
+  follow the new baseline. A static re-audit of `v1.2.0..v1.3.0` found no change
+  to any `X-Gateway-Error` token or meaning, gateway header, span attribute,
   request-ID grammar, rejection phase or exported field
   ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
 - Edge `v1.3.0` uses two error classes in more cases, and Alloy's explanations
@@ -106,34 +148,46 @@ under the [stability policy](docs/release.md#stability-policy).
   and the error names the path to serve instead. An agent tool for the exported
   route needs Ferrum Edge v1.2.0 or newer; older `1.x` releases, outside the
   support window, read its key `/` as `/api`.
+- `postgres::readiness` acquires again and retries its `SELECT 1` when a reused
+  connection returns a connection error, so a dead connection alone no longer
+  reports a reachable database not ready. An error on a connection opened for
+  the check is final. In a pool that `postgres::connect` did not build, the
+  check cannot tell the two apart and retries at most as often as the pool had
+  idle connections when it started. This applies whatever
+  `ping_after_idle_ms` is. `health.check_timeout_ms` still
+  bounds the whole check.
+- **Fewer allocations per request.** In the benchmark's small `GET` over a
+  kept-alive connection, `AlloyApp`'s defaults make 13 fewer heap allocations
+  per HTTP/1.1 request (48 to 35, 15 of them without Alloy) and 14 fewer over
+  h2c. Its limit and normalization layers no longer box their futures, an empty
+  request body is no longer wrapped, and the request id, route label and span
+  name are shared instead of copied. The public services in `limits` and
+  `normalize` keep their boxed future types, and the body limit still counts
+  every body that has not ended, whatever length it reports. Measurements:
+  [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
+- **JSON logs scan for characters to escape a word at a time.** Field
+  names, values, targets, and span names are checked eight bytes at once
+  instead of one. The log lines are unchanged.
+- The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
+  finds a notification on a connection where `LISTEN` was run, and a nonzero
+  `ping_after_idle_ms` would expose that more often.
+- CI, releases and the demo image build with Rust 1.100.1 (was 1.98.1).
+- `jwt` now depends on `ring` directly, which it already used through
+  `http-client`.
+- `ferrum-alloy-edge` no longer depends on `ferrum-alloy-diagnostics`, which
+  only its tests use. Its public API is unchanged.
 
 ### Fixed
 
 - An HTTP/2 request body that the client cuts short by resetting the stream with
-  `NO_ERROR` now fails the read. Hyper 1.13.0 and older reported it as the end of
-  the body, so a handler could take the part that had arrived for the complete
-  body, whatever `Content-Length` declared. `Json` answers `400`, as for any
-  other body it cannot read. A reset after the end of the stream still leaves the
-  body complete. Alloy now requires Hyper 1.13.1. **Upgrade note:** a service on
-  Alloy 1.2.0 gets the same fix with `cargo update -p hyper`.
-- `postgres::connect` no longer treats a remote server as local when the URL has
-  a loopback host but `hostaddr` in the URL, or `PGHOSTADDR` in the environment,
-  names another machine (#416). SQLx connects to that address, so a server that
-  declined TLS got a plaintext session without a warning. **Upgrade note:** with
-  such a configuration, an unset `sslmode` or `sslmode=prefer` is now raised to
-  `require`. If the server has no TLS, add it, or set `sslmode=disable`
-  explicitly.
-- `postgres::connect` no longer opens a local Unix socket in place of the
-  address that `hostaddr` or `PGHOSTADDR` names. With SQLx 0.9.1 this happened to
-  a URL without a host, such as `postgres:///orders?hostaddr=192.0.2.10`, on a
-  machine with a PostgreSQL socket in one of the usual directories. A socket that
-  the URL or `PGHOST` names still wins.
-- `agents::lint` and `ferrum-alloy openapi export` apply the limits on server
-  URLs (2,048 bytes each, 16 MiB together) to every document that enables
-  `x-ferrum-mcp`. They skipped them without a manifest, and for a Path Item's
-  `servers` that every operation overrides, and wrote a document that Ferrum Edge
-  refuses. **Upgrade note:** such an export now exits with 3; shorten the URL it
-  names.
+  `NO_ERROR` now fails the read, whatever `Content-Length` declared, instead of
+  looking like a complete body. Alloy requires Hyper 1.13.1 for it.
+- `postgres::connect` decides whether a server is local by the address SQLx
+  connects to as well as by the host (#416), and no longer opens a local Unix
+  socket in place of the address that `hostaddr` or `PGHOSTADDR` names. A socket
+  that the URL or `PGHOST` names still wins.
+- `agents::lint` and `ferrum-alloy openapi export` apply the checks on `servers`
+  to every document that enables `x-ferrum-mcp`.
 - A handler future that panics is dropped before the panic response is sent. In
   a build with `diagnostics` alone, the report of a `HEAD` request to such a
   handler lacked its cancelled operation, and a permit or a pooled connection
@@ -142,7 +196,7 @@ under the [stability policy](docs/release.md#stability-policy).
   longer says that the gateway got no connection, since Ferrum Edge also sends
   the token when a connected backend refuses the request unprocessed or closes
   the connection before the request is sent. Rules `alloy.r001` and
-  `alloy.r009` have new versions, 4 and 2: Alloy `v1.2.0` recognized more
+  `alloy.r009` have new versions because Alloy `v1.2.0` recognized more
   rejection phases and error classes under the old ones.
 - `ferrum-alloy openapi export` names the public path with its trailing `/` when
   it refuses a root route under a `public_path` such as `/api/`, and so does
