@@ -85,9 +85,9 @@ diagnostic-finding, diagnostic-ref, and service-manifest fixtures. Relative to
 the prior `contracts-edge-1.2.0` pin (`119cafd9bb306fb0bad461cd97b5189134538935`,
 Edge `v1.2.0`, Alloy `v1.2.0`), only the three vocabularies changed, in their
 Edge provenance `ref`/`commit`, `edge_release` and the version numbers and
-commits in `main_branch_delta` and note text. No `X-Gateway-Error` token, token
-meaning, `ErrorClass`, `x-ferrum-mcp` admission constant, or gateway header
-entry changed, and every vendored schema and fixture is byte-identical.
+commits in `main_branch_delta`. No `X-Gateway-Error` token, token meaning,
+`ErrorClass`, `x-ferrum-mcp` admission constant, or gateway header entry
+changed, and every vendored schema and fixture is byte-identical.
 The `contracts-edge-1.2.0` adoption (Alloy `v1.2.0`) moved from the
 `contracts-edge-1.1.1` pin (`10dd907b8051372b69cac1e699ba6bada4ac8688`,
 Edge `v1.1.1`): `vocabularies/gateway-errors.json` added the `ErrorClass` values
