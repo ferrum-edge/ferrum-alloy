@@ -1156,6 +1156,7 @@ fn newer_minor_version_preserves_unknown_fields_without_interpreting_them() {
         "that TLS failed",
         "that the service is down",
         "that the backend refused or failed the connection: the gateway's own limits or egress policy can refuse first",
+        "that no connection was made: a connected backend can refuse the request unprocessed or close the connection before it is sent",
     ] {
         assert!(
             finding.does_not_prove.iter().any(|d| d == claim),
@@ -1164,6 +1165,12 @@ fn newer_minor_version_preserves_unknown_fields_without_interpreting_them() {
     }
     // Edge v1.2.0 also sends this token for its own refusals before a dial.
     assert!(finding.explanation.contains("egress policy"));
+    // Edge class `connection_pool_error`: the backend closed a new connection first.
+    assert!(
+        finding
+            .explanation
+            .contains("closed the connection before the request was sent")
+    );
     assert_eq!(finding.scope, SourceScope::GatewayToUpstream);
 }
 

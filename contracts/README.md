@@ -2,17 +2,17 @@
 
 | Path | Contract | Status |
 |---|---|---|
-| `diagnostics/diagnostic-report.v1.schema.json` | `ferrum.diagnostic_report` v1, JSON Schema 2020-12 | Implemented by `ferrum-alloy-diagnostics`; vendored and pinned from `contracts-edge-1.2.1` under `ferrum-contracts/`; shared status **EXISTING**/implemented with root's accepted unchanged v1 freeze. Anvil's read-only importer is merged and qualified in [#312](https://github.com/ferrum-edge/ferrum-anvil/pull/312). |
-| `ferrum-contracts/schemas/diagnostic-ref/v1.schema.json` | `ferrum.diagnostic_ref` v1, JSON Schema 2020-12 | Vendored and pinned from `contracts-edge-1.2.1` (byte-identical to earlier v1 freezes); Alloy validates and binds authenticated lookup records per ADR 0009 |
-| `ferrum-contracts/fixtures/diagnostic-ref/{valid,invalid}/*.json` | Ten selected released lookup record fixtures | Byte-exact from `contracts-edge-1.2.1`; parser, binding, and hosted HTTP fixture tests |
-| `ferrum-contracts/fixtures/service-manifest/{valid,invalid}/*.json` | The shared `ferrum.service_manifest` v1 fixtures | Byte-exact from `contracts-edge-1.2.1`; `pinned_service_manifest_fixtures_match_validate` in `crates/ferrum-alloy-edge/tests/pairing.rs` requires `ServiceManifest` to accept every valid fixture and refuse every invalid one. |
-| `ferrum-contracts/vocabularies/mcp-openapi-bridge.json` | Edge `x-ferrum-mcp` OpenAPI-to-MCP bridge admission vocabulary (`schemas/vocabulary-mcp-openapi-bridge/v1.schema.json` and fixtures) | Byte-exact from `contracts-edge-1.2.1`; `mcp_openapi_bridge_constants_match_the_pinned_vocabulary` in `crates/ferrum-alloy-edge/tests/pairing.rs` checks Alloy's copied constants in `crates/ferrum-alloy-edge/src/agents.rs` against it. |
+| `diagnostics/diagnostic-report.v1.schema.json` | `ferrum.diagnostic_report` v1, JSON Schema 2020-12 | Implemented by `ferrum-alloy-diagnostics`; vendored and pinned from `contracts-edge-1.3.0` under `ferrum-contracts/`; shared status **EXISTING**/implemented with root's accepted unchanged v1 freeze. Anvil's read-only importer is merged and qualified in [#312](https://github.com/ferrum-edge/ferrum-anvil/pull/312). |
+| `ferrum-contracts/schemas/diagnostic-ref/v1.schema.json` | `ferrum.diagnostic_ref` v1, JSON Schema 2020-12 | Vendored and pinned from `contracts-edge-1.3.0` (byte-identical to earlier v1 freezes); Alloy validates and binds authenticated lookup records per ADR 0009 |
+| `ferrum-contracts/fixtures/diagnostic-ref/{valid,invalid}/*.json` | Ten selected released lookup record fixtures | Byte-exact from `contracts-edge-1.3.0`; parser, binding, and hosted HTTP fixture tests |
+| `ferrum-contracts/fixtures/service-manifest/{valid,invalid}/*.json` | The shared `ferrum.service_manifest` v1 fixtures | Byte-exact from `contracts-edge-1.3.0`; `pinned_service_manifest_fixtures_match_validate` in `crates/ferrum-alloy-edge/tests/pairing.rs` requires `ServiceManifest` to accept every valid fixture and refuse every invalid one. |
+| `ferrum-contracts/vocabularies/mcp-openapi-bridge.json` | Edge `x-ferrum-mcp` OpenAPI-to-MCP bridge admission vocabulary (`schemas/vocabulary-mcp-openapi-bridge/v1.schema.json` and fixtures) | Byte-exact from `contracts-edge-1.3.0`; `mcp_openapi_bridge_constants_match_the_pinned_vocabulary` in `crates/ferrum-alloy-edge/tests/pairing.rs` checks Alloy's copied constants in `crates/ferrum-alloy-edge/src/agents.rs` against it. |
 | `fixtures/reports/*.json` | Reports exercising rules r001–r004, r006, and r007 (including an observed Ferrum Edge diagnostic reference), a forged `verified` claim, a newer minor version (1.1), and an unsupported major version (2.0) | Used by `crates/ferrum-alloy-diagnostics/tests` and the CLI tests; `fixtures/reports/gateway-diagnostic-ref.json` is a candidate for upstreaming to ferrum-contracts |
 | `fixtures/reports/*.expected.txt` | Deterministic rendering snapshots | Regenerate with `UPDATE_SNAPSHOTS=1` and review the diff |
 | `fixtures/otlp/*.jsonl` | OTLP/JSON trace exports (Collector `file` exporter format) with Ferrum Edge and Alloy spans | Importer tests |
 | `fixtures/manifests/*.toml` | `ferrum.service_manifest` v1 examples | **EXISTING**/implemented with root's accepted unchanged v1 freeze published in `contracts-edge-0.9.11`; fixture comments retain historical PROPOSED text. Foundry [#540](https://github.com/ferrum-edge/ferrum-foundry/pull/540) and Nexus [#519](https://github.com/ferrum-edge/ferrum-nexus/pull/519) have merged, qualified authenticated previews as of 2026-10-04. |
-| `fixtures/manifests/*.edge.yaml` | Generated Ferrum Edge file-mode configuration | Snapshots; regenerate with `UPDATE_SNAPSHOTS=1` in hosted CI. CI validates `plain-http.edge.yaml` and `minimal.edge.yaml` (no `gateway.otel_endpoint`, so its `otel_tracing` plugin is propagation-only) with `ferrum-edge validate` on every supported Edge release (`v1.2.1` and `v1.2.0`), and serves `minimal.edge.yaml` in front of a header-echo backend to check that a caller's `traceparent`/`tracestate` never reach it. `orders-api.toml` and its snapshot export to `https://otel-collector:4318`. |
-| `fixtures/openapi/orders-api.{toml,input.json}` | A manifest with the `[agents]` section and a utoipa-style document declaring agent tools (`x-ferrum-mcp`) | `[agents]` is included in the shared service-manifest schema; the extension is validated against supported Edge `1.x` releases (`v1.2.1` and `v1.2.0`) |
+| `fixtures/manifests/*.edge.yaml` | Generated Ferrum Edge file-mode configuration | Snapshots; regenerate with `UPDATE_SNAPSHOTS=1` in hosted CI. CI validates `plain-http.edge.yaml` and `minimal.edge.yaml` (no `gateway.otel_endpoint`, so its `otel_tracing` plugin is propagation-only) with `ferrum-edge validate` on every supported Edge release (`v1.3.0` and `v1.2.1`), and serves `minimal.edge.yaml` in front of a header-echo backend to check that a caller's `traceparent`/`tracestate` never reach it. `orders-api.toml` and its snapshot export to `https://otel-collector:4318`. |
+| `fixtures/openapi/orders-api.{toml,input.json}` | A manifest with the `[agents]` section and a utoipa-style document declaring agent tools (`x-ferrum-mcp`) | `[agents]` is included in the shared service-manifest schema; the extension is validated against supported Edge `1.x` releases (`v1.3.0` and `v1.2.1`) |
 | `fixtures/openapi/orders-api.openapi.json` | What `openapi export` writes for them | Snapshot; regenerate with `UPDATE_SNAPSHOTS=1`. CI submits it to the real `POST /api-specs` on every supported Edge release (`edge-config` job). |
 
 A parity test (`crates/ferrum-alloy-diagnostics/tests/schema_parity.rs`) fails when the Rust enums and the JSON Schema disagree.
@@ -33,9 +33,9 @@ plain text with `tag`, `commit` and `edge_version` lines, then one
 `ferrum-contracts/` and sorted byte by byte (`sha256sum -c` checks it from that
 directory). The pairing test parses it strictly by line position and runs every
 required check (strict parse, headers, sorted unique rows, tree equality with
-no symbolic links, content hashes). The pin is `contracts-edge-1.2.1` at
-`3566db430163a24b4ec45b6f536f1d6592cdac85` (SSH-signed tag object
-`ea0cd2dd571993ca98b7afb4f8a3abbd1f999979`, 35 pinned files). Both shared v1
+no symbolic links, content hashes). The pin is `contracts-edge-1.3.0` at
+`33e9ca2d530faca2a30895f0fa1908b16701b23b` (SSH-signed tag object
+`f82b8ba1b1c327681c0698e83913bcee80da48f8`, 35 pinned files). Both shared v1
 contracts are EXISTING/implemented; both the canonical provenance and Alloy's
 own copy (`diagnostics/diagnostic-report.v1.schema.json`) record
 `availability: released` (`v0.1.0`, `c949978d7e90be33bac6a16e23744bcdd4ee3924`)
@@ -68,7 +68,7 @@ recorded pinned meanings.
 Outside `$id` and `x-contract`, the adopted `diagnostic-report` v1 wire schema
 is unchanged from the original `contracts-edge-0.9.11` freeze (including all
 descriptions and historical PROPOSED/incomplete-import wording); `contracts-edge-1.0.1`
-(unchanged in `contracts-edge-1.1.0`, `contracts-edge-1.1.1`, `contracts-edge-1.2.0` and `contracts-edge-1.2.1`) updates `x-contract` provenance and publication metadata to reflect Alloy's
+(unchanged in `contracts-edge-1.1.0`, `contracts-edge-1.1.1`, `contracts-edge-1.2.0`, `contracts-edge-1.2.1` and `contracts-edge-1.3.0`) updates `x-contract` provenance and publication metadata to reflect Alloy's
 `v0.1.0` release while preserving `coordinated_release.contracts_tag = "contracts-edge-0.9.11"`,
 and local `contracts_tag`/`contracts_commit` track this adoption. All 12
 diagnostic fixtures remain byte-identical. Canonical deployment schemas and
@@ -76,18 +76,22 @@ fixtures are outside Alloy's adoption scope and grant Alloy no deployment
 capability. Never rewrite canonical-owned bytes or weaken full schema parity
 outside `$id`/`x-contract`. This adoption updates the pin and local metadata
 together. The current
-[contracts-edge-1.2.1 release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.1)
-pins Ferrum Edge `v1.2.1` (`39f4422d16d24aac8e246648900b9c58b72f1d1d`) across 35
+[contracts-edge-1.3.0 release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.3.0)
+pins Ferrum Edge `v1.3.0` (`31b54427a73511f4702121b35bbc8f4b194f2718`) across 35
 vendored files: the two gateway vocabularies, the `mcp-openapi-bridge`
 vocabulary with its schema and four fixtures, the `diagnostic-ref`,
 `diagnostic-report`, and `service-manifest` v1 schemas, and the 24 shared
 diagnostic-finding, diagnostic-ref, and service-manifest fixtures. Relative to
-the prior `contracts-edge-1.2.0` pin (`119cafd9bb306fb0bad461cd97b5189134538935`,
-Edge `v1.2.0`, Alloy `v1.2.0`), only the three vocabularies changed, in their
-Edge provenance `ref`/`commit`, `edge_release` and the version numbers and
-commits in `main_branch_delta`. No `X-Gateway-Error` token, token meaning,
-`ErrorClass`, `x-ferrum-mcp` admission constant, or gateway header entry
-changed, and every vendored schema and fixture is byte-identical.
+the prior `contracts-edge-1.2.1` pin (`3566db430163a24b4ec45b6f536f1d6592cdac85`,
+Edge `v1.2.1`), only the three vocabularies changed. `gateway-errors.json`
+widens the meanings of the `ErrorClass` values `protocol_error` and
+`connection_pool_error` (Edge #8244) and extends its notes; all three move their
+Edge provenance `ref`/`commit` and `edge_release`, and the two gateway
+vocabularies their `main_branch_delta`. No `X-Gateway-Error` token, token
+meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or gateway
+header entry changed, and every vendored schema and fixture is byte-identical.
+The `contracts-edge-1.2.1` adoption (after Alloy `v1.2.0`) moved from the
+`contracts-edge-1.2.0` pin and changed only Edge provenance and version numbers.
 The `contracts-edge-1.2.0` adoption (Alloy `v1.2.0`) moved from the
 `contracts-edge-1.1.1` pin (`10dd907b8051372b69cac1e699ba6bada4ac8688`,
 Edge `v1.1.1`): `vocabularies/gateway-errors.json` added the `ErrorClass` values
@@ -120,7 +124,7 @@ ferrum-contracts publishes `schemas/service-manifest/v1.schema.json` (EXISTING/i
 transcribed from `manifest.rs`, with `additionalProperties: false` at the top
 level. The shared schema includes the optional `[agents]` section (`enabled`,
 `endpoint_path`, `namespace`). Alloy vendors it byte-exact from
-`contracts-edge-1.2.1` at
+`contracts-edge-1.3.0` at
 `ferrum-contracts/schemas/service-manifest/v1.schema.json` (listed in the PIN).
 `every_accepted_otel_endpoint_validates_against_service_manifest_v1` in
 `crates/ferrum-alloy-edge/tests/export.rs` runs every `gateway.otel_endpoint`

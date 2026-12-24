@@ -87,8 +87,8 @@ rolls to v0.9.11/v0.9.10 and requires fresh hosted pairing and HTTP fixture chec
 The 2026-10-05 adoption pins `contracts-edge-0.9.12` at
 `31f0a21d707795be293d15837c2f77c3d84219d8`. The lookup schema refreshes only
 Edge source provenance; its constraints and ten fixture payloads are unchanged.
-The current baseline is Ferrum Edge `v1.2.1` (`edge_support.tested` in
-[compatibility.json](../compatibility.json)) with the `contracts-edge-1.2.1`
+The current baseline is Ferrum Edge `v1.3.0` (`edge_support.tested` in
+[compatibility.json](../compatibility.json)) with the `contracts-edge-1.3.0`
 pin (see [compatibility](../compatibility.md)); that pin keeps the lookup
 schema and its ten fixtures byte-identical. From `v1.2.0`, Edge writes
 `created_at` and `expires_at` with 0, 3, 6 or 9 fractional digits (up to

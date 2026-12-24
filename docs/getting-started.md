@@ -267,7 +267,7 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
 
    Build with `features = ["tls", "edge"]`, and add `"otel"` for trace export. Handlers can take `Option<ferrum_alloy::edge::GatewayContext>` for Edge's authenticated consumer.
 
-3. `examples/edge-observability` runs Edge v1.2.1 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
+3. `examples/edge-observability` runs Edge v1.3.0 (the contract baseline; set `EDGE_IMAGE` to another release in [compatibility.json](compatibility.json) when testing multiple supported releases), Alloy, and an OpenTelemetry Collector together (Edge exports to the Collector over TLS; see [compatibility](compatibility.md#topology-tested-end-to-end)):
 
    ```bash
    docker compose -f examples/edge-observability/compose.yaml up -d --build
