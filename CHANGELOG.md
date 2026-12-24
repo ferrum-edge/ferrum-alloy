@@ -98,12 +98,24 @@ under the [stability policy](docs/release.md#stability-policy).
 - Adopted `contracts-edge-1.3.0` across the same 35 pinned files. Only the
   three Edge vocabularies changed: the meanings of these two classes, notes,
   Edge provenance and version numbers.
-- The error `openapi export` gives for the root route of a public path that
-  ends in `/` no longer names the supported releases. What it refuses is
-  unchanged.
+- `ferrum-alloy openapi export` exports the root route of an `api.public_path`
+  that ends in `/` with `api.strip_public_path = false` as the key `/`; it
+  refused it before. With `public_path = "/api/"` and `service_base_path =
+  "/internal/"` that is `/internal/api/`. The route without the trailing `/`
+  (`/internal/api`) is still refused, because Ferrum Edge answers 404 for `/api`,
+  and the error names the path to serve instead. An agent tool for the exported
+  route needs Ferrum Edge v1.2.0 or newer; older `1.x` releases, outside the
+  support window, read its key `/` as `/api`.
 
 ### Fixed
 
+- An HTTP/2 request body that the client cuts short by resetting the stream with
+  `NO_ERROR` now fails the read. Hyper 1.13.0 and older reported it as the end of
+  the body, so a handler could take the part that had arrived for the complete
+  body, whatever `Content-Length` declared. `Json` answers `400`, as for any
+  other body it cannot read. A reset after the end of the stream still leaves the
+  body complete. Alloy now requires Hyper 1.13.1. **Upgrade note:** a service on
+  Alloy 1.2.0 gets the same fix with `cargo update -p hyper`.
 - `postgres::connect` no longer treats a remote server as local when the URL has
   a loopback host but `hostaddr` in the URL, or `PGHOSTADDR` in the environment,
   names another machine (#416). SQLx connects to that address, so a server that
@@ -133,7 +145,8 @@ under the [stability policy](docs/release.md#stability-policy).
   `alloy.r009` have new versions, 4 and 2: Alloy `v1.2.0` recognized more
   rejection phases and error classes under the old ones.
 - `ferrum-alloy openapi export` names the public path with its trailing `/` when
-  it refuses a root route under a `public_path` such as `/api/`, as the supported
+  it refuses a root route under a `public_path` such as `/api/`, and so does
+  `agents::lint` when that route is inside the MCP endpoint, as the supported
   Ferrum Edge releases compose it.
 - GitHub release pages: relative links in the release notes now point to the
   files at the release tag.

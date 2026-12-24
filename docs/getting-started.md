@@ -225,15 +225,21 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `/items`. An operation path outside that prefix can never be reached through Edge, so it fails
    the export (exit 3) and is named in the error. Edge composes the root key `/` as the public
    path itself, so of the bare prefix and the prefix with a trailing slash
-   (`/internal/public` and `/internal/public/` above) only the bare one can be exported; the other
-   fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
-   Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`
-   (with `service_base_path = "/internal/"`, `GET /internal/` is exported and `GET /internal`
-   fails). A non-root `public_path` that ends in `/`, such as `/api/`, with stripping disabled
-   has no exportable root route at all: Edge routes only `/api/` and below, answering 404 for
-   `/api`, and no key composes `/api/` on every Edge `1.x` release (from v1.2.0 Edge composes `/` as
-   `/api/` there, before as `/api`), so both `/api` and `/api/` fail the export. Remove the
-   trailing `/` from `public_path`, or give the operation a path below it.
+   (`/internal/public` and `/internal/public/` above) only one can be exported as `/`; the other
+   fails the export too. It is the bare one, except with stripping disabled and a `public_path`
+   that ends in `/`. Edge then forwards that path with its `/`, and answers 404 for it without
+   the `/`:
+
+   | `public_path` | `service_base_path` | `strip_public_path` | Exported as `/` | Refused |
+   |---|---|---|---|---|
+   | `/public` | `/internal/` | `false` | `/internal/public` | `/internal/public/` |
+   | `/public/` | `/internal/` | `false` | `/internal/public/` | `/internal/public` |
+   | `/` | `/internal/` | `false` | `/internal/` | `/internal` |
+   | any | `/internal/` | `true` | `/internal` | `/internal/` |
+
+   To export the bare route of a `public_path` such as `/public/`, remove its trailing `/`.
+   An agent tool for the root route of such a path needs Ferrum Edge v1.2.0 or newer: older `1.x`
+   releases, outside the support window, read its key `/` as `/public`.
 
    Path Item and operation `servers` replace the root `servers`, so they would send clients
    around the public path. An override that restates the document's root `servers` (or `/` when

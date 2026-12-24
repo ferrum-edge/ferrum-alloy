@@ -250,46 +250,36 @@ fn normalize_paths(
     let mut renamed = BTreeMap::new();
     let mut unreachable = Vec::new();
     let slash_root = format!("{prefix}/");
-    // Edge composes the key `/` as the listen path as written
-    // (`extract_mcp_bridge_operations`; before v1.2.0 without its trailing
-    // slash). So `/` reaches exactly one of the bare prefix and the prefix
-    // with a slash, and the other has no key: refused rather than exported as
-    // a key Edge forwards to a different route (sol F2).
-    let listen = manifest.api.public_path.trim_end_matches('/');
-    // A root listen path `/` with stripping removes its one byte (Edge's
-    // `matched_prefix_len`), so `/` reaches the bare prefix there too; only a
-    // root listen path without stripping forwards `/` whole (round 2 dsf F1).
-    let root_target = if !listen.is_empty() || manifest.api.strip_public_path {
-        prefix.as_str()
-    } else {
+    // Edge composes the key `/` as the listen path as written (agent tools
+    // since v1.2.0, Edge #7683). Stripping removes all of it, which leaves the
+    // bare prefix. Without stripping it is forwarded whole, so a listen path
+    // that ends in `/`, the root included, reaches the slash-suffixed prefix;
+    // Edge answers 404 for it without the slash (`find_prefix_match_indexed`).
+    // The other spelling has no key, so it is refused rather than exported as
+    // one that Edge forwards to a different route.
+    let slash_listen = !manifest.api.strip_public_path && manifest.api.public_path.ends_with('/');
+    let root_target = if slash_listen {
         slash_root.as_str()
+    } else {
+        prefix.as_str()
     };
-    // A slash-suffixed listen path such as `/api/` is a literal route
-    // prefix: Edge routes `/api/` and below, and answers 404 for the bare
-    // `/api` without contacting the service (`find_prefix_match_indexed`).
-    // Without stripping, Edge forwards the whole request path, so the bare
-    // prefix is never reached, and the slash-suffixed one is reached only
-    // as `/api/`, which no key names on every Edge 1.x release: before
-    // v1.2.0 Edge composes `/` as `/api`, from v1.2.0 as `/api/` (Edge #7683). Neither root
-    // route can be exported (#389).
-    let slash_listen = !listen.is_empty()
-        && manifest.api.public_path.ends_with('/')
-        && !manifest.api.strip_public_path;
     for (path, operations) in std::mem::take(paths) {
         // Keys that are not paths are specification extensions (`x-`).
         let normalized = if !path.starts_with('/') {
             path.clone()
         } else if path == prefix || path == slash_root {
-            if slash_listen {
-                return Err(CliError::Invalid(format!(
-                    "OpenAPI path {path:?} cannot be exported: api.public_path {public:?} ends with '/' and strip_public_path = false, so Ferrum Edge answers 404 for {listen:?} and forwards {public:?} itself to {slash_root:?}, but Ferrum Edge before v1.2.0 composes the key \"/\" as {listen:?}, so no key reaches the public path's root on every 1.x release. Remove the trailing '/' from api.public_path (then {listen:?} is forwarded to {prefix:?}), or serve the operation at a path below {slash_root:?}",
-                    public = manifest.api.public_path,
-                )));
-            }
             if root_target != path {
+                let public = &manifest.api.public_path;
+                let listen = public.trim_end_matches('/');
+                let without_slash = if slash_listen && !listen.is_empty() {
+                    format!(
+                        ", or remove the trailing '/' from api.public_path, so that {listen:?} is forwarded to {prefix:?}"
+                    )
+                } else {
+                    String::new()
+                };
                 return Err(CliError::Invalid(format!(
-                    "OpenAPI path {path:?} cannot be exported: only the key \"/\" names the public path's root, and Ferrum Edge composes it as {public:?} and forwards it to {root_target:?}. Serve the operation at that path instead",
-                    public = manifest.api.public_path,
+                    "OpenAPI path {path:?} cannot be exported: only the key \"/\" names the public path's root, and Ferrum Edge composes it as {public:?} and forwards it to {root_target:?}. Serve the operation at that path instead{without_slash}"
                 )));
             }
             "/".to_owned()

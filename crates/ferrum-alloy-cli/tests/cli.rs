@@ -2689,8 +2689,8 @@ fn export_paths(
 
 /// Edge composes the key `/` as the listen path itself, so a slash-suffixed
 /// root route has no key that reaches it and is refused instead of exported as
-/// `/`, which Edge forwards to the bare prefix (sol F2). With a root listen
-/// path the roles swap.
+/// `/`, which Edge forwards to the bare prefix (sol F2). With a listen path
+/// that ends in `/` and no stripping the roles swap.
 #[test]
 fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
     let dir = tempfile::tempdir().unwrap();
@@ -2836,58 +2836,75 @@ fn edge_routes(public_path: &str, path: &str) -> bool {
 
 /// With a slash-suffixed `public_path` and stripping disabled, Edge
 /// answers 404 for the bare public path and forwards the slash-suffixed one
-/// whole, which no key composes before v1.2.0. Both root routes are refused, with advice
-/// that does not point at the 404 route; nested operations still export
-/// and round-trip, for a root and a non-root service base path (#389).
+/// whole. So the slash-suffixed root route exports as `/` and round-trips like
+/// nested operations, for a root and a non-root service base path, and the
+/// bare one is refused, with advice that does not point at the 404 route
+/// (#389).
 #[test]
-fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
+fn openapi_export_maps_the_root_route_of_a_slash_suffixed_public_path() {
     let dir = tempfile::tempdir().unwrap();
     for (label, base, prefix) in [
         ("root-base", "/", "/api"),
         ("base", "/internal/", "/internal/api"),
     ] {
-        for (case, path) in [("bare", prefix.to_owned()), ("slash", format!("{prefix}/"))] {
-            let name = format!("slash-public-{label}-{case}");
-            let (output, out) =
-                export_paths(dir.path(), &name, "/api/", base, false, &[path.as_str()]);
-            assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
-            let message = stderr(&output);
-            assert!(
-                message.contains(&format!("{path:?} cannot be exported"))
-                    && message.contains("Remove the trailing '/' from api.public_path")
-                    && !message.contains("Serve the operation at that path instead"),
-                "{name}: {message}"
-            );
-            assert!(!out.exists(), "{name}: nothing is written");
-        }
-
-        // Nested control: exported relative to the public path, routed by
-        // Edge, and forwarded to the documented path.
+        let slash = format!("{prefix}/");
         let nested = format!("{prefix}/summary");
-        let name = format!("slash-public-{label}-nested");
-        let (output, out) =
-            export_paths(dir.path(), &name, "/api/", base, false, &[nested.as_str()]);
+        let name = format!("slash-public-{label}");
+        let (output, out) = export_paths(
+            dir.path(),
+            &name,
+            "/api/",
+            base,
+            false,
+            &[slash.as_str(), nested.as_str()],
+        );
         assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
         let written = read_json(&out);
         assert_eq!(written["servers"][0]["url"], "/api/", "{name}");
-        let keys: Vec<&str> = written["paths"]
+        let mut keys: Vec<&str> = written["paths"]
             .as_object()
             .unwrap()
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, ["/summary"], "{name}");
-        let composed = edge_composed_path("/api/", "/summary");
-        assert_eq!(composed, "/api/summary", "{name}");
-        assert!(edge_routes("/api/", &composed), "{name}");
-        assert_eq!(
-            edge_forwarded_path("/api/", base, false, "/summary"),
-            nested,
-            "{name}"
-        );
+        keys.sort_unstable();
+        assert_eq!(keys, ["/", "/summary"], "{name}");
+        for (key, public, documented) in [
+            ("/", "/api/", slash.as_str()),
+            ("/summary", "/api/summary", nested.as_str()),
+        ] {
+            let composed = edge_composed_path("/api/", key);
+            assert_eq!(composed, public, "{name}");
+            assert!(edge_routes("/api/", &composed), "{name}");
+            assert_eq!(
+                edge_forwarded_path("/api/", base, false, key),
+                documented,
+                "{name}"
+            );
+        }
+
+        // The bare root route is refused, alone and beside the other one.
+        for (case, paths) in [
+            ("bare", vec![prefix]),
+            ("both", vec![slash.as_str(), prefix]),
+        ] {
+            let name = format!("slash-public-{label}-{case}");
+            let (output, out) = export_paths(dir.path(), &name, "/api/", base, false, &paths);
+            assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
+            let message = stderr(&output);
+            assert!(
+                message.contains(&format!("{prefix:?} cannot be exported"))
+                    && message.contains(&format!(
+                        "forwards it to {slash:?}. Serve the operation at that path instead"
+                    ))
+                    && message.contains("remove the trailing '/' from api.public_path"),
+                "{name}: {message}"
+            );
+            assert!(!out.exists(), "{name}: nothing is written");
+        }
 
         // Without the trailing slash the bare root is routed and exports as
-        // `/`, which is the manifest the refusal recommends.
+        // `/`, which is the manifest the refusal suggests.
         let name = format!("slashless-public-{label}-root");
         let (output, out) = export_paths(dir.path(), &name, "/api", base, false, &[prefix]);
         assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
@@ -2904,7 +2921,75 @@ fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
     // The router model agrees with the reported proxy: `/api/` never
     // routes the bare `/api`.
     assert!(!edge_routes("/api/", "/api"));
-    assert!(edge_routes("/api/", &edge_composed_path("/api/", "/")));
+}
+
+/// The root route of a slash-suffixed `public_path` can be an agent tool and
+/// the target of a Path Item `$ref`, and `--check` accepts the export.
+#[test]
+fn openapi_export_keeps_a_tool_and_an_alias_of_a_slash_suffixed_root_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = std::fs::read_to_string(fixture("openapi/orders-api.toml")).unwrap();
+    let manifest = |agents: bool| -> String {
+        let line = |line: &str| match line.split(" = ").next() {
+            Some("public_path") => "public_path = \"/api/\"\n".to_owned(),
+            Some("service_base_path") => "service_base_path = \"/internal/\"\n".to_owned(),
+            Some("strip_public_path") => "strip_public_path = false\n".to_owned(),
+            Some("endpoint_path") => "endpoint_path = \"/api/mcp\"\n".to_owned(),
+            Some("enabled") => format!("enabled = {agents}\n"),
+            _ => format!("{line}\n"),
+        };
+        fixture.lines().map(line).collect()
+    };
+    let input = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Orders", "version": "1" },
+        "paths": {
+            "/internal/api/": { "get": {
+                "operationId": "get_index",
+                "summary": "Returns the index.",
+                "x-ferrum-mcp": { "expose": true },
+                "responses": { "200": { "description": "OK" } }
+            } },
+            "/internal/api/index": { "$ref": "#/paths/~1internal~1api~1" }
+        }
+    });
+    // The alias would be a second tool of the same name, so it is exported
+    // without agent tools.
+    let mut tool = input.clone();
+    let paths = tool["paths"].as_object_mut().unwrap();
+    paths.remove("/internal/api/index");
+    for (name, document, agents) in [("tool", tool, true), ("alias", input, false)] {
+        let manifest = write(dir.path(), &format!("{name}.toml"), &manifest(agents));
+        let input = write(dir.path(), &format!("{name}.json"), &document.to_string());
+        let out = dir.path().join(format!("{name}.out.json"));
+        let args = [
+            "openapi",
+            "export",
+            "--input",
+            &input,
+            "--manifest",
+            &manifest,
+            "--output",
+            out.to_str().unwrap(),
+        ];
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        let check = run(&[&args[..], &["--check"]].concat());
+        assert_eq!(code(&check), 0, "{name}: {}", stderr(&check));
+        let written = read_json(&out);
+        assert_eq!(
+            written["paths"]["/"]["get"]["operationId"], "get_index",
+            "{name}"
+        );
+        if agents {
+            assert_eq!(
+                written["x-ferrum-mcp"]["include"]["operations"],
+                serde_json::json!(["get_index"])
+            );
+        } else {
+            assert_eq!(written["paths"]["/index"]["$ref"], "#/paths/~1");
+        }
+    }
 }
 
 #[test]
