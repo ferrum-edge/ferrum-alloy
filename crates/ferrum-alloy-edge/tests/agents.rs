@@ -1202,8 +1202,8 @@ fn server_variables_are_replaced_once() {
     }
 }
 
-/// One server URL is held to 8 KiB and all of a document's to 16 MiB once
-/// their variables are replaced.
+/// One server URL is held to 2,048 bytes, as written and once its variables are
+/// replaced, and all of a document's to 16 MiB once they are replaced.
 #[test]
 fn expanded_server_urls_are_bounded() {
     let with_servers = |servers: Value| {
