@@ -39,6 +39,8 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Changed
 
+- CI, releases and the demo image build with Rust 1.100.1 (was 1.98.1). The
+  MSRV stays 1.94.
 - **JSON logs scan for characters to escape a word at a time.** Field
   names, values, targets, and span names are checked eight bytes at once
   instead of one. The log lines are unchanged.

@@ -94,7 +94,7 @@ Crate versions are the minimum requirements in `Cargo.toml`; `Cargo.lock` at the
 
 | Component | Version | Notes |
 |---|---|---|
-| Rust (development and CI) | 1.98.1 (`rust-toolchain.toml`) | |
+| Rust (development and CI) | 1.100.1 (`rust-toolchain.toml`) | |
 | Rust MSRV | 1.94 (`rust-version`) | Set by sqlx 0.9. Checked in CI by the `MSRV (1.94)` job: every target and test built with all and with default features, and each library crate checked alone with its default features. |
 | axum | 0.8.9 | |
 | hyper / hyper-util | 1.11.1 / 0.1.21 | |
@@ -111,7 +111,7 @@ Crate versions are the minimum requirements in `Cargo.toml`; `Cargo.lock` at the
 | reqwest | 0.13.5 | `rustls-no-provider` with an explicit ring configuration |
 | OpenTelemetry Collector | contrib 0.161.0, `otel/opentelemetry-collector-contrib@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1` | e2e only |
 | PostgreSQL | 17 (`postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24`) | CI service container and local run |
-| Demo base images | `rust:1.98.1-bookworm@sha256:93ce27a8…971e`, `debian:bookworm-slim@sha256:3783cc01…6251` | e2e images |
+| Demo base images | `rust:1.100.1-bookworm@sha256:ee8a3230…4b1d`, `debian:bookworm-slim@sha256:3783cc01…6251` | e2e images |
 
 Dependabot ignores the Collector, `rust` and `debian` images in `examples/edge-observability/Dockerfile`, including digest-only refreshes, because they move together with `docs/compatibility.json`, `rust-toolchain.toml` and this table. Refresh them by hand, security digests included, and update every pinned location in the same pull request.
 

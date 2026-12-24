@@ -1008,6 +1008,9 @@ impl Activity {
         BodyWaitState::unpack(self.body_waiting.load(Ordering::Relaxed))
     }
 
+    // `try_update`, which replaces `fetch_update`, needs Rust 1.95; the MSRV is
+    // 1.94.
+    #[allow(deprecated)]
     fn update_body_waiting(&self, change: fn(BodyWaitState) -> BodyWaitState) {
         let _ = self
             .body_waiting
