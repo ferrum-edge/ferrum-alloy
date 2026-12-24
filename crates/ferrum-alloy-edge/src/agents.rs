@@ -495,7 +495,9 @@ fn fill_item_annotations(item: &mut Map<String, Value>) {
 /// be selected explicitly (`expose: true` or by `operationId` in `include`,
 /// never by tag alone). At least one and at most [`MAX_TOOLS`] operations must be selected,
 /// tool names must be unique, and the extension cannot be combined with
-/// `x-ferrum-validate`.
+/// `x-ferrum-validate`. Every server URL of the document is held to 2,048
+/// bytes, as written and once its variables are replaced, and all of them to
+/// 16 MiB.
 ///
 /// With `public_path` (the manifest's `api.public_path`, which a publisher
 /// uses as the proxy's `listen_path`), the MCP endpoint must sit under it and
@@ -598,11 +600,14 @@ pub fn lint(document: &Value, public_path: Option<&str>) -> Vec<String> {
             "`{X_FERRUM_MCP}` selects {selected} operations; Edge publishes at most {MAX_TOOLS}, so narrow the selection"
         ));
     }
+    let mut servers = ServerBases::new();
+    server_problems(&mut servers, &public_paths, &mut resolver, &mut problems);
     if let Some(public_path) = public_path {
         endpoint_problems(
             &extension,
             public_path,
             &public_paths,
+            &mut servers,
             &mut resolver,
             &mut problems,
         );
@@ -1472,6 +1477,37 @@ fn operation_extension<'a>(
     }
 }
 
+/// Reads every `servers` list, as Edge does: the root's, each Path Item's and
+/// each operation's, whether or not another one takes its place. The limits on
+/// server URLs need no public path.
+fn server_problems<'a>(
+    servers: &mut ServerBases,
+    paths: &[(&'a str, String, Option<&'a Value>)],
+    resolver: &mut Resolver<'a>,
+    problems: &mut Problems,
+) {
+    let document = resolver.document;
+    servers.bases(document.get("servers"), || "servers".to_owned(), problems);
+    let path_items = document.get("paths").and_then(Value::as_object);
+    for (path, item) in path_items.into_iter().flatten() {
+        // `path_item_problems` reports one that does not resolve.
+        if let Ok(item) = resolver.path_item(item) {
+            servers.bases(
+                item.servers,
+                || format!("paths.{}.servers", excerpt_text(path)),
+                problems,
+            );
+        }
+    }
+    for (_, location, operation_servers) in paths {
+        servers.bases(
+            *operation_servers,
+            || format!("{location}.servers"),
+            problems,
+        );
+    }
+}
+
 /// The MCP endpoint must sit under the public path (Edge: under the literal
 /// `listen_path`) and must not overlap any operation, selected as a tool or
 /// not, because Edge's `mcp_gateway` claims its whole subtree for every
@@ -1492,6 +1528,7 @@ fn endpoint_problems<'a>(
     extension: &DocumentExtension,
     public_path: &str,
     paths: &[(&'a str, String, Option<&'a Value>)],
+    servers: &mut ServerBases,
     resolver: &mut Resolver<'a>,
     problems: &mut Problems,
 ) {
@@ -1511,7 +1548,6 @@ fn endpoint_problems<'a>(
     let scope = endpoint.trim_end_matches('/').to_ascii_lowercase();
     let claim = ScopeClaim::new(&scope, prefix);
     let document = resolver.document;
-    let mut servers = ServerBases::new();
     let mut root_bases = vec![SERVER_BASE_ROOT.to_owned()];
     if let Some(declared) =
         servers.bases(document.get("servers"), || "servers".to_owned(), problems)
@@ -1615,7 +1651,7 @@ fn embedded_endpoint_problems(
 /// Edge's root server base.
 const SERVER_BASE_ROOT: &str = "/";
 
-/// The server bases of every `servers` list the endpoint check reads.
+/// The server bases of every `servers` list of the document.
 struct ServerBases {
     /// Keyed by the list's address, so a list many paths share through one
     /// Path Item is read once.

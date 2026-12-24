@@ -1241,6 +1241,26 @@ fn expanded_server_urls_are_bounded() {
         "paths./status.servers[0].url is longer than 2048 bytes",
     );
 
+    // The limit needs no public path, and holds for a list no operation uses.
+    let too_long = json!([{ "url": format!("/{}", "a".repeat(2_048)) }]);
+    for public_path in [None, Some("/shop")] {
+        let mut document = orders();
+        document[X_FERRUM_MCP] = json!({ "endpoint": { "path": "/shop/mcp" } });
+        assert_eq!(lint(&document, public_path), [""; 0]);
+        document["servers"] = too_long.clone();
+        document["paths"]["/status"] = json!({
+            "servers": too_long,
+            "get": operation("status", Value::Null)
+        });
+        document["paths"]["/status"]["get"]["servers"] = json!([{ "url": "/" }]);
+        document["paths"]["/empty"] = json!({ "servers": too_long });
+        let problems = lint(&document, public_path);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        for at in ["servers", "paths./status.servers", "paths./empty.servers"] {
+            assert_problem(&problems, &format!("{at}[0].url is longer than 2048 bytes"));
+        }
+    }
+
     // About 2,000 bytes each: 8,000 fit into the total, 8,800 do not.
     let many = |count: usize| -> Value { (0..count).map(|i| server(20, 100, i)).collect() };
     assert_eq!(with_servers(many(8_000)), [""; 0]);
