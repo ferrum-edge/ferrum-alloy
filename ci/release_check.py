@@ -47,6 +47,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -1371,6 +1372,26 @@ def _verify_tag_commit(api: Any, repo: str, tag: str, expected_sha: str) -> None
         )
 
 
+NOTES_LINK_RE = re.compile(r"\]\((?![A-Za-z][A-Za-z0-9+.-]*:|#)([^)\s]+)\)")
+
+
+def absolute_note_links(content: str, repo: str, tag: str, directory: str) -> str:
+    """Point relative links at the files of the tag.
+
+    The notes are a file in ``directory``, where relative links work. A release
+    page has no directory, so GitHub resolves them against the wrong path.
+    """
+
+    def absolute(match: re.Match[str]) -> str:
+        path, hash_mark, fragment = match.group(1).partition("#")
+        target = posixpath.normpath(posixpath.join(directory, path))
+        if target.startswith(("..", "/")):
+            raise ReleaseError(f"release notes link leaves the repository: {match.group(1)}")
+        return f"](https://github.com/{repo}/blob/{tag}/{target}{hash_mark}{fragment})"
+
+    return NOTES_LINK_RE.sub(absolute, content)
+
+
 def _resolve_release_notes(
     api: Any,
     repo: str,
@@ -1386,7 +1407,7 @@ def _resolve_release_notes(
         content = notes_path.read_text(encoding="utf-8")
         if not content.strip():
             raise ReleaseError(f"{notes_path} exists but is empty")
-        return content
+        return absolute_note_links(content, repo, tag, "docs/releases")
     generated = api.request(
         "POST",
         f"repos/{repo}/releases/generate-notes",

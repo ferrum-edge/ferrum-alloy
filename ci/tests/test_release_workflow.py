@@ -1596,6 +1596,48 @@ class PublishLifecycleTests(unittest.TestCase):
                 )
             self.assertFalse(any(m == "PATCH" for m, _ in api_marker_removed.calls))
 
+    def test_published_notes_link_to_the_files_of_the_tag(self):
+        commit = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_workspace(root, version="1.2.3")
+            sbom, sums = self._prepare_artifacts(root, "v1.2.3", seed="1")
+            notes = root / "docs/releases/v1.2.3.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text(
+                "[policy](../release.md#stability-policy) [pin](../../contracts/PIN) "
+                "[old](v1.2.2.md) [here](#upgrade) [out](https://example.com/a)\n",
+                encoding="utf-8",
+            )
+            api = FakeGitHubApi("ferrum-edge/ferrum-alloy", "v1.2.3", commit)
+            release_check.publish_release(
+                repo="ferrum-edge/ferrum-alloy",
+                tag="v1.2.3",
+                expected_sha=commit,
+                sbom_path=sbom,
+                sums_path=sums,
+                notes_path=notes,
+                api=api,
+            )
+            blob = "https://github.com/ferrum-edge/ferrum-alloy/blob/v1.2.3"
+            self.assertEqual(
+                api.patch_bodies[-1]["body"],
+                f"[policy]({blob}/docs/release.md#stability-policy) [pin]({blob}/contracts/PIN) "
+                f"[old]({blob}/docs/releases/v1.2.2.md) [here](#upgrade) [out](https://example.com/a)\n",
+            )
+            with self.assertRaisesRegex(release_check.ReleaseError, "leaves the repository"):
+                release_check.absolute_note_links("[x](../../../y)", "o/r", "v1.2.3", "docs/releases")
+
+    def test_the_relative_links_of_every_release_note_resolve(self):
+        repository = Path(__file__).resolve().parents[2]
+        for notes in sorted((repository / "docs/releases").glob("v*.md")):
+            content = notes.read_text(encoding="utf-8")
+            published = release_check.absolute_note_links(content, "o/r", notes.stem, "docs/releases")
+            targets = re.findall(r"\]\(https://github\.com/o/r/blob/[^/]+/([^)#]+)", published)
+            self.assertTrue(targets, notes.name)
+            for target in targets:
+                self.assertTrue((repository / target).exists(), f"{notes.name}: {target}")
+
     def test_generated_notes_fallback_draft_resume_and_moved_tags(self):
         commit = "a" * 40
         other_commit = "b" * 40
