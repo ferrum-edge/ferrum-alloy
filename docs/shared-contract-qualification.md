@@ -91,8 +91,10 @@ For Alloy `v1.2.0`, the repository adopted signed
 [`contracts-edge-1.2.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.2.0)
 at `119cafd9bb306fb0bad461cd97b5189134538935` (SSH-signed tag object `96e98bc5935049d0175bcb95838042c555bc9994`)
 paired with Ferrum Edge `v1.2.0` (`409d89d65fa3df52f014e669d43735337dbd9865`,
-baseline) and `v1.1.1` (previous), as recorded in
-[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+baseline) and `v1.1.1` (previous), as recorded at that tag in
+[compatibility.json](https://github.com/ferrum-edge/ferrum-alloy/blob/v1.2.0/docs/compatibility.json)
+and
+[`contracts/ferrum-contracts/PIN`](https://github.com/ferrum-edge/ferrum-alloy/blob/v1.2.0/contracts/ferrum-contracts/PIN)
 (the same 35 pinned files). Relative to `contracts-edge-1.1.1`, the
 `gateway-errors` vocabulary adds the `ErrorClass` values
 `request_header_too_large` and `backend_protocol_mismatch` and widens the
@@ -113,8 +115,8 @@ baseline) and `v1.2.0` (previous), as recorded in
 [compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
 (the same 35 pinned files). Relative to `contracts-edge-1.2.0`, only the three
 vocabularies change, in their Edge provenance, `edge_release`, and the version
-numbers and commits in `main_branch_delta` and note text. No `X-Gateway-Error`
-token, token meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
+numbers and commits in `main_branch_delta`. No `X-Gateway-Error` token, token
+meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
 gateway header entry changed; every vendored schema and fixture is
 byte-identical, and the local report `x-contract`
 `contracts_tag`/`contracts_commit` name the new pin.

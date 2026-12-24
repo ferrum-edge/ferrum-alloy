@@ -30,10 +30,14 @@
 //! declines TLS gets an error instead of a silent plaintext fallback. Use
 //! `verify-full` (with `sslrootcert` for a private CA) to authenticate the
 //! server too. Plaintext to a remote host needs an explicit `sslmode=disable`
-//! or `allow`, and logs a warning when the pool is built. If `hostaddr` in the
-//! URL or `PGHOSTADDR` is set, SQLx connects there, so a server counts as local
-//! only if that address and the host are both loopback. A Unix socket ignores
-//! both and is always local.
+//! or `allow`, and logs a warning when the pool is built. SQLx connects over TCP
+//! to the last `hostaddr` in the URL or, without one, to the address in
+//! `PGHOSTADDR`, instead of the host, so a server then counts as local only if
+//! that address and the host are both loopback. A malformed `hostaddr` fails at
+//! startup; SQLx ignores a `PGHOSTADDR` that is not one IP address, a list
+//! included. A Unix socket that the URL or `PGHOST` names ignores both and is
+//! always local. Without any host, SQLx uses a socket it finds in the usual
+//! directories, but here an address takes precedence over that one.
 //!
 //! URL query parameters SQLx does not recognize are rejected before SQLx
 //! parses the URL: SQLx would log each one with its value (a libpq
@@ -41,6 +45,7 @@
 //! `sslmod=verify-full` would not apply). The error names the parameter,
 //! never its value.
 
+use std::cell::Cell;
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -90,7 +95,15 @@ pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<Pg
     if let Some(timeout) = settings.statement_timeout_ms {
         options = options.options([("statement_timeout", timeout.to_string())]);
     }
-    if !is_local(&options, host_address(text)) {
+    let host_address = host_address(text);
+    if let Some(address) = host_address
+        && host_was_discovered(&options)
+    {
+        // SQLx prefers a socket to the address, whoever chose it, and would
+        // open a database other than the one named.
+        options = options.host(&address.to_string());
+    }
+    if !is_local(&options, host_address) {
         match options.get_ssl_mode() {
             // No plaintext fallback off this host (#182).
             PgSslMode::Prefer => options = options.ssl_mode(PgSslMode::Require),
@@ -109,9 +122,14 @@ pub fn connect(settings: &DatabaseSettings, application_name: &str) -> Result<Pg
         .acquire_timeout(Duration::from_millis(settings.acquire_timeout_ms))
         .idle_timeout(settings.idle_timeout_ms.map(Duration::from_millis))
         .max_lifetime(settings.max_lifetime_ms.map(Duration::from_millis))
-        .test_before_acquire(ping_after_idle.is_zero());
+        .test_before_acquire(ping_after_idle.is_zero())
+        .after_connect(|_, _| {
+            note_origin(Origin::Opened);
+            Box::pin(async { Ok(()) })
+        });
     if !ping_after_idle.is_zero() {
         pool = pool.before_acquire(move |connection, meta| {
+            note_origin(Origin::Reused);
             Box::pin(async move {
                 if meta.idle_for >= ping_after_idle {
                     // An error, unlike `Ok(false)`, makes SQLx close the
@@ -216,6 +234,15 @@ fn is_local(options: &PgConnectOptions, host_address: Option<IpAddr>) -> bool {
         && host_address.is_none_or(|ip| ip.is_loopback())
 }
 
+/// Whether nobody named the host and SQLx chose the directory of a Unix socket
+/// it found. A socket in the URL has a getter, and otherwise the path comes
+/// from `PGHOST`.
+fn host_was_discovered(options: &PgConnectOptions) -> bool {
+    options.get_socket().is_none()
+        && options.get_host().starts_with('/')
+        && std::env::var("PGHOST").is_err()
+}
+
 /// The address SQLx connects to in place of the host: the last `hostaddr` in
 /// the URL, else `PGHOSTADDR`. SQLx keeps it without a getter, so this repeats
 /// its rule: a malformed address in the URL has already failed there, and one
@@ -274,9 +301,11 @@ pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), AlloyErro
 /// health traffic never floods the database.
 ///
 /// A pooled connection that died while idle says nothing about the database,
-/// so when one fails the query the check acquires again, at most as often as
-/// the pool had idle connections when the check started. Failing to obtain a
-/// connection, or an error on a working one, is final.
+/// so when one fails the query the check acquires again. Failing to obtain a
+/// connection, or an error on a working one or on one opened for this check, is
+/// final. The check tells a new connection from a reused one only in a pool
+/// from [`connect`]; with any other, it acquires again at most as often as the
+/// pool had idle connections when the check started.
 ///
 /// The retry covers errors, not silence: on a connection that stays open but
 /// never answers, the check waits. When Alloy runs the check,
@@ -300,6 +329,24 @@ fn is_connection_error(error: &sqlx::Error) -> bool {
     }
 }
 
+/// Where the pool got a connection it hands out.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    Opened,
+    Reused,
+}
+
+tokio::task_local! {
+    /// Set by the hooks of a pool from [`connect`], which SQLx runs inside
+    /// `acquire`.
+    static ORIGIN: Cell<Option<Origin>>;
+}
+
+fn note_origin(origin: Origin) {
+    // Outside a readiness check nobody asks.
+    let _ = ORIGIN.try_with(|noted| noted.set(Some(origin)));
+}
+
 struct PgReadiness(PgPool);
 
 impl HealthCheck for PgReadiness {
@@ -309,14 +356,28 @@ impl HealthCheck for PgReadiness {
             let unavailable = |e: sqlx::Error| CheckError::new(format!("postgres: {e}"));
             // Only a connection that was idle can have died unnoticed. One in
             // use now is pinged when it comes back.
-            let mut retries = pool.num_idle();
+            let idle = pool.num_idle();
+            let most = pool.options().get_max_connections() as usize;
+            let mut retries = 0;
             loop {
+                let acquire = async {
+                    let connection = pool.acquire().await;
+                    (connection, ORIGIN.with(Cell::get))
+                };
+                let (connection, origin) = ORIGIN.scope(Cell::new(None), acquire).await;
                 // Error text can include host names; it is shown only on the
                 // protected management listener.
-                let mut connection = pool.acquire().await.map_err(unavailable)?;
+                let mut connection = connection.map_err(unavailable)?;
+                let allowed = match origin {
+                    Some(Origin::Opened) => 0,
+                    // Whatever `idle` was: SQLx's maintenance pass takes idle
+                    // connections out of the count for a moment.
+                    Some(Origin::Reused) => most,
+                    None => idle,
+                };
                 match sqlx::query("SELECT 1").execute(&mut *connection).await {
                     Ok(_) => return Ok(()),
-                    Err(e) if retries > 0 && is_connection_error(&e) => retries -= 1,
+                    Err(e) if retries < allowed && is_connection_error(&e) => retries += 1,
                     Err(e) => return Err(unavailable(e)),
                 }
             }

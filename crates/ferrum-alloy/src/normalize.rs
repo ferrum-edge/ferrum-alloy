@@ -25,7 +25,7 @@ use tower_layer::Layer;
 use tower_service::Service;
 
 use crate::problem::{Problem, ProblemKind};
-use crate::unboxed::CallUnboxed;
+use crate::unboxed::{CallUnboxed, empty_on_unwind};
 
 /// The Problem Details response used when a registered route rejects a method.
 pub(crate) fn method_not_allowed_response() -> Response {
@@ -92,8 +92,9 @@ where
 pin_project! {
     /// Response future of [`Normalize`].
     pub(crate) struct NormalizeFuture<F> {
-        // `None` once it completed: it may hold a permit or a pooled
-        // connection, which must not wait for the caller to drop this future.
+        // `None` once it completed or panicked: it may hold a permit or a
+        // pooled connection, which must not wait for the caller to drop this
+        // future.
         #[pin]
         inner: Option<F>,
         slot: Option<RouteSlot>,
@@ -108,11 +109,16 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
-        let Some(inner) = this.inner.as_mut().as_pin_mut() else {
+        let polled = empty_on_unwind(
+            this.inner.as_mut(),
+            || None,
+            |inner| inner.as_pin_mut().map(|inner| inner.poll(cx)),
+        );
+        let Some(polled) = polled else {
             // Polled again after it completed.
             return Poll::Ready(Ok(Problem::new(ProblemKind::Internal).into_response()));
         };
-        let response = ready!(inner.poll(cx));
+        let response = ready!(polled);
         this.inner.set(None);
         Poll::Ready(response.map(|response| normalize(response, this.slot.as_ref())))
     }

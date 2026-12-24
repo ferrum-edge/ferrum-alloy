@@ -56,19 +56,26 @@ under the [stability policy](docs/release.md#stability-policy).
   per record for its larger handle, so a store at its `max_bytes` keeps about 6%
   fewer small records. Measurements:
   [docs/benchmarks.md](docs/benchmarks.md#request-allocations-2026-12-22).
-- `postgres::readiness` acquires again and retries its `SELECT 1` when a pooled
-  connection returns a connection error, at most as often as the pool had idle
-  connections when the check started, so a dead connection alone no longer
-  reports a reachable database not ready. This applies whatever
+- `postgres::readiness` acquires again and retries its `SELECT 1` when a reused
+  connection returns a connection error, so a dead connection alone no longer
+  reports a reachable database not ready. An error on a connection opened for
+  the check is final. In a pool that `postgres::connect` did not build, the
+  check cannot tell the two apart and retries at most as often as the pool had
+  idle connections when it started. This applies whatever
   `ping_after_idle_ms` is. `health.check_timeout_ms` still
   bounds the whole check.
 - The `postgres` feature requires SQLx 0.9.1. SQLx 0.9.0 fails a query that
   finds a notification on a connection where `LISTEN` was run, and a nonzero
-  `ping_after_idle_ms` would expose that more often. **Upgrade note:** only for
-  a service whose lockfile still has 0.9.0. SQLx 0.9.1 keeps the host name when
-  `hostaddr` is set, where 0.9.0 replaced it. A URL with a DNS host name, a
-  loopback `hostaddr` and no `sslmode` therefore no longer counts as local and
-  needs TLS on the server, or an explicit `sslmode=disable`.
+  `ping_after_idle_ms` would expose that more often. **Upgrade notes:** only for
+  a service whose lockfile still has 0.9.0.
+  - SQLx 0.9.1 keeps the host name when `hostaddr` is set, where 0.9.0 replaced
+    it. A URL with a DNS host name, a loopback `hostaddr` and no `sslmode`
+    therefore no longer counts as local and needs TLS on the server, or an
+    explicit `sslmode=disable`.
+  - SQLx 0.9.1 refuses to embed a migrations folder that holds a `.sql` file not
+    named `<version>_<description>.sql`, where 0.9.0 skipped it. The project
+    then no longer compiles. Move such scripts to another folder, and leave
+    applied migrations as they are.
 - `jwt` now depends on `ring` directly, which it already used through
   `http-client`.
 - `ferrum-alloy-edge` no longer depends on `ferrum-alloy-diagnostics`, which
@@ -96,6 +103,31 @@ under the [stability policy](docs/release.md#stability-policy).
   such a configuration, an unset `sslmode` or `sslmode=prefer` is now raised to
   `require`. If the server has no TLS, add it, or set `sslmode=disable`
   explicitly.
+- `postgres::connect` no longer opens a local Unix socket in place of the
+  address that `hostaddr` or `PGHOSTADDR` names. With SQLx 0.9.1 this happened to
+  a URL without a host, such as `postgres:///orders?hostaddr=192.0.2.10`, on a
+  machine with a PostgreSQL socket in one of the usual directories. A socket that
+  the URL or `PGHOST` names still wins.
+- `agents::lint` and `ferrum-alloy openapi export` apply the limits on server
+  URLs (2,048 bytes each, 16 MiB together) to every document that enables
+  `x-ferrum-mcp`. They skipped them without a manifest, and for a Path Item's
+  `servers` that every operation overrides, and wrote a document that Ferrum Edge
+  refuses. **Upgrade note:** such an export now exits with 3; shorten the URL it
+  names.
+- A handler future that panics is dropped before the panic response is sent. In
+  a build with `diagnostics` alone, the report of a `HEAD` request to such a
+  handler lacked its cancelled operation, and a permit or a pooled connection
+  could be held for slightly longer than the request.
+- Diagnostic findings: the `connection_failure` explanation (`alloy.r007`) no
+  longer says that the gateway got no connection, since Ferrum Edge also sends
+  the token when a connected backend refuses the request unprocessed. Rules
+  `alloy.r001` and `alloy.r009` have new versions, 4 and 2: Alloy `v1.2.0`
+  recognized more rejection phases and error classes under the old ones.
+- `ferrum-alloy openapi export` names the public path with its trailing `/` when
+  it refuses a root route under a `public_path` such as `/api/`, as the supported
+  Ferrum Edge releases compose it.
+- GitHub release pages: relative links in the release notes now point to the
+  files at the release tag.
 
 ## [1.2.0] - 2026-12-22
 
@@ -172,8 +204,9 @@ lockfile cannot keep the old behaviour by holding an older one (#404).
   Each refusal exits with 3 and names the place. `1.1.x` accepted these
   documents. The first group applies to every export with a manifest:
   - A Path Item or operation `servers` override that is not the root `servers`
-    again, or a Path Item `$ref` that is not a local `#/...` pointer. Remove
-    the override, or move its prefix into the operation's path.
+    again. Remove the override, or move its prefix into the operation's path.
+  - A Path Item `$ref` that is not a local `#/...` pointer. Copy that Path Item
+    into the document.
   - The root route of an `api.public_path` that ends in `/` with
     `api.strip_public_path = false`. Remove the trailing `/`, or serve the
     operation below that path.

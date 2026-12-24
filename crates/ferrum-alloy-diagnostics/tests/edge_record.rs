@@ -61,7 +61,7 @@ fn record_finding_has_its_own_rule_id() {
     let finding = bind_record(&bytes, &observation).unwrap().finding();
     assert_eq!(finding.code, "alloy.edge.bound_diagnostic_record");
     assert_eq!(finding.rule_id, "alloy.r009");
-    assert_eq!(finding.rule_version, 1);
+    assert_eq!(finding.rule_version, 2);
 }
 
 /// Edge v1.2.0 adds two error classes and writes record times with up to nine

@@ -124,9 +124,41 @@ async fn unrecognized_url_parameters_are_rejected_without_their_values() {
     }
 }
 
+/// Runs one test of this binary again with another environment, because changing
+/// the environment of a threaded process is unsound. Returns `false` in that
+/// second run.
+fn rerun_with(test: &str, environment: &[(&str, Option<&str>)]) -> bool {
+    const RERUN: &str = "ALLOY_TEST_POSTGRES_RERUN";
+    if std::env::var_os(RERUN).is_some() {
+        return false;
+    }
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test]).env(RERUN, "1");
+    for (name, value) in environment {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    true
+}
+
 #[tokio::test]
 async fn a_remote_host_never_falls_back_to_plaintext_by_default() {
     use sqlx::postgres::PgSslMode;
+    // An inherited address would count for every URL without one.
+    if std::env::var_os("PGHOSTADDR").is_some()
+        && rerun_with(
+            "a_remote_host_never_falls_back_to_plaintext_by_default",
+            &[("PGHOSTADDR", None)],
+        )
+    {
+        return;
+    }
     // `PgSslMode` has no `PartialEq`; compare its `Debug` names.
     let mode = |url: &str| {
         let mode = postgres::connect(&settings(url), "test")
@@ -199,22 +231,13 @@ async fn a_remote_host_never_falls_back_to_plaintext_by_default() {
     }
 }
 
-/// `PGHOSTADDR` counts like `hostaddr` in the URL, which overrides it. The test
-/// runs itself again with the variable set, because changing the environment of
-/// a threaded process is unsound.
+/// `PGHOSTADDR` counts like `hostaddr` in the URL, which overrides it.
 #[tokio::test]
 async fn pghostaddr_decides_whether_the_server_is_local() {
-    const RERUN: &str = "ALLOY_TEST_PGHOSTADDR_RERUN";
-    if std::env::var_os(RERUN).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "pghostaddr_decides_whether_the_server_is_local"])
-            .env(RERUN, "1")
-            .env("PGHOSTADDR", "203.0.113.9")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("1 passed"), "{stdout}");
+    if rerun_with(
+        "pghostaddr_decides_whether_the_server_is_local",
+        &[("PGHOSTADDR", Some("203.0.113.9"))],
+    ) {
         return;
     }
     for (url, expected) in [
@@ -227,6 +250,63 @@ async fn pghostaddr_decides_whether_the_server_is_local() {
         let pool = postgres::connect(&settings(url), "test").unwrap();
         let mode = pool.connect_options().get_ssl_mode();
         assert_eq!(format!("{mode:?}"), expected, "{url}");
+    }
+}
+
+/// Without a host, SQLx takes the directory of a socket it finds and then
+/// ignores the address. The address names the database; the socket only happens
+/// to be there.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_address_without_a_host_is_not_replaced_by_a_socket_sqlx_finds() {
+    // No server uses this port while the listener holds it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let socket = format!("/tmp/.s.PGSQL.{port}");
+    if std::env::var_os("PGPORT").is_none() || std::env::var_os("PGHOST").is_some() {
+        std::fs::write(&socket, "").unwrap();
+        let _removed = RemoveFile(socket);
+        assert!(rerun_with(
+            "an_address_without_a_host_is_not_replaced_by_a_socket_sqlx_finds",
+            &[
+                ("PGPORT", Some(&port)),
+                ("PGHOST", None),
+                ("PGHOSTADDR", None)
+            ],
+        ));
+        return;
+    }
+    let host_and_mode = |url: &str| {
+        let pool = postgres::connect(&settings(url), "test").unwrap();
+        let options = pool.connect_options();
+        (
+            options.get_host().to_owned(),
+            format!("{:?}", options.get_ssl_mode()),
+        )
+    };
+    let (host, mode) = host_and_mode("postgres:///x?sslmode=prefer");
+    assert!(host.starts_with('/'), "SQLx found no socket: {host}");
+    assert_eq!(mode, "Prefer");
+    for (address, mode) in [
+        ("192.0.2.10", "Require"),
+        ("2001:db8::9", "Require"),
+        ("127.0.0.1", "Prefer"),
+    ] {
+        let url = format!("postgres:///x?sslmode=prefer&hostaddr={address}");
+        assert_eq!(host_and_mode(&url), (address.to_owned(), mode.to_owned()));
+    }
+    // A socket the URL names still wins.
+    let (_, mode) = host_and_mode("postgres:///x?host=/tmp&hostaddr=192.0.2.10&sslmode=prefer");
+    assert_eq!(mode, "Prefer");
+}
+
+#[cfg(unix)]
+struct RemoveFile(String);
+
+#[cfg(unix)]
+impl Drop for RemoveFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -838,6 +918,8 @@ struct MessageCounts {
     ended: AtomicU64,
     /// Ends a session at its first `Sync`, as a pooler without a server does.
     hang_up: AtomicBool,
+    /// Ends the session that sends the `Sync` with this number, counted from 1.
+    hang_up_on: AtomicU64,
 }
 
 /// The test database as a plaintext URL that names its endpoint once. The
@@ -941,8 +1023,10 @@ async fn relay_client_messages(
         match message[0] {
             _ if startup => {}
             b'S' => {
-                counts.sync.fetch_add(1, Ordering::SeqCst);
-                if counts.hang_up.load(Ordering::SeqCst) {
+                let number = counts.sync.fetch_add(1, Ordering::SeqCst) + 1;
+                if counts.hang_up.load(Ordering::SeqCst)
+                    || counts.hang_up_on.load(Ordering::SeqCst) == number
+                {
                     return Ok(());
                 }
             }
@@ -1179,6 +1263,56 @@ async fn readiness_does_not_retry_an_error_on_a_connection_it_opened() {
         assert_eq!(relay.syncs() - before, 1, "in use: {in_use}");
         drop(held);
     }
+}
+
+/// The idle connection fails its ping inside the acquire, which then opens the
+/// one the check uses. That one was never idle either.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
+async fn readiness_does_not_retry_an_error_on_the_replacement_of_a_dead_connection() {
+    for ping_after_idle_ms in [0, PING_PAST_1_MS] {
+        let relay = Relay::start().await;
+        let cfg = liveness_settings(&relay.url, 1, ping_after_idle_ms);
+        let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-replaced").unwrap();
+        sqlx::query("SELECT 1").execute(&pool).await.unwrap();
+        idle(&pool, 1).await;
+        idle_past_1_ms().await;
+
+        relay.counts.hang_up.store(true, Ordering::SeqCst);
+        let before = relay.syncs();
+        postgres::readiness(pool.clone()).check().await.unwrap_err();
+        assert_eq!(
+            relay.syncs() - before,
+            2,
+            "the ping of the idle connection and one query, with {ping_after_idle_ms}"
+        );
+    }
+}
+
+/// SQLx's maintenance pass takes idle connections out of the count for a moment,
+/// so a dead one can be handed out although the pool reported none idle. Here a
+/// caller holds the connection until the check waits for it.
+#[tokio::test]
+#[ignore = "requires FERRUM_ALLOY_TEST_DATABASE_URL with a literal loopback address"]
+async fn readiness_retries_a_reused_connection_the_pool_did_not_count_as_idle() {
+    let relay = Relay::start().await;
+    let cfg = liveness_settings(&relay.url, 1, NEVER_PING);
+    let pool = postgres::connect(&cfg, "ferrum-alloy-readiness-uncounted").unwrap();
+    let held = pool.acquire().await.unwrap();
+    assert_eq!((pool.size(), pool.num_idle()), (1, 0));
+    let mut check = postgres::readiness(pool.clone()).check();
+    // It counts the idle connections, then waits for the only one.
+    let waits = tokio::time::timeout(Duration::from_millis(50), &mut check).await;
+    assert!(waits.is_err());
+
+    // The ping on return passes and the check's query does not.
+    let before = relay.syncs();
+    relay.counts.hang_up_on.store(before + 2, Ordering::SeqCst);
+    drop(held);
+    check.await.unwrap();
+    // The ping, the query that failed and the one on a new connection, whose own
+    // ping on return may have come too.
+    assert!(relay.syncs() - before >= 3);
 }
 
 /// Without the ping, the next query on the connection reads a notification

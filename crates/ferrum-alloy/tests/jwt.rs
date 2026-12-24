@@ -1359,9 +1359,11 @@ async fn a_replaced_key_ends_acceptance_for_every_concurrent_caller() {
     let old_token = old.sign(&claims(), Some("k1"));
     let new_token = new.sign(&claims(), Some("k1"));
     verifier.verify(&old_token).await.unwrap();
+    // One permit from each caller that saw the old key accepted.
+    let started = Arc::new(tokio::sync::Semaphore::new(0));
     let mut callers = tokio::task::JoinSet::new();
     for _ in 0..8 {
-        let verifier = verifier.clone();
+        let (verifier, started) = (verifier.clone(), Arc::clone(&started));
         let (old_token, new_token) = (old_token.clone(), new_token.clone());
         callers.spawn(async move {
             let (mut before, mut after) = (0, 0);
@@ -1373,17 +1375,20 @@ async fn a_replaced_key_ends_acceptance_for_every_concurrent_caller() {
                     assert_eq!(after, 0, "the replaced key verified a token");
                     assert_eq!(principal.subject.as_deref(), Some("user-1"));
                     before += 1;
+                    if before == 1 {
+                        started.add_permits(1);
+                    }
                 }
                 tokio::task::yield_now().await;
             }
-            before
         });
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let limit = Duration::from_secs(60);
+    let all_started = tokio::time::timeout(limit, started.acquire_many(8)).await;
+    let _all_started = all_started.expect("every caller sees the old key").unwrap();
     jwks.serve(&[&new]);
-    let finished = tokio::time::timeout(Duration::from_secs(60), callers.join_all());
-    let before = finished.await.expect("every caller sees the new key");
-    assert!(before.iter().all(|&accepted| accepted > 0));
+    let finished = tokio::time::timeout(limit, callers.join_all()).await;
+    finished.expect("every caller sees the new key");
 }
 
 /// Only plain JWTs verify: `crit` extensions this verifier does not

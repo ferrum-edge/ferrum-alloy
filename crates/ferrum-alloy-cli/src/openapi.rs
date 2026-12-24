@@ -250,11 +250,11 @@ fn normalize_paths(
     let mut renamed = BTreeMap::new();
     let mut unreachable = Vec::new();
     let slash_root = format!("{prefix}/");
-    // Edge composes the key `/` as the listen path alone, without a
-    // trailing slash (`extract_mcp_bridge_operations`), or as `/` for a root
-    // listen path. So `/` reaches exactly one of the bare prefix and the
-    // prefix with a slash, and the other has no key: refused rather than
-    // exported as a key Edge forwards to a different route (sol F2).
+    // Edge composes the key `/` as the listen path as written
+    // (`extract_mcp_bridge_operations`; before v1.2.0 without its trailing
+    // slash). So `/` reaches exactly one of the bare prefix and the prefix
+    // with a slash, and the other has no key: refused rather than exported as
+    // a key Edge forwards to a different route (sol F2).
     let listen = manifest.api.public_path.trim_end_matches('/');
     // A root listen path `/` with stripping removes its one byte (Edge's
     // `matched_prefix_len`), so `/` reaches the bare prefix there too; only a
@@ -288,8 +288,8 @@ fn normalize_paths(
             }
             if root_target != path {
                 return Err(CliError::Invalid(format!(
-                    "OpenAPI path {path:?} cannot be exported: only the key \"/\" names the public path's root, and Ferrum Edge composes it as {:?} and forwards it to {root_target:?}. Serve the operation at that path instead",
-                    if listen.is_empty() { "/" } else { listen },
+                    "OpenAPI path {path:?} cannot be exported: only the key \"/\" names the public path's root, and Ferrum Edge composes it as {public:?} and forwards it to {root_target:?}. Serve the operation at that path instead",
+                    public = manifest.api.public_path,
                 )));
             }
             "/".to_owned()

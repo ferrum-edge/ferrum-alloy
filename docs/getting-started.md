@@ -224,7 +224,7 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    "/internal/"` and stripping disabled, the service's `/internal/public/items` is exported as
    `/items`. An operation path outside that prefix can never be reached through Edge, so it fails
    the export (exit 3) and is named in the error. Edge composes the root key `/` as the public
-   path without a trailing slash, so of the bare prefix and the prefix with a trailing slash
+   path itself, so of the bare prefix and the prefix with a trailing slash
    (`/internal/public` and `/internal/public/` above) only the bare one can be exported; the other
    fails the export too. The exception is a root `public_path = "/"` with stripping disabled:
    Edge then forwards `/` whole, so only the prefix with a trailing slash can be exported as `/`

@@ -2450,17 +2450,12 @@ fn openapi_export_server_overrides_stay_inside_the_generated_proxy() {
 }
 
 /// The path Edge forwards to the service for a document key, mirroring
-/// Edge: the spec import composes listen path + key (the listen path alone
+/// Edge: the spec import composes listen path + key (the listen path as written
 /// for `/`, `extractor.rs`), and the proxy forwards `backend_path` plus the
 /// rest after the listen path when stripping, or plus the whole path when
 /// not (`with_backend_path_parts`, `push_backend_path`).
 fn edge_forwarded_path(public_path: &str, base: &str, strip: bool, key: &str) -> String {
-    let listen = public_path.trim_end_matches('/');
-    let public = if key == "/" && !listen.is_empty() {
-        listen.to_owned()
-    } else {
-        format!("{listen}{key}")
-    };
+    let public = edge_composed_path(public_path, key);
     let backend_path = base.trim_end_matches('/');
     // Edge strips the literal listen path's length (`matched_prefix_len`),
     // one byte for a root listen path `/`.
@@ -2692,10 +2687,10 @@ fn export_paths(
     (output, out)
 }
 
-/// Edge composes the key `/` as the listen path without a trailing slash,
-/// so a slash-suffixed root route has no key that reaches it and is refused
-/// instead of exported as `/`, which Edge forwards to the bare prefix
-/// (sol F2). With a root listen path the roles swap.
+/// Edge composes the key `/` as the listen path itself, so a slash-suffixed
+/// root route has no key that reaches it and is refused instead of exported as
+/// `/`, which Edge forwards to the bare prefix (sol F2). With a root listen
+/// path the roles swap.
 #[test]
 fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
     let dir = tempfile::tempdir().unwrap();
@@ -2725,6 +2720,14 @@ fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
             "\"/public\"",
         ),
         (
+            "slash-listen-stripped",
+            "/api/",
+            "/internal/",
+            true,
+            "/internal/",
+            "\"/internal\"",
+        ),
+        (
             "root-listen",
             "/",
             "/internal/",
@@ -2745,7 +2748,9 @@ fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
         assert_eq!(code(&output), 3, "{name}: {}", stderr(&output));
         assert!(
             stderr(&output).contains(&format!("{path:?} cannot be exported"))
-                && stderr(&output).contains(target),
+                && stderr(&output).contains(&format!(
+                    "composes it as {public_path:?} and forwards it to {target}"
+                )),
             "{name}: {}",
             stderr(&output)
         );
@@ -2808,28 +2813,30 @@ fn openapi_export_refuses_a_root_route_edge_cannot_compose() {
     }
 }
 
-/// The public path Edge's spec import composes for an exported key, and
-/// whether Edge's prefix router (`find_prefix_match_indexed`) routes it to
-/// the proxy at all: a listen path ending in `/` is a literal prefix, so
-/// `/api/` routes `/api/` and below but never the bare `/api`.
-fn edge_composed_and_routed(public_path: &str, key: &str) -> (String, bool) {
-    let listen = public_path.trim_end_matches('/');
-    let composed = if key == "/" && !listen.is_empty() {
-        listen.to_owned()
+/// The public path the spec import of the supported Edge releases composes for
+/// an exported key.
+fn edge_composed_path(public_path: &str, key: &str) -> String {
+    if key == "/" {
+        public_path.to_owned()
     } else {
-        format!("{listen}{key}")
-    };
-    let routed = if public_path.ends_with('/') {
-        composed.starts_with(public_path)
+        format!("{}{key}", public_path.trim_end_matches('/'))
+    }
+}
+
+/// Whether Edge's prefix router (`find_prefix_match_indexed`) routes a path to
+/// the proxy: a listen path ending in `/` is a literal prefix, so `/api/`
+/// routes `/api/` and below but never the bare `/api`.
+fn edge_routes(public_path: &str, path: &str) -> bool {
+    if public_path.ends_with('/') {
+        path.starts_with(public_path)
     } else {
-        composed == public_path || composed.starts_with(&format!("{public_path}/"))
-    };
-    (composed, routed)
+        path == public_path || path.starts_with(&format!("{public_path}/"))
+    }
 }
 
 /// With a slash-suffixed `public_path` and stripping disabled, Edge
 /// answers 404 for the bare public path and forwards the slash-suffixed one
-/// whole, which no key composes. Both root routes are refused, with advice
+/// whole, which no key composes before v1.2.0. Both root routes are refused, with advice
 /// that does not point at the 404 route; nested operations still export
 /// and round-trip, for a root and a non-root service base path (#389).
 #[test]
@@ -2870,9 +2877,9 @@ fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
             .map(String::as_str)
             .collect();
         assert_eq!(keys, ["/summary"], "{name}");
-        let (composed, routed) = edge_composed_and_routed("/api/", "/summary");
+        let composed = edge_composed_path("/api/", "/summary");
         assert_eq!(composed, "/api/summary", "{name}");
-        assert!(routed, "{name}");
+        assert!(edge_routes("/api/", &composed), "{name}");
         assert_eq!(
             edge_forwarded_path("/api/", base, false, "/summary"),
             nested,
@@ -2885,9 +2892,9 @@ fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
         let (output, out) = export_paths(dir.path(), &name, "/api", base, false, &[prefix]);
         assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
         assert!(read_json(&out)["paths"].get("/").is_some(), "{name}");
-        let (composed, routed) = edge_composed_and_routed("/api", "/");
+        let composed = edge_composed_path("/api", "/");
         assert_eq!(composed, "/api", "{name}");
-        assert!(routed, "{name}");
+        assert!(edge_routes("/api", &composed), "{name}");
         assert_eq!(
             edge_forwarded_path("/api", base, false, "/"),
             prefix,
@@ -2896,7 +2903,8 @@ fn openapi_export_refuses_root_routes_under_a_slash_suffixed_public_path() {
     }
     // The router model agrees with the reported proxy: `/api/` never
     // routes the bare `/api`.
-    assert!(!edge_composed_and_routed("/api/", "/").1);
+    assert!(!edge_routes("/api/", "/api"));
+    assert!(edge_routes("/api/", &edge_composed_path("/api/", "/")));
 }
 
 #[test]

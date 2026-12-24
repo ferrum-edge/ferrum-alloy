@@ -611,7 +611,7 @@ impl FindingBuilder {
 /// R001: Edge rejected the request before any upstream attempt.
 fn rule_edge_rejection(index: &Index<'_>, out: &mut Vec<Finding>) {
     const RULE: &str = "alloy.r001";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     for view in index.edge.values() {
         let services = view
             .span
@@ -750,7 +750,7 @@ fn rule_edge_rejection(index: &Index<'_>, out: &mut Vec<Finding>) {
 /// class), and the gateway diagnostic reference a client observed.
 fn rule_gateway_error(index: &Index<'_>, out: &mut Vec<Finding>) {
     const RULE: &str = "alloy.r007";
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     let header_events = index.report.observations.iter().filter(|o| {
         o.name == catalog::CLIENT_RESPONSE_HEADER
             && o.attr("header")
@@ -909,6 +909,7 @@ fn does_not_prove_for_token(token: &str) -> &'static [&'static str] {
             "that TLS failed",
             "that the service is down",
             "that the backend refused or failed the connection: the gateway's own limits or egress policy can refuse first",
+            "that no connection was made: a connected backend can refuse the request unprocessed",
         ],
         "backend_timeout" => &[
             "that the service received the request",
