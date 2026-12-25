@@ -272,10 +272,16 @@ impl Metrics {
     }
 
     pub(crate) fn series_for(&self, method: &'static str, route: &str, status: u16) -> Arc<Series> {
-        if let Ok(map) = self.series.read()
-            && let Some(series) = map.get(route).and_then(|by| by.get(&(method, status)))
-        {
-            return Arc::clone(series);
+        if let Ok(map) = self.series.read() {
+            if let Some(series) = map.get(route).and_then(|by| by.get(&(method, status))) {
+                return Arc::clone(series);
+            }
+            // Series are never removed and `series_len` changes only under
+            // the write lock, so at the cap this tuple can never get a
+            // series of its own: overflow without the write lock.
+            if self.series_len.load(Ordering::Relaxed) >= self.max_series {
+                return Arc::clone(&self.overflow);
+            }
         }
         let Ok(mut map) = self.series.write() else {
             return Arc::clone(&self.overflow);
@@ -507,6 +513,76 @@ mod tests {
         let overflow = metrics.series_for("GET", "/b", 200);
         assert_eq!(overflow.span_name("GET", "/b"), "GET /b");
         assert_eq!(overflow.span_name("POST", "/c"), "POST /c");
+    }
+
+    /// At the cap both known and unseen tuples are answered while another
+    /// thread holds the read lock, so neither waits for the write lock.
+    #[test]
+    fn a_full_registry_answers_without_the_write_lock() {
+        for cap in [0usize, 1, 2_000] {
+            let metrics = Metrics::with_max_series(cap);
+            let routes: Vec<String> = (0..cap).map(|n| format!("/known/{n}")).collect();
+            for route in &routes {
+                metrics.record_duration("GET", route, 200, Duration::from_millis(1));
+            }
+            assert_eq!(metrics.overflow_count(), 0);
+            let held = metrics.series.read().unwrap();
+            std::thread::scope(|scope| {
+                let (send, answered) = std::sync::mpsc::channel();
+                let (metrics, routes) = (&metrics, &routes);
+                scope.spawn(move || {
+                    for route in routes {
+                        metrics.record_duration("GET", route, 200, Duration::from_millis(1));
+                    }
+                    metrics.record_duration("GET", "/unseen", 200, Duration::from_millis(1));
+                    send.send(())
+                });
+                let result = answered.recv_timeout(Duration::from_secs(10));
+                drop(held);
+                assert!(result.is_ok(), "cap {cap}: waited for the write lock");
+            });
+            assert_eq!(metrics.series_len(), cap);
+            assert_eq!(metrics.overflow_count(), 1);
+            for route in &routes {
+                assert_eq!(metrics.request_count("GET", route, 200), 2);
+            }
+        }
+    }
+
+    /// Threads racing past the cap, with scrapes: the cap holds and every
+    /// observation is counted exactly once, in its series or the overflow.
+    #[test]
+    fn racing_past_the_cap_counts_every_observation_once() {
+        const CAP: usize = 5;
+        const THREADS: usize = 4;
+        const ROUTES: usize = 50;
+        let metrics = Metrics::with_max_series(CAP);
+        let start = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    start.wait();
+                    for n in 0..ROUTES {
+                        let route = format!("/r/{n}");
+                        metrics.record_duration("GET", &route, 200, Duration::from_millis(1));
+                        assert!(metrics.series_len() <= CAP);
+                    }
+                });
+            }
+            for _ in 0..20 {
+                assert_consistent_histograms(&metrics.render_prometheus());
+            }
+        });
+        assert_eq!(metrics.series_len(), CAP);
+        let own: Vec<u64> = (0..ROUTES)
+            .map(|n| metrics.request_count("GET", &format!("/r/{n}"), 200))
+            .filter(|count| *count > 0)
+            .collect();
+        // A tuple either has its own series from its first observation on or
+        // never gets one, so nothing is split between the two.
+        assert_eq!(own, vec![THREADS as u64; CAP]);
+        let total = (THREADS * ROUTES) as u64;
+        assert_eq!(metrics.overflow_count(), total - (THREADS * CAP) as u64);
     }
 
     #[test]
