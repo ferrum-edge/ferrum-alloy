@@ -3,10 +3,10 @@
 # Every base image is pinned by digest; see docs/compatibility.md.
 
 # Ferrum Edge image for the edge stage. The default is the contract baseline:
-# Ferrum Edge v1.3.0 (published multi-arch index).
+# Ferrum Edge v1.4.0 (published multi-arch index).
 # CI sets EDGE_IMAGE through compose.yaml to test every release in the support
 # window (docs/compatibility.json).
-ARG EDGE_IMAGE=ferrumedge/ferrum-edge@sha256:488185ef6d923238c1d6ee6403c7ae7775017138a6ca11d1b5fb8d2cdfee47cb
+ARG EDGE_IMAGE=ferrumedge/ferrum-edge@sha256:PENDING-EDGE-1.4.0-image-digest
 
 FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src

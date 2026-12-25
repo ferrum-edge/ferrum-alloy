@@ -12,20 +12,20 @@
   <img src="https://img.shields.io/badge/rust-1.94%2B-orange?logo=rust" alt="Rust 1.94+" />
   <img src="https://img.shields.io/badge/edition-2024-orange" alt="Rust edition 2024" />
   <a href="https://docs.rs/axum"><img src="https://img.shields.io/badge/built%20on-Axum-blueviolet" alt="Built on Axum" /></a>
-  <img src="https://img.shields.io/badge/release-v1.3.0-green" alt="Release: v1.3.0" />
+  <img src="https://img.shields.io/badge/release-v1.4.0-green" alt="Release: v1.4.0" />
 </p>
 
 Ferrum Alloy is a batteries-included toolkit for Rust API services built on [Axum](https://docs.rs/axum). It takes care of the repetitive production setup: configuration, errors, health, limits, graceful shutdown, and request telemetry. Handlers, extractors, state, routers, and Tower middleware stay ordinary Axum.
 
 Alloy works on its own. Behind [Ferrum Edge](https://github.com/ferrum-edge/ferrum-edge), it also shows a verified request story shared with the gateway. You can see which gateway span each service span belongs to and whether the gateway's identity was cryptographically verified. You can also see what the evidence does and does not prove about where the time went.
 
-> **v1.3.0.** Alloy is distributed from Git tags and, from `v1.1.0`, also on crates.io (`v1.0.0` shipped from Git only; see the [distribution decision](docs/release.md#distribution-decision)). Tagged 1.x releases follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) under the [stability policy](docs/release.md#stability-policy) and, when paired with Ferrum Edge, support the Ferrum Edge `1.x` window recorded at their tag in [docs/compatibility.json](docs/compatibility.json): `v1.3.0` pairs with Edge `v1.3.0` and `v1.2.1` ([latest release](docs/compatibility.md#latest-alloy-release)). Pushing a `vX.Y.Z` tag on `main` automatically publishes the GitHub Release with an attested CycloneDX SBOM (`ferrum-alloy-<tag>.cdx.json`) and `SHA256SUMS`, then the five crates to crates.io ([release workflow](docs/release.md#automated-github-release-workflow)). The shared diagnostic-report and service-manifest v1 wire contracts are frozen and pinned to `contracts-edge-1.3.0` (see [Contracts](#contracts)). [Implementation status](docs/implementation-status.md) lists what is implemented and tested.
+> **v1.4.0.** Alloy is distributed from Git tags and, from `v1.1.0`, also on crates.io (`v1.0.0` shipped from Git only; see the [distribution decision](docs/release.md#distribution-decision)). Tagged 1.x releases follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) under the [stability policy](docs/release.md#stability-policy) and, when paired with Ferrum Edge, support the Ferrum Edge `1.x` window recorded at their tag in [docs/compatibility.json](docs/compatibility.json): `v1.4.0` pairs with Edge `v1.4.0` and `v1.3.0` ([latest release](docs/compatibility.md#latest-alloy-release)). Pushing a `vX.Y.Z` tag on `main` automatically publishes the GitHub Release with an attested CycloneDX SBOM (`ferrum-alloy-<tag>.cdx.json`) and `SHA256SUMS`, then the five crates to crates.io ([release workflow](docs/release.md#automated-github-release-workflow)). The shared diagnostic-report and service-manifest v1 wire contracts are frozen and pinned to `contracts-edge-1.4.0` (see [Contracts](#contracts)). [Implementation status](docs/implementation-status.md) lists what is implemented and tested.
 
 ## Quick start
 
 ```toml
 [dependencies]
-ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.3.0" }
+ferrum-alloy = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.4.0" }
 axum = "0.8" # Alloy 1.x is built on Axum 0.8 and does not re-export it
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
@@ -113,7 +113,7 @@ Detailed health, metrics, and management OpenAPI/UI always require a configured 
 
 [ferrum-contracts](https://github.com/ferrum-edge/ferrum-contracts) is the org's central store for shared vocabularies, JSON schemas, and fixtures.
 This repo consumes its `gateway-errors`, `gateway-headers`, and `mcp-openapi-bridge` vocabularies, `diagnostic-report`, `diagnostic-ref`, `service-manifest`, and `vocabulary-mcp-openapi-bridge` schemas, and diagnostic-finding, diagnostic-ref, service-manifest, and `vocabulary-mcp-openapi-bridge` fixtures.
-The adopted tag is [`contracts-edge-1.3.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.3.0) at `33e9ca2d530faca2a30895f0fa1908b16701b23b` (SSH-signed tag object `f82b8ba1b1c327681c0698e83913bcee80da48f8`).
+The adopted tag is [`contracts-edge-1.4.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.4.0) at `PENDING-CONTRACTS-1.4.0-commit` (SSH-signed tag object `PENDING-CONTRACTS-1.4.0-tag-object`).
 Alloy owns two contracts published there: `ferrum.diagnostic_report` v1 and `ferrum.service_manifest` v1, both **EXISTING**/implemented (see the [owner/adoption record](docs/shared-contract-qualification.md)). `v1.0.0` shipped from Git only; from `v1.1.0` onward, the five library and CLI crates are also published to crates.io (see [release readiness](docs/release.md#distribution-decision)).
 The pin and vendored files live in [`contracts/ferrum-contracts/PIN`](contracts/ferrum-contracts/PIN) and `contracts/ferrum-contracts/` (35 pinned files).
 See the [contracts guide](contracts/README.md) for details.
