@@ -234,4 +234,4 @@ post-default bounds, derived IDs and endpoint relationships remain owner rules.
    separate crate publishing acceptance.
 
 This accepted shared freeze does not grant
-the separate owner publishing approval that any registry release needs; [#24](release.md#distribution-decision) settled on Git-only distribution.
+the separate owner publishing approval that any registry release needs; [#24](release.md#distribution-decision) first settled on Git-only distribution, and the owner approved crates.io publication from `v1.1.0` on 2026-12-05.

@@ -145,6 +145,188 @@ fn usage_errors_exit_2() {
     assert_eq!(code(&run(&["diagnose"])), 2, "a source is required");
 }
 
+/// The one JSON document on stdout, whatever the exit status.
+fn json_document(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {:?} {:?}", stdout(output), stderr(output)))
+}
+
+/// An unknown feature is a validation failure like any other (#434).
+#[test]
+fn check_reports_an_unknown_feature_as_json() {
+    let args = ["check", "--no-env", "--features", "nope"];
+    let output = run(&[&args[..], &["--format", "json"]].concat());
+    assert_eq!(code(&output), 3);
+    assert_eq!(stderr(&output), "");
+    let expected = serde_json::json!({
+        "valid": false,
+        "errors": ["unknown feature in --features; valid names: otel, edge, tls, \
+            postgres, openapi, openapi-ui, jwt, http-client, compression, cors, \
+            diagnostics, full, default"],
+    });
+    assert_eq!(json_document(&output), expected);
+
+    let human = run(&args);
+    assert_eq!(code(&human), 3);
+    assert_eq!(stdout(&human), "");
+    assert_eq!(stderr(&human), "error: unknown feature \"nope\"\n");
+}
+
+/// With `--format json` every failing exit prints one JSON document with the
+/// reason, keeps its exit code, and still explains itself on stderr (#434).
+#[test]
+fn json_mode_prints_a_document_on_every_failing_exit() {
+    let report = fixture("reports/unattributed-interval.json");
+    let unsupported = fixture("reports/unsupported-major.json");
+    let trace = fixture("otlp/edge-alloy-trace.jsonl");
+    let dir = tempfile::tempdir().unwrap();
+    let nowhere = dir.path().join("missing/out.json");
+    let nowhere = nowhere.to_str().unwrap();
+    for (args, exit, reason) in [
+        (
+            &["diagnose", "--input", "no-such-file", "--format", "json"][..],
+            3,
+            "no-such-file",
+        ),
+        (
+            &["diagnose", "--input", &unsupported, "--format=json"],
+            3,
+            "unsupported schema_version",
+        ),
+        // Several traces, and none chosen.
+        (
+            &["diagnose", "--format", "json", "--otlp", &trace],
+            3,
+            "trace",
+        ),
+        (
+            &[
+                "diagnose",
+                "--format=json",
+                "--input",
+                &report,
+                "--write-report",
+                nowhere,
+            ],
+            1,
+            "missing",
+        ),
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
+        let document = json_document(&output);
+        let errors = document["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{args:?}: {document}");
+        let error = errors[0].as_str().unwrap();
+        assert!(error.contains(reason), "{args:?}: {error}");
+        assert!(stderr(&output).contains(reason), "{args:?}");
+    }
+
+    // Rejected arguments, before or after the subcommand. The document says
+    // what is wrong and what is valid, not what was typed.
+    for (args, reason) in [
+        (
+            &["diagnose", "--format", "json"][..],
+            "one or more required arguments were not provided: \
+             <--input <INPUT>|--otlp <OTLP>|--url <URL>|--edge-observation <EDGE_OBSERVATION>>; \
+             see --help",
+        ),
+        (
+            &["check", "--format", "json", "--nope"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["--nope", "check", "--format=json"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["--format", "json", "version"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["version", "--format", "json", "nope"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["diagnose", "--format", "json", "--timeout-ms", "nope"],
+            "invalid value for one of the arguments: --timeout-ms <TIMEOUT_MS>; see --help",
+        ),
+        (
+            &["check", "--format", "nope", "--format", "json"],
+            "one of the values isn't valid for an argument: --format <FORMAT>; \
+             valid values: human, json; see --help",
+        ),
+        (
+            &["check", "--format", "json", "--format", "json"],
+            "an argument cannot be used with one or more of the other specified arguments: \
+             --format <FORMAT>; given more than once: --format <FORMAT>; see --help",
+        ),
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), 2, "{args:?}");
+        let expected = serde_json::json!({ "errors": [reason] });
+        assert_eq!(json_document(&output), expected, "{args:?}");
+        assert!(stderr(&output).starts_with("error: "), "{args:?}");
+    }
+
+    // Without JSON output, failures leave stdout empty as before.
+    for args in [
+        &["diagnose", "--input", "no-such-file"][..],
+        &["check", "--nope"],
+        &["check", "--format", "yaml"],
+        &["edge", "export", "--format", "json"],
+        &["--nope", "edge", "check", "--format", "json"],
+        &["check", "--nope", "--", "--format", "json"],
+    ] {
+        let output = run(args);
+        assert_ne!(code(&output), 0, "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+    // Help is text that was asked for, not a failure.
+    let help = run(&["check", "--format", "json", "--help"]);
+    assert_eq!(code(&help), 0);
+    assert!(stdout(&help).contains("Usage:"));
+}
+
+/// A credential given in the wrong place is never repeated in the document,
+/// wherever it came from; the text on stderr is unchanged.
+#[test]
+fn json_errors_never_repeat_rejected_text() {
+    const SECRET: &str = "misplaced-credential-value";
+    let dir = tempfile::tempdir().unwrap();
+    let token = write(dir.path(), "token", SECRET);
+    let flag = format!("--{SECRET}");
+    let url = [
+        "diagnose",
+        "--format=json",
+        "--url",
+        "http://127.0.0.1:9",
+        "--request-id",
+        "req-7",
+        "--token-file",
+        &token,
+    ];
+    for (args, exit) in [
+        ([&url[..], &[SECRET]].concat(), 2),
+        ([&url[..], &[&flag]].concat(), 2),
+        ([&url[..], &["--timeout-ms", SECRET]].concat(), 2),
+        (vec!["check", "--format", SECRET, "--format", "json"], 2),
+        (vec![SECRET, "check", "--format", "json"], 2),
+        (
+            vec!["check", "--format=json", "--no-env", "--features", SECRET],
+            3,
+        ),
+    ] {
+        let output = run(&args);
+        assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
+        let document = json_document(&output).to_string();
+        assert!(!document.contains(SECRET), "{args:?}: {document}");
+        if exit == 2 {
+            assert!(stderr(&output).contains(SECRET), "{args:?}");
+        }
+    }
+}
+
 #[test]
 fn diagnose_explains_reports_in_both_formats() {
     let human = run(&[
@@ -3871,6 +4053,12 @@ fn new_refuses_names_cargo_cannot_load() {
         ("incremental", None),
         ("build", None),
         ("openapi", Some("openapi")),
+        // Names of the generated project's dependencies and modules (#428).
+        ("serde-json", None),
+        ("http-body-util", None),
+        ("url", Some("http-client")),
+        ("auth", Some("jwt")),
+        ("db", Some("postgres")),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["new", name];
@@ -4219,6 +4407,12 @@ fn generated_projects_build_and_pass_their_tests() {
             "starters-api",
             vec!["openapi", "postgres", "jwt", "http-client"],
         ),
+        // Names that only collide with other integrations' code (#428).
+        ("url", vec!["jwt"]),
+        ("auth", vec!["http-client"]),
+        ("postgres", vec![]),
+        // Features without template code of their own.
+        ("features-api", vec!["otel", "edge", "tls"]),
     ] {
         let target = generate(dir.path(), name, &with);
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

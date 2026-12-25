@@ -179,6 +179,9 @@ struct Starter {
     /// Module in the generated crate. `STARTERS` is sorted by it, which is
     /// the order rustfmt keeps `mod` declarations and `use` lists in.
     module: &'static str,
+    /// Other modules its generated code imports by their bare name. Like
+    /// `module`, a project crate of that name makes the import ambiguous.
+    imported_modules: &'static [&'static str],
     files: &'static [(&'static str, &'static str)],
     dependencies: &'static str,
     dev_dependencies: &'static str,
@@ -195,6 +198,7 @@ struct Starter {
 const JWT_STARTER: Starter = Starter {
     integration: Integration::Jwt,
     module: "auth",
+    imported_modules: &["header"],
     files: JWT,
     dependencies: "",
     dev_dependencies: include_str!("../templates/jwt/fragments/dev-dependencies.toml.tmpl"),
@@ -211,6 +215,7 @@ const JWT_STARTER: Starter = Starter {
 const POSTGRES_STARTER: Starter = Starter {
     integration: Integration::Postgres,
     module: "db",
+    imported_modules: &["postgres"],
     files: POSTGRES,
     dependencies: include_str!("../templates/postgres/fragments/dependencies.toml.tmpl"),
     dev_dependencies: "",
@@ -227,6 +232,7 @@ const POSTGRES_STARTER: Starter = Starter {
 const HTTP_CLIENT_STARTER: Starter = Starter {
     integration: Integration::HttpClient,
     module: "upstream",
+    imported_modules: &[],
     files: HTTP_CLIENT,
     dependencies: include_str!("../templates/http-client/fragments/dependencies.toml.tmpl"),
     dev_dependencies: "",
@@ -610,7 +616,43 @@ pub(crate) fn render(args: &NewArgs) -> Result<Vec<(String, String)>, CliError> 
             )));
         }
     }
+    let cargo_toml = files.iter().find(|(path, _)| path == "Cargo.toml");
+    let cargo_toml = cargo_toml.map_or("", |(_, content)| content.as_str());
+    check_name_collisions(&args.name, cargo_toml, &chosen)?;
     Ok(files)
+}
+
+/// Refuses a project whose crate name is also a name its own generated code
+/// uses for something else: a dependency (rustc then finds two crates of that
+/// name, E0464) or an imported module (the import becomes ambiguous). Both
+/// depend on the chosen integrations, so other combinations keep the name.
+fn check_name_collisions(
+    name: &str,
+    cargo_toml: &str,
+    chosen: &[&Starter],
+) -> Result<(), CliError> {
+    let crate_name = name.replace('-', "_");
+    let manifest: toml::Table = cargo_toml
+        .parse()
+        .map_err(|e| CliError::Io(format!("internal template error: Cargo.toml: {e}")))?;
+    let dependency = ["dependencies", "dev-dependencies"]
+        .iter()
+        .filter_map(|table| manifest.get(*table)?.as_table())
+        .flat_map(toml::Table::keys)
+        .find(|key| key.replace('-', "_") == crate_name);
+    if let Some(dependency) = dependency {
+        return Err(CliError::Invalid(format!(
+            "project name {name:?} is also the name of the generated project's dependency {dependency}, and its code could not tell the two crates apart; choose another project name"
+        )));
+    }
+    if chosen.iter().any(|starter| {
+        starter.module == crate_name || starter.imported_modules.contains(&crate_name.as_str())
+    }) {
+        return Err(CliError::Invalid(format!(
+            "project name {name:?} is also the name of a module that the chosen integrations' code imports, and its code could not tell the two apart; choose another project name"
+        )));
+    }
+    Ok(())
 }
 
 /// Runs `new`.
@@ -690,6 +732,108 @@ mod tests {
         );
         new.name = "orders-api".into();
         render(&new).unwrap();
+    }
+
+    const EVERY: [Integration; 7] = [
+        Integration::Openapi,
+        Integration::Otel,
+        Integration::Edge,
+        Integration::Tls,
+        Integration::Postgres,
+        Integration::Jwt,
+        Integration::HttpClient,
+    ];
+
+    /// Every combination of integrations, the empty one included.
+    fn combinations() -> impl Iterator<Item = Vec<Integration>> {
+        (0..1u32 << EVERY.len()).map(|bits| {
+            let chosen = EVERY.iter().enumerate();
+            chosen
+                .filter(|(index, _)| bits & (1 << index) != 0)
+                .map(|(_, integration)| *integration)
+                .collect()
+        })
+    }
+
+    /// The names a file's `use` items bring into scope. The templates
+    /// neither rename lowercase imports nor nest braces.
+    fn imported(source: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for item in source.split("\nuse ").skip(1) {
+            let item = item.split(';').next().unwrap();
+            let (parent, leaves) = item.rsplit_once("::").unwrap();
+            let (parent, leaves) = match item.split_once("::{") {
+                Some((parent, leaves)) => (parent, leaves.trim_end_matches('}')),
+                None => (parent, leaves),
+            };
+            for leaf in leaves.split(',').map(str::trim).filter(|l| !l.is_empty()) {
+                let name = match leaf {
+                    "self" => parent.rsplit("::").next().unwrap(),
+                    leaf => leaf,
+                };
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
+    /// In every combination, a project may not take the name of one of its
+    /// dependencies or of a module its code imports: neither compiles (#428).
+    #[test]
+    fn names_the_generated_code_uses_are_refused_in_every_combination() {
+        // Imported functions and macros. They live in other namespaces, so a
+        // crate of the same name does not clash with them.
+        const NOT_MODULES: &[&str] = &["encode", "get", "json", "load_from", "post", "routes"];
+        let mut new = args();
+        for with in combinations() {
+            new.name = "demo-api".into();
+            new.with = with;
+            let files = render(&new).unwrap();
+            let mut taken = std::collections::BTreeSet::new();
+            for (path, content) in &files {
+                if path == "Cargo.toml" {
+                    let manifest: toml::Table = content.parse().unwrap();
+                    for table in ["dependencies", "dev-dependencies"] {
+                        taken.extend(manifest[table].as_table().unwrap().keys().cloned());
+                    }
+                } else if path.ends_with(".rs") {
+                    let source = format!("\n{content}");
+                    taken.extend(imported(&source).into_iter().filter(|name| {
+                        name.starts_with(|c: char| c.is_ascii_lowercase())
+                            && !NOT_MODULES.contains(&name.as_str())
+                    }));
+                }
+            }
+            for name in taken {
+                new.name = name.replace('_', "-");
+                assert!(render(&new).is_err(), "{:?} accepts {name}", new.with);
+            }
+        }
+    }
+
+    #[test]
+    fn name_collisions_follow_the_chosen_integrations() {
+        let mut new = args();
+        for (name, with) in [
+            ("serde-json", None),
+            ("http-body-util", None),
+            ("url", Some(Integration::HttpClient)),
+            ("auth", Some(Integration::Jwt)),
+            ("header", Some(Integration::Jwt)),
+            ("db", Some(Integration::Postgres)),
+            ("postgres", Some(Integration::Postgres)),
+            ("upstream", Some(Integration::HttpClient)),
+        ] {
+            new.name = name.into();
+            new.with = with.into_iter().collect();
+            let error = render(&new).unwrap_err();
+            assert!(matches!(error, CliError::Invalid(_)), "{name}: {error}");
+            assert!(error.to_string().contains(name), "{name}: {error}");
+            if with.is_some() {
+                new.with = Vec::new();
+                render(&new).unwrap();
+            }
+        }
     }
 
     #[test]

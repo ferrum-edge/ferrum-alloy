@@ -4,16 +4,29 @@ Alloy configuration is typed (`ferrum_alloy::config::AlloyConfig`) and validated
 
 ## Precedence
 
-Highest first:
+`AlloyApp` loads its configuration from these layers, highest first, unless you pass it an [`AlloyConfig` of your own](#passing-an-alloyconfig):
 
 1. **Builder overrides**: explicit calls such as `AlloyApp::new("name")` (sets `service.name`), `.bind(addr)`, `.management_bind(addr)`, `.version(v)`.
 2. **Environment**: the `FERRUM_ALLOY_*` variables listed below.
 3. **Configuration file**: TOML, from `AlloyApp::config_file(path)` or else `FERRUM_ALLOY_CONFIG`. The file must exist when named. Without either, no file is read.
 4. **Defaults**: shown in the reference below.
 
-`AlloyApp::config(AlloyConfig)` bypasses loading entirely: no file or environment is read.
-
 Merging is per key. A table in a higher layer replaces only the keys it sets.
+
+`AlloyApp::prepare()` loads and validates the configuration, and `run()` and `into_parts()` call it if you have not. The first success is cached: configuration set on the builder afterwards (`.bind(addr)`, `.config_file(path)`, `.config(config)`) has no effect. A failed call caches nothing.
+
+### Passing an `AlloyConfig`
+
+`AlloyApp::config(AlloyConfig)` bypasses all of these layers. No file or environment is read, and the builder overrides `.bind(addr)`, `.management_bind(addr)`, and `.version(v)` are ignored, whether they are called before or after `.config(config)`. The only field Alloy fills in is a missing `service.name`, from `AlloyApp::new("name")`. The configuration is still validated. Set the fields before passing it:
+
+```rust
+let mut config = AlloyConfig::default();
+config.server.bind = "127.0.0.1:18888".parse()?;
+config.management.bind = "127.0.0.1:19999".parse()?;
+config.service.version = Some(env!("CARGO_PKG_VERSION").into());
+
+AlloyApp::new("orders").config(config).router(router).run().await?;
+```
 
 ## Strictness
 
@@ -21,7 +34,7 @@ Merging is per key. A table in a higher layer replaces only the keys it sets.
 - Unknown `FERRUM_ALLOY_*` variables are errors, which catches typos. The command's own variables (below) are known and ignored.
 - Values must parse:
   - integers must be non-negative;
-  - booleans are `true`/`false`/`1`/`0`;
+  - booleans are `true` or `false` in TOML; in an environment variable, `1` and `0` work too;
   - floats must be finite;
   - socket addresses must be `IP:port` (host names are rejected).
 - Every section parses whether or not its Cargo feature is compiled. Enabling a section whose feature is missing is an error, not a no-op. For example, `otlp.enabled = true` without `otel` fails.
@@ -269,7 +282,7 @@ The credentials file holds the token and nothing else; point it at the same file
 | Key | Default | Meaning |
 |---|---|---|
 | `app_endpoints` | `true` | Also serve liveness and readiness on the application listener, for gateway checks. These take precedence over app routes, so startup fails if an app route matches either path (see [route conflicts](#route-conflicts-on-the-application-listener)). Liveness there is not subject to `server.max_in_flight_requests`; readiness is. |
-| `liveness_path` | `/livez` | Literal path: it starts with `/` and has no `{`, `}`, `*`, space, or segment starting with `:`. |
+| `liveness_path` | `/livez` | Literal path: it starts with `/` and has no `{`, `}`, `*`, `?`, `#`, space, or segment starting with `:`, nor another character that a request path cannot carry, such as `<` or a control character. It is compared with the request path as sent, so write a percent-encoded path in its encoded form (`/caf%C3%A9`). |
 | `readiness_path` | `/readyz` | Literal path, like `liveness_path`. Must differ from it. |
 | `cache_ttl_ms` | `5000` | Readiness results are reused for this long, with single-flight refresh. |
 | `check_timeout_ms` | `2000` | Per-check timeout |
@@ -514,4 +527,6 @@ This runs the configuration validation that startup runs, without binding socket
 - `--features otel,tls,...` names the features your build compiles. By default every feature is assumed, so only feature-independent problems fail.
 - `--no-env` ignores `FERRUM_ALLOY_*` variables in the current environment.
 - `--show-effective` prints the merged configuration with secrets redacted.
-- `--format json` prints the result as JSON.
+- `--format json` prints the result as JSON. Invalid configuration, including an unknown name in `--features`, exits `3` with `valid` set to `false` and the reasons in `errors`.
+
+With `--format json`, `check`, `diagnose`, and `version` print exactly one JSON document on stdout whatever the exit code, unless stdout itself cannot be written or you asked for `--help`. A failure that has no result to report, such as rejected arguments (exit `2`), an unreadable report (exit `3`), or a failed write (exit `1`), prints an object whose `errors` array holds the reason, and also the usual text on stderr. For rejected arguments and feature names, the document gives the option or kind of problem and the valid choices, never the rejected text, which could be a credential given in the wrong place.

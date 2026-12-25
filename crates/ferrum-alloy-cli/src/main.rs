@@ -4,12 +4,19 @@
 //! Exit codes: `0` success, `1` unexpected failure, `2` usage error,
 //! `3` invalid input (configuration, manifest, report), `4` a `--check`
 //! found drift.
+//!
+//! With `--format json`, every exit prints one JSON document on stdout. A
+//! failure that has no document of its own prints `{"errors": [...]}` there,
+//! besides its text on stderr.
 
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 
 mod check;
 mod diagnose;
@@ -70,7 +77,12 @@ enum Command {
     },
 }
 
+/// Set once anything was written to stdout, so that a failure afterwards
+/// never adds a second JSON document.
+static PRINTED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
+    PRINTED.store(true, Ordering::Relaxed);
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(text.as_bytes())
@@ -194,11 +206,90 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
     }
 }
 
+/// Whether the arguments, up to any `--`, ask for JSON output. Read from the
+/// raw arguments, because rejected ones have no parsed form and may precede
+/// the subcommand. Only these subcommands have a JSON format; `edge export
+/// --format` names other kinds of output.
+fn wants_json(args: &[OsString]) -> bool {
+    let args: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_str().unwrap_or_default())
+        .take_while(|arg| *arg != "--")
+        .collect();
+    let cli = Cli::command();
+    let subcommand = args
+        .iter()
+        .find(|arg| **arg == "help" || cli.find_subcommand(arg).is_some());
+    matches!(subcommand, Some(&("check" | "diagnose" | "version")))
+        && (args.contains(&"--format=json")
+            || args.windows(2).any(|pair| pair == ["--format", "json"]))
+}
+
+/// The JSON document of a failure that has printed none.
+fn print_json_error(message: &str) {
+    if PRINTED.load(Ordering::Relaxed) {
+        return;
+    }
+    let value = serde_json::json!({ "errors": [output::printable(message)] });
+    // Nothing is left to report a failed write with; stderr has the error.
+    let _ = print(&format!("{value:#}\n"));
+}
+
+/// Describes rejected arguments for the JSON document: the kind of problem,
+/// the options it concerns, and the valid choices. Never the rejected text,
+/// which may be a credential given in the wrong place.
+fn usage_reason(error: &clap::Error) -> String {
+    let kind = error.kind();
+    let mut reason = kind.as_str().unwrap_or("invalid arguments").to_owned();
+    let mut add = |label: &str, context: ContextKind| {
+        let names = match error.get(context) {
+            Some(ContextValue::String(name)) => name.clone(),
+            Some(ContextValue::Strings(names)) if !names.is_empty() => names.join(", "),
+            _ => return,
+        };
+        reason.push_str(label);
+        reason.push_str(&names);
+    };
+    // For an unknown argument, this context is what the caller typed; for
+    // every other kind it is the option as the command declares it.
+    if kind != ErrorKind::UnknownArgument {
+        add(": ", ContextKind::InvalidArg);
+        if error.get(ContextKind::PriorArg) == error.get(ContextKind::InvalidArg) {
+            add("; given more than once: ", ContextKind::PriorArg);
+        } else {
+            add("; conflicts with: ", ContextKind::PriorArg);
+        }
+    }
+    add("; valid values: ", ContextKind::ValidValue);
+    add("; valid subcommands: ", ContextKind::ValidSubcommand);
+    reason.push_str("; see --help");
+    reason
+}
+
+/// Reports arguments clap rejected, or prints the help or version it was
+/// asked for, exactly as `clap::Error::exit` does, plus the JSON document.
+fn usage_error(error: &clap::Error, json: bool) -> ExitCode {
+    if json && error.use_stderr() {
+        print_json_error(&usage_reason(error));
+    }
+    let _ = error.print();
+    ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2))
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let json = wants_json(&args);
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) => return usage_error(&error, json),
+    };
     match run(cli) {
         Ok(code) => code,
         Err(error) => {
+            if json {
+                print_json_error(&error.to_string());
+            }
             eprint(&format!("error: {error}\n"));
             error.exit_code()
         }

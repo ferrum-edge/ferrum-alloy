@@ -105,6 +105,16 @@ fn assert_private(output: &Output) {
     assert!(!text.contains(TOKEN), "{text}");
 }
 
+/// The error on stderr, after checking that stdout is only the JSON document
+/// that reports the same one.
+fn json_error(output: &Output) -> String {
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reason = error.strip_prefix("error: ").unwrap().trim_end();
+    assert_eq!(document, serde_json::json!({ "errors": [reason] }));
+    error
+}
+
 #[test]
 fn an_ordinary_service_report_is_fetched_successfully() {
     let body = report();
@@ -341,8 +351,7 @@ fn a_trickling_service_body_cannot_extend_the_whole_operation_deadline() {
     );
     let output = proof.output;
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8_lossy(&output.stderr);
+    let error = json_error(&output);
     assert!(error.contains("reading the report failed"), "{error}");
     // The cause, not only reqwest's "body error", is named.
     assert!(error.contains("timed out"), "{error}");

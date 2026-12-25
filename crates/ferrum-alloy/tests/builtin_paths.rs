@@ -142,6 +142,15 @@ fn paths_axum_cannot_route_literally_fail_validation_and_composition() {
         "/probes/*",
         "/{live}",
         "/li ve",
+        // A request's path ends before a query or fragment (#429).
+        "/live?deep=true",
+        "/live?",
+        "/live#now",
+        "/#live",
+        // The server refuses a request target with these.
+        "/<live>",
+        "/li`ve",
+        "/live\n",
         "livez",
         "",
     ] {
@@ -161,6 +170,32 @@ fn paths_axum_cannot_route_literally_fail_validation_and_composition() {
                 "{name} = {path:?}: {errors:?}"
             );
         }
+    }
+}
+
+/// A path that validation accepts is served as written (#429).
+#[tokio::test]
+async fn accepted_health_paths_are_reachable() {
+    for path in [
+        "/",
+        "/ready",
+        "/ready/",
+        "//ready",
+        "/ready%3Fdeep",
+        "/caf%C3%A9",
+        "/a/ready;v=1,2!$&'()+=@:~._-",
+        "/ready|\"^\\[]",
+    ] {
+        let mut cfg = config();
+        cfg.health.readiness_path = path.into();
+        let parts = compose(AlloyApp::new("paths"), cfg).unwrap();
+        let request = axum::http::Request::get(path)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(parts.router.clone(), request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
     }
 }
 

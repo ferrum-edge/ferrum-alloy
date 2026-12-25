@@ -53,7 +53,7 @@ You can adopt it in two ways:
 | | How |
 |---|---|
 | **New service** | Run `ferrum-alloy new orders-api`, or use `AlloyApp` directly. |
-| **Existing Axum app** | Add only `ferrum-alloy-telemetry`, a Tower layer. You keep your runtime, subscriber, router, and server. |
+| **Existing Axum app** | Add only `ferrum-alloy-telemetry`, a Tower layer (and `tower` itself, if you do not depend on it yet). You keep your runtime, subscriber, router, and server. |
 
 To go further, read [Getting started](docs/getting-started.md).
 
