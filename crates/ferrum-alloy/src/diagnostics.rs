@@ -860,6 +860,8 @@ pub(crate) struct EvidenceStore {
     /// Held while detached records are freed outside the `ring` lock, so at
     /// most one detached store exists beside the retained records.
     reclaiming: Mutex<()>,
+    /// Changed only under the `ring` lock, as are `resets` and `evicted`, so a
+    /// reader holding it sees them agree with the retained records.
     stored: AtomicU64,
     /// Times the store was emptied after a panic while it was locked.
     resets: AtomicU64,
@@ -870,6 +872,9 @@ pub(crate) struct EvidenceStore {
     /// This process's producer instance in reports, so readers compare its
     /// intervals only with each other (they share one clock).
     instance: String,
+    /// Runs after a read unlocked the store and before it frees records.
+    #[cfg(test)]
+    before_free: std::sync::OnceLock<fn(&EvidenceStore)>,
 }
 
 impl EvidenceStore {
@@ -888,6 +893,8 @@ impl EvidenceStore {
             retrievals: Default::default(),
             authorizer_failures: Default::default(),
             instance: format!("alloy-{}", RequestId::generate()),
+            #[cfg(test)]
+            before_free: std::sync::OnceLock::new(),
         }
     }
 
@@ -934,11 +941,16 @@ impl EvidenceStore {
     }
 
     /// Reads the store after removing the records that are too old at `now`.
+    /// `read` runs before any of them are freed outside the lock.
     fn fresh<T>(&self, now: Instant, read: impl FnOnce(&Ring) -> T) -> T {
         let mut ring = self.ring();
         let detached = self.expire(&mut ring, now);
         let answer = read(&ring);
         drop(ring);
+        #[cfg(test)]
+        if let Some(hook) = self.before_free.get() {
+            hook(self);
+        }
         drop(detached);
         answer
     }
@@ -995,20 +1007,14 @@ impl EvidenceStore {
             self.count_skipped(Skipped::FairShare);
             return;
         };
-        let mut evicted = [0u64; 4];
         for (seq, reason) in plan {
             if ring.remove(seq) {
-                evicted[reason as usize] += 1;
+                self.count_evicted(reason, 1);
             }
         }
         ring.push(key, record);
-        drop(ring);
         self.stored.fetch_add(1, Ordering::Relaxed);
-        for (counter, count) in self.evicted.iter().zip(evicted) {
-            if count > 0 {
-                counter.fetch_add(count, Ordering::Relaxed);
-            }
-        }
+        drop(ring);
     }
 
     /// What `tenant` has under `request_id`. An expired record is removed
@@ -1019,13 +1025,20 @@ impl EvidenceStore {
     }
 
     /// Records and estimated bytes currently retained.
+    #[cfg(test)]
     pub(crate) fn retained(&self) -> (usize, usize) {
         self.fresh(Instant::now(), |ring| (ring.live(), ring.bytes))
     }
 
     /// Prometheus text for retention and retrievals.
     pub(crate) fn render_prometheus(&self) -> String {
-        let (records, bytes) = self.retained();
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        // Together, so that the totals account for exactly these records.
+        let (records, bytes, stored, resets, evicted) = self.fresh(Instant::now(), |ring| {
+            let evicted = self.evicted.each_ref().map(load);
+            let (stored, resets) = (load(&self.stored), load(&self.resets));
+            (ring.live(), ring.bytes, stored, resets, evicted)
+        });
         let mut out = String::new();
         for (name, kind, help, value) in [
             (
@@ -1044,13 +1057,13 @@ impl EvidenceStore {
                 "ferrum_alloy_diagnostics_stored_total",
                 "counter",
                 "Request evidence records retained.",
-                self.stored.load(Ordering::Relaxed),
+                stored,
             ),
             (
                 "ferrum_alloy_diagnostics_resets_total",
                 "counter",
                 "Times the evidence store was emptied after a panic while it was locked.",
-                self.resets.load(Ordering::Relaxed),
+                resets,
             ),
         ] {
             out.push_str(&format!(
@@ -1063,10 +1076,10 @@ impl EvidenceStore {
                 "Retained records evicted to stay within a bound.",
                 "reason",
                 &[
-                    ("count", &self.evicted[0]),
-                    ("bytes", &self.evicted[1]),
-                    ("request_id_limit", &self.evicted[2]),
-                    ("age", &self.evicted[3]),
+                    ("count", evicted[0]),
+                    ("bytes", evicted[1]),
+                    ("request_id_limit", evicted[2]),
+                    ("age", evicted[3]),
                 ][..],
             ),
             (
@@ -1074,10 +1087,10 @@ impl EvidenceStore {
                 "Finalized requests whose evidence was not retained.",
                 "reason",
                 &[
-                    ("untagged", &self.skipped[0]),
-                    ("too_large", &self.skipped[1]),
-                    ("request_id_conflict", &self.skipped[2]),
-                    ("fair_share", &self.skipped[3]),
+                    ("untagged", load(&self.skipped[0])),
+                    ("too_large", load(&self.skipped[1])),
+                    ("request_id_conflict", load(&self.skipped[2])),
+                    ("fair_share", load(&self.skipped[3])),
                 ][..],
             ),
             (
@@ -1085,8 +1098,8 @@ impl EvidenceStore {
                 "Diagnostic retrieval requests by outcome; denials count as not_found.",
                 "outcome",
                 &[
-                    ("served", &self.retrievals[0]),
-                    ("not_found", &self.retrievals[1]),
+                    ("served", load(&self.retrievals[0])),
+                    ("not_found", load(&self.retrievals[1])),
                 ][..],
             ),
             (
@@ -1094,17 +1107,14 @@ impl EvidenceStore {
                 "Diagnostic retrievals denied because the authorizer timed out or panicked.",
                 "reason",
                 &[
-                    ("timeout", &self.authorizer_failures[0]),
-                    ("panic", &self.authorizer_failures[1]),
+                    ("timeout", load(&self.authorizer_failures[0])),
+                    ("panic", load(&self.authorizer_failures[1])),
                 ][..],
             ),
         ] {
             out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} counter\n"));
-            for (value_label, counter) in values {
-                out.push_str(&format!(
-                    "{name}{{{label}=\"{value_label}\"}} {}\n",
-                    counter.load(Ordering::Relaxed)
-                ));
+            for (value_label, value) in values {
+                out.push_str(&format!("{name}{{{label}=\"{value_label}\"}} {value}\n"));
             }
         }
         out
@@ -2714,6 +2724,55 @@ mod tests {
         let live = metric(&store, "ferrum_alloy_diagnostics_records");
         assert_eq!(evicted("age") + evicted("count") + live, stored);
         check(&store);
+    }
+
+    /// A scrape's stored and evicted totals describe the records it reports,
+    /// not those admitted while it frees expired ones.
+    #[test]
+    fn a_scrape_reads_the_totals_before_it_frees_records() {
+        let store = aging_store(10);
+        fill_and_expire(&store, 3);
+        let admit = |store: &EvidenceStore| store.record(evidence(Some("acme"), "late"));
+        store.before_free.set(admit).unwrap();
+        let text = store.render_prometheus();
+        for line in [
+            "ferrum_alloy_diagnostics_records 0",
+            "ferrum_alloy_diagnostics_stored_total 3",
+            r#"ferrum_alloy_diagnostics_evicted_total{reason="age"} 3"#,
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} not in:\n{text}");
+        }
+        assert_eq!(held(&store, "acme"), 1, "admitted during the scrape");
+        check(&store);
+    }
+
+    /// Every scrape during concurrent admissions accounts exactly.
+    #[test]
+    fn concurrent_scrapes_agree_with_the_retained_records() {
+        let store = EvidenceStore::new(&settings(8, 1024 * 1024));
+        let value = |text: &str, series: &str| -> u64 {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(series)?.rsplit(' ').next())
+                .map(|value| value.parse::<u64>().unwrap())
+                .sum()
+        };
+        std::thread::scope(|scope| {
+            for thread in 0..2 {
+                let store = &store;
+                scope.spawn(move || {
+                    for n in 0..500 {
+                        store.record(evidence(Some("acme"), &format!("req-{thread}-{n}")));
+                    }
+                });
+            }
+            for _ in 0..200 {
+                let text = store.render_prometheus();
+                let evicted = value(&text, "ferrum_alloy_diagnostics_evicted_total{");
+                let records = value(&text, "ferrum_alloy_diagnostics_records ");
+                let stored = value(&text, "ferrum_alloy_diagnostics_stored_total ");
+                assert_eq!(records + evicted, stored);
+            }
+        });
     }
 
     #[tokio::test]
