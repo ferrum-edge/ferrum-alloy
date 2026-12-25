@@ -282,7 +282,7 @@ The credentials file holds the token and nothing else; point it at the same file
 | Key | Default | Meaning |
 |---|---|---|
 | `app_endpoints` | `true` | Also serve liveness and readiness on the application listener, for gateway checks. These take precedence over app routes, so startup fails if an app route matches either path (see [route conflicts](#route-conflicts-on-the-application-listener)). Liveness there is not subject to `server.max_in_flight_requests`; readiness is. |
-| `liveness_path` | `/livez` | Literal path: it starts with `/` and has no `{`, `}`, `*`, space, or segment starting with `:`. |
+| `liveness_path` | `/livez` | Literal path: it starts with `/` and has no `{`, `}`, `*`, `?`, `#`, space, or segment starting with `:`, nor another character that a request path cannot carry, such as `<` or a control character. It is compared with the request path as sent, so write a percent-encoded path in its encoded form (`/caf%C3%A9`). |
 | `readiness_path` | `/readyz` | Literal path, like `liveness_path`. Must differ from it. |
 | `cache_ttl_ms` | `5000` | Readiness results are reused for this long, with single-flight refresh. |
 | `check_timeout_ms` | `2000` | Per-check timeout |
