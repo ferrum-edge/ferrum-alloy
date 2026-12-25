@@ -23,11 +23,9 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-/// Whether `text` matches `pattern`, for the patterns that say how a version
-/// or an id is spelled. `None` for the manifest's path, host and URL
-/// patterns: `validate` implements those, and `ferrum-alloy-edge`'s tests
-/// compare it with the schema.
-fn matches_pattern(pattern: &str, text: &str) -> Option<bool> {
+/// Whether `text` matches `pattern`, for every pattern the two schemas use.
+/// Any other panics, so a schema change cannot pass unchecked.
+fn matches_pattern(pattern: &str, text: &str) -> bool {
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     let lower_hex = |len: usize| {
         text.len() == len
@@ -35,25 +33,89 @@ fn matches_pattern(pattern: &str, text: &str) -> Option<bool> {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
+    // One to `max` ASCII letters, digits, or `extra`.
+    let word = |max: usize, extra: &str| {
+        (1..=max).contains(&text.len())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
     match pattern {
-        r"^1\.[0-9]{1,4}$" => Some(
-            text.strip_prefix("1.")
-                .is_some_and(|minor| (1..=4).contains(&minor.len()) && digits(minor)),
-        ),
-        r"^0*1(\.|$)" => {
-            let major = text.split('.').next().unwrap();
-            Some(major.trim_start_matches('0') == "1")
+        r"^1\.[0-9]{1,4}$" => text
+            .strip_prefix("1.")
+            .is_some_and(|minor| (1..=4).contains(&minor.len()) && digits(minor)),
+        r"^0*1(\.|$)" => text.split('.').next().unwrap().trim_start_matches('0') == "1",
+        "^[0-9a-f]{32}$" => lower_hex(32),
+        "^[0-9a-f]{16}$" => lower_hex(16),
+        "^[A-Za-z0-9._:-]{1,64}$" => word(64, "._:-"),
+        "^[A-Za-z0-9_-]{1,64}$" => word(64, "_-"),
+        "^[a-z0-9][a-z0-9-]{0,62}$" => {
+            word(63, "-") && !text.starts_with('-') && !text.bytes().any(|b| b.is_ascii_uppercase())
         }
-        "^[0-9a-f]{32}$" => Some(lower_hex(32)),
-        "^[0-9a-f]{16}$" => Some(lower_hex(16)),
-        "^[A-Za-z0-9._:-]{1,64}$" => Some(
-            (1..=64).contains(&text.len())
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b)),
-        ),
-        _ => None,
+        "^[a-zA-Z0-9][a-zA-Z0-9._-]*$" => {
+            word(usize::MAX, "._-") && !text.starts_with(['.', '_', '-'])
+        }
+        "^[^/ @]+$" => !text.is_empty() && !text.contains(['/', ' ', '@']),
+        "/$" => text.ends_with('/'),
+        // `.` stops at a line break, which the control-character pattern
+        // beside this one refuses anyway.
+        r"^(?!.*//)(?!.*(?:^|/)\.{1,2}(?:/|$))/[^{}*~ ?#;%\\]*$" => {
+            text.starts_with('/')
+                && !text.contains("//")
+                && !text.split('/').any(|segment| matches!(segment, "." | ".."))
+                && !text.contains(['{', '}', '*', '~', ' ', '?', '#', ';', '%', '\\'])
+        }
+        r"^(?![\s\S]*[\x00-\x1F\x7F])" => !text.chars().any(|c| c.is_ascii_control()),
+        r"^(?![\s\S]*[\x00-\x08\x0B\x0C\x0E-\x1F])" => !text
+            .chars()
+            .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r')),
+        "^https?://[^/@]+(/.*)?$" => text
+            .strip_prefix("https://")
+            .or_else(|| text.strip_prefix("http://"))
+            .is_some_and(|rest| {
+                let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+                !authority.is_empty()
+                    && !authority.contains('@')
+                    && !path.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+            }),
+        CLEARTEXT_PATTERN => text.starts_with("https://") || is_loopback_cleartext(text),
+        other => panic!("unsupported schema pattern {other}"),
     }
+}
+
+/// `gateway.otel_endpoint`: cleartext only to a loopback IP literal.
+const CLEARTEXT_PATTERN: &str = concat!(
+    r"^(?:https://|http://(?:127(?:\.[0-9]{1,3}){3}|\[::1\])(?::[0-9]*)?(?:[/?#]|[",
+    r"\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000",
+    r"]*(?![\s\S])))"
+);
+
+/// The `http://` half of [`CLEARTEXT_PATTERN`].
+fn is_loopback_cleartext(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("http://") else {
+        return false;
+    };
+    // The authority ends at `/`, `?`, `#`, or whitespace up to the end.
+    let authority = match rest.find(['/', '?', '#']) {
+        Some(end) => &rest[..end],
+        None => rest.trim_end(),
+    };
+    let port = if let Some(port) = authority.strip_prefix("[::1]") {
+        port
+    } else {
+        let end = authority.find(':').unwrap_or(authority.len());
+        let (host, port) = authority.split_at(end);
+        let octets: Vec<&str> = host.split('.').collect();
+        let octet = |o: &&str| (1..=3).contains(&o.len()) && o.bytes().all(|b| b.is_ascii_digit());
+        if octets.len() != 4 || octets[0] != "127" || !octets.iter().all(octet) {
+            return false;
+        }
+        port
+    };
+    port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_type(value: &Value, name: &str) -> bool {
@@ -113,8 +175,7 @@ fn check(value: &Value, schema: &Value, root: &Value, path: &str, errors: &mut V
                 .is_none_or(|v| v.chars().count() as f64 <= number.unwrap()),
             "pattern" => value
                 .as_str()
-                .and_then(|v| matches_pattern(argument.as_str().unwrap(), v))
-                .unwrap_or(true),
+                .is_none_or(|v| matches_pattern(argument.as_str().unwrap(), v)),
             "required" => requires(argument),
             "dependentRequired" => argument
                 .as_object()
@@ -182,6 +243,106 @@ fn schema_errors(value: &Value, schema: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     check(value, schema, schema, "", &mut errors);
     errors
+}
+
+/// The checker knows every pattern in both schemas, including those of
+/// members no fixture has.
+#[test]
+fn the_checker_supports_every_schema_pattern() {
+    fn visit(value: &Value, count: &mut usize) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(pattern)) = map.get("pattern") {
+                    matches_pattern(pattern, "");
+                    *count += 1;
+                }
+                map.values().for_each(|value| visit(value, count));
+            }
+            Value::Array(values) => values.iter().for_each(|value| visit(value, count)),
+            _ => {}
+        }
+    }
+    for schema in [REPORT_SCHEMA, MANIFEST_SCHEMA] {
+        let mut count = 0;
+        visit(&read_json(&repo(schema)), &mut count);
+        assert!(count > 0, "{schema}");
+    }
+}
+
+/// The checker refuses and admits what the manifest's patterns do.
+#[test]
+fn the_checker_enforces_the_manifest_patterns() {
+    let schema = read_json(&repo(MANIFEST_SCHEMA));
+    let base = read_json(&repo(
+        "contracts/ferrum-contracts/fixtures/service-manifest/valid/agents-enabled.json",
+    ));
+    assert_eq!(schema_errors(&base, &schema), Vec::<String>::new());
+    let long = "a".repeat(64);
+    for (table, field, admitted, refused) in [
+        (
+            "service",
+            "name",
+            &["a", "0-a", &long[..63]][..],
+            &["", "Orders", "-a", "a_b", &long][..],
+        ),
+        (
+            "api",
+            "public_path",
+            &["/", "/a/b.c", "/a|b"],
+            &[
+                "a", "/a?b", "/a#b", "/a//b", "/a/../b", "/a/.", "/~a", "/a\n",
+            ],
+        ),
+        (
+            "api",
+            "service_base_path",
+            &["/", "/a/"],
+            &["/a", "a/", "/{a}/"],
+        ),
+        (
+            "upstream",
+            "host",
+            &["orders", "[::1]", "a\tb"],
+            &["", "a/b", "a@b", "a b", "a\u{1}b"],
+        ),
+        (
+            "gateway",
+            "namespace",
+            &["a", "A.b_c-d"],
+            &["", ".a", "a/b"],
+        ),
+        (
+            "gateway",
+            "otel_endpoint",
+            &[
+                "https://otel",
+                "https://otel:4318/v1/traces?a=b",
+                "http://127.0.0.1:4318/v1",
+                "http://[::1]",
+                "http://127.0.0.1 ",
+            ],
+            &[
+                "otel",
+                "https://",
+                "https://a@b/",
+                "http://otel/",
+                "http://127.0.0/",
+                "http://127.0.0.1x/",
+                "http://[::1]:a/",
+                "https://a/\n",
+            ],
+        ),
+        ("agents", "namespace", &["a_B-1"], &["", "a.b"]),
+    ] {
+        for (values, expected) in [(admitted, true), (refused, false)] {
+            for value in values {
+                let mut manifest = base.clone();
+                manifest[table][field] = json!(value);
+                let errors = schema_errors(&manifest, &schema);
+                assert_eq!(errors.is_empty(), expected, "{table}.{field} {value:?}");
+            }
+        }
+    }
 }
 
 fn diagnose(input: &Path, output: &Path) -> Output {
