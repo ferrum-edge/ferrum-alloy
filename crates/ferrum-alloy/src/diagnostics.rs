@@ -891,6 +891,12 @@ impl EvidenceStore {
         }
     }
 
+    /// Locks the store until the result is dropped, to hold up its readers.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> impl Sized + '_ {
+        self.ring()
+    }
+
     /// Locks the store. A panic while it was locked may have left its
     /// indexes half-updated, so a poisoned store starts again empty.
     fn ring(&self) -> MutexGuard<'_, Ring> {

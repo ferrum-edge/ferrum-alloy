@@ -350,8 +350,11 @@ impl Metrics {
 
     /// Reads every metric now, to be formatted later in batches. An async
     /// caller can yield between batches, so a large registry does not occupy
-    /// its executor thread; whatever is recorded meanwhile is left out. The
-    /// concatenated batches are what [`Self::render_prometheus`] returns.
+    /// its executor thread. The values are frozen for rendering: whatever is
+    /// recorded after this returns is left out. They are sampled one after
+    /// the other, not in one atomic read of the registry, so a request
+    /// recorded by another thread during this call may be in some of them
+    /// only. [`Self::render_prometheus`] samples and formats the same way.
     pub fn prometheus_snapshot(&self) -> PrometheusSnapshot {
         let mut entries: Vec<SeriesEntry> = self
             .series
@@ -367,6 +370,7 @@ impl Metrics {
             })
             .unwrap_or_default();
         entries.sort_by(|a, b| (a.0.0, &*a.0.1, a.0.2).cmp(&(b.0.0, &*b.0.1, b.0.2)));
+        let series = entries.len();
         entries.push((
             (OVERFLOW_LABEL, Arc::from(OVERFLOW_LABEL), 0),
             Arc::clone(&self.overflow),
@@ -382,13 +386,13 @@ impl Metrics {
             families: [durations, times_to_headers],
             family: 0,
             row: 0,
-            rest: self.render_unlabeled_by_route(),
+            rest: self.render_fixed(series),
         }
     }
 
     /// Every metric after the per-series histograms: a small, fixed number
-    /// of lines.
-    fn render_unlabeled_by_route(&self) -> String {
+    /// of lines. `series` is the number of series the histograms cover.
+    fn render_fixed(&self, series: usize) -> String {
         let mut out = String::new();
         let _ = writeln!(
             out,
@@ -444,8 +448,7 @@ impl Metrics {
         );
         let _ = writeln!(
             out,
-            "# HELP ferrum_alloy_metric_series Distinct request metric series (capped).\n# TYPE ferrum_alloy_metric_series gauge\nferrum_alloy_metric_series {}",
-            self.series_len()
+            "# HELP ferrum_alloy_metric_series Distinct request metric series (capped).\n# TYPE ferrum_alloy_metric_series gauge\nferrum_alloy_metric_series {series}"
         );
         out
     }
@@ -467,8 +470,8 @@ const SERIES_FAMILIES: [(&str, &str); 2] = [
 /// lines each.
 const RENDER_BATCH_SERIES: usize = 32;
 
-/// The values of every metric at one moment, formatted in batches. See
-/// [`Metrics::prometheus_snapshot`].
+/// Sampled metric values, frozen for rendering in batches. Not an atomic
+/// read of the whole registry; see [`Metrics::prometheus_snapshot`].
 #[derive(Debug)]
 pub struct PrometheusSnapshot {
     keys: Vec<SeriesKey>,
@@ -733,10 +736,10 @@ mod tests {
         assert!(out.ends_with("\nferrum_alloy_metric_series 3\n"));
     }
 
-    /// A snapshot is one moment, whatever is recorded between its batches,
-    /// and each batch is bounded.
+    /// A snapshot keeps its values, whatever is recorded between its
+    /// batches, and each batch is bounded.
     #[test]
-    fn batches_render_the_moment_of_the_snapshot() {
+    fn batches_render_the_frozen_values() {
         // Series counts around the batch size; the overflow row is one more.
         for series in [0, 1, 30, 31, 32, 33, 100] {
             let metrics = Metrics::with_max_series(1_000);
@@ -761,6 +764,30 @@ mod tests {
             }
             assert_eq!(out, expected, "{series} series");
         }
+    }
+
+    /// The series gauge counts the captured series, also while other threads
+    /// add more.
+    #[test]
+    fn the_series_gauge_matches_the_rendered_series() {
+        let metrics = Metrics::default();
+        std::thread::scope(|scope| {
+            let adder = scope.spawn(|| {
+                for n in 0..1_500 {
+                    metrics.series_for("GET", &format!("/r/{n}"), 200);
+                }
+            });
+            loop {
+                let finished = adder.is_finished();
+                let snapshot = metrics.prometheus_snapshot();
+                // Every key but the overflow row.
+                let gauge = format!("ferrum_alloy_metric_series {}\n", snapshot.keys.len() - 1);
+                assert!(snapshot.rest.ends_with(&gauge));
+                if finished {
+                    break;
+                }
+            }
+        });
     }
 
     /// Checks every rendered histogram series in one exposition: cumulative
