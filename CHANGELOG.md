@@ -51,8 +51,9 @@ no new settings.
 - Adopted `contracts-edge-1.4.0` across the same 35 pinned files. Only the three Edge vocabularies changed: the meanings
   of three error classes, notes, Edge provenance and version numbers.
 - With `--format json`, `check`, `diagnose` and `version` print one JSON document on stdout for every failure too. A
-  failure without a result prints `{"errors": [...]}`. That document names the option or kind of problem, the reason
-  and any valid choices, never the rejected text or the path or URL given. Exit codes are unchanged. (#434)
+  failure without a result prints `{"errors": [...]}`. For rejected arguments, that document names the option or kind of
+  problem, the reason and any valid choices, never the rejected text or the path or URL given. Exit codes are
+  unchanged. (#434)
 - `/metrics` formats large registries in steps that yield to other requests, and renders at most two scrapes at once;
   further ones wait. (#438)
 - Requests past the metric series cap, and route templates past the interner cap, no longer take a global write lock.
