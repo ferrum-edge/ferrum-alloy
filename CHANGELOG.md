@@ -10,9 +10,11 @@ under the [stability policy](docs/release.md#stability-policy).
 
 - **Health and OpenAPI paths that no request can match are refused.** `health.liveness_path`, `health.readiness_path` and
   `openapi.path` may not contain `?`, `#` or another character that a request path cannot carry, such as `<` or a control
-  character. `1.3.0` accepted them and answered `404`. Remove the query or fragment, or percent-encode the character. (#429)
-- **Diagnostic reports outside the v1 schema are refused.** `schema_version` must spell its major as `1`, not `01`, and
-  `scope.attempt` starts at 1; leave it out when unknown. (#436)
+  character, and may be at most 65,534 bytes long. `1.3.0` accepted such paths but never served them: with `?` or `#`,
+  the request got `404`; with the other characters or a longer path, the HTTP parser refused it. Remove the query or
+  fragment, percent-encode the character, or shorten the path. (#429)
+- **Diagnostic reports with a major version not spelled `1`, or with attempt 0, are refused.** Write the major of
+  `schema_version` as `1`, not `01`. `scope.attempt` starts at 1; leave it out when unknown. (#436)
 - **A service manifest `schema_version` with a sign, such as `+1.0`, is refused.** Write `1.0`. (#431)
 
 ### Added
@@ -23,13 +25,14 @@ under the [stability policy](docs/release.md#stability-policy).
 ### Changed
 
 - With `--format json`, `check`, `diagnose` and `version` print one JSON document on stdout for every failure too. A
-  failure without a result prints `{"errors": [...]}`. For rejected arguments and feature names, the document gives the
-  option or kind of problem and the valid choices, never the rejected text. Exit codes are unchanged. (#434)
+  failure without a result prints `{"errors": [...]}`. That document names the option or kind of problem, the reason
+  and any valid choices, never the rejected text or the path or URL given. Exit codes are unchanged. (#434)
 - `/metrics` formats large registries in steps that yield to other requests, and renders at most two scrapes at once;
   further ones wait. (#438)
 - Requests past the metric series cap, and route templates past the interner cap, no longer take a global write lock.
   (#427)
-- An evidence store whose records have all expired is emptied in one step and freed outside its lock. (#430)
+- An evidence store whose records have all expired is emptied in one step. The records are freed outside its lock,
+  except when another thread is still freeing earlier ones. (#430)
 - `ferrum-alloy diagnose --otlp` builds only the selected trace's spans, and none for `--list-traces`. (#432)
 - `ferrum-alloy diagnose` no longer copies findings or walks JSON output when no credential is configured. (#440)
 - The Edge policy classifies each header name once when stripping gateway-written headers, and not at all for verified
