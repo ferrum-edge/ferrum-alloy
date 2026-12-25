@@ -45,6 +45,10 @@ pub const EDGE_MAX_BACKEND_PATH_LENGTH: usize = 2_048;
 pub const EDGE_MAX_BACKEND_HOST_LENGTH: usize = 255;
 
 /// A service manifest.
+///
+/// Serialized as JSON it is the shared v1 data model: an absent optional
+/// field is left out, never written as `null`, which v1 refuses. Reading
+/// still takes `null` as absent, because Alloy 1.3.0 and older wrote it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -60,7 +64,7 @@ pub struct ServiceManifest {
     /// How the gateway reaches the service.
     pub upstream: ManifestUpstream,
     /// Health endpoint for gateway active checks.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<ManifestHealth>,
     /// Gateway-side timeouts.
     #[serde(default)]
@@ -74,7 +78,7 @@ pub struct ServiceManifest {
     pub auth: ManifestAuth,
     /// AI-agent tools: the document-level `x-ferrum-mcp` that `openapi
     /// export` writes. Absent: the document is left as the code produced it.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<ManifestAgents>,
 }
 
@@ -86,10 +90,10 @@ pub struct ManifestService {
     /// Service name (`[a-z0-9][a-z0-9-]{0,62}`).
     pub name: String,
     /// Version.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Description.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
@@ -110,7 +114,7 @@ pub struct ManifestApi {
     #[serde(default = "default_true")]
     pub strip_public_path: bool,
     /// Path to the exported OpenAPI document, relative to the manifest.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openapi: Option<String>,
 }
 
@@ -139,14 +143,14 @@ pub struct ManifestUpstream {
     /// Client certificate Edge presents to the service
     /// (`backend_tls_client_cert_path`). Required for verified gateway
     /// identity.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_client_cert_path: Option<String>,
     /// Matching private key (`backend_tls_client_key_path`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_client_key_path: Option<String>,
     /// CA bundle Edge uses to verify the service certificate
     /// (`backend_tls_server_ca_cert_path`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_ca_path: Option<String>,
 }
 
@@ -209,6 +213,7 @@ pub struct ManifestGateway {
     /// Edge namespace.
     pub namespace: String,
     /// Proxy id (defaults to the service name).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy_id: Option<String>,
     /// Attach Edge's `correlation_id` plugin (`x-request-id`).
     pub correlation_id: bool,
@@ -216,8 +221,10 @@ pub struct ManifestGateway {
     /// plugin is attached either way, because only it removes a caller's
     /// `traceparent`/`tracestate`; without an endpoint it exports nothing
     /// and forwards no trace context.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub otel_endpoint: Option<String>,
     /// Edge root sampling ratio for new traces.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub otel_root_sampling_ratio: Option<f64>,
 }
 
@@ -242,6 +249,7 @@ pub struct ManifestAuth {
     /// verifies tokens itself). Export does not generate Edge
     /// authentication yet, so `edge export` refuses `gateway` rather than
     /// produce configuration that authenticates nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
 
@@ -259,9 +267,11 @@ pub struct ManifestAgents {
     pub enabled: bool,
     /// MCP endpoint path (`x-ferrum-mcp.endpoint.path`), under
     /// `api.public_path`. Edge's default is `{public_path}/mcp`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint_path: Option<String>,
     /// Tool-name prefix (`x-ferrum-mcp.namespace`, 1-64 characters of
     /// `A-Za-z0-9_-`). Defaults to `service.name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
 }
 
@@ -360,10 +370,13 @@ impl ServiceManifest {
         if self.schema != MANIFEST_SCHEMA {
             errors.push(format!("schema must be {MANIFEST_SCHEMA:?}"));
         }
+        // Digits only, as in the v1 schema's `^0*1(\.|$)`: `u32` parsing
+        // alone also takes a leading `+`.
         let major = self
             .schema_version
             .split('.')
             .next()
+            .filter(|m| m.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|m| m.parse::<u32>().ok());
         if major != Some(MANIFEST_MAJOR) {
             errors.push(format!(

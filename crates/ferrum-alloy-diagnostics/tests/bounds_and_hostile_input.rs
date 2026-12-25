@@ -257,13 +257,51 @@ fn wrong_schema_and_bad_versions_are_rejected() {
         parse(&report),
         Err(ReportError::WrongSchema { .. })
     ));
-    for version in ["1", "1.x", "01.0.0", "", "99999.0"] {
+    for version in [
+        "1", "1.x", "01.0.0", "", "99999.0", "2.0", "+1.0", " 1.0", "1.", "1.00000",
+        // The schema's major is the literal `1` (#436).
+        "01.0", "001.1", "0001.0",
+    ] {
         let mut report = base();
         report["schema_version"] = json!(version);
         assert!(
             matches!(parse(&report), Err(ReportError::UnsupportedVersion { .. })),
             "version {version:?}"
         );
+    }
+}
+
+/// Versions the v1 schema admits are kept as written, never relabeled, and a
+/// newer minor version is reported (#436).
+#[test]
+fn accepted_versions_are_kept_as_written() {
+    for (version, newer) in [("1.0", false), ("1.00", false), ("1.1234", true)] {
+        let mut report = base();
+        report["schema_version"] = json!(version);
+        let parsed = parse(&report).unwrap();
+        assert_eq!(parsed.report.schema_version, version);
+        let warned = parsed.warnings.iter().any(|w| w.path == "/schema_version");
+        assert_eq!(warned, newer, "{version}");
+    }
+}
+
+/// The v1 schema counts attempts from 1; a report that says 0 would be
+/// written back with it.
+#[test]
+fn a_zero_attempt_is_rejected() {
+    for (attempt, accepted) in [(0, false), (1, true)] {
+        let mut report = base();
+        let mut observation = observation("o1");
+        observation["scope"]["attempt"] = json!(attempt);
+        report["observations"] = json!([observation]);
+        match parse(&report) {
+            Ok(_) => assert!(accepted),
+            Err(error) => {
+                assert!(!accepted);
+                let messages = validation_messages(error);
+                assert!(messages[0].contains("at least 1"), "{messages:?}");
+            }
+        }
     }
 }
 
