@@ -452,6 +452,7 @@ fn malformed_span_entries_count_against_the_span_limit() {
 /// holds only that trace.
 #[test]
 fn a_selected_trace_imports_as_if_it_were_alone() {
+    const ATTEMPT_TRACE: &str = "5bf92f3577b34da6a3ce929d0e0e4736";
     let mixed: Vec<String> = [
         "edge-alloy-trace.jsonl",
         "edge-attempt-spans.jsonl",
@@ -459,14 +460,18 @@ fn a_selected_trace_imports_as_if_it_were_alone() {
     ]
     .iter()
     .flat_map(|name| {
-        let text = otlp_fixture(name);
+        let mut text = otlp_fixture(name);
+        if *name == "edge-attempt-spans.jsonl" {
+            // It reuses the main trace's ids with other content.
+            text = text.replace(OK_TRACE, ATTEMPT_TRACE);
+        }
         text.lines().map(str::to_owned).collect::<Vec<_>>()
     })
     .collect();
     let mixed = mixed.join("\n");
     let limits = ImportLimits::default();
     let ids = trace_ids(&mixed, &limits).unwrap();
-    assert!(ids.len() >= 3, "{ids:?}");
+    assert_eq!(ids.len(), 4, "{ids:?}");
     assert!(ids.is_sorted());
     for id in &ids {
         let alone: Vec<String> = mixed
@@ -483,9 +488,12 @@ fn a_selected_trace_imports_as_if_it_were_alone() {
             })
             .collect();
         let alone = alone.join("\n");
-        let expected = import(&alone, None, collector(), &limits);
-        assert_eq!(import(&mixed, Some(id), collector(), &limits), expected);
-        assert_eq!(import(&alone, Some(id), collector(), &limits), expected);
+        let select = |input: &str, id| import(input, id, collector(), &limits).unwrap();
+        let expected = select(&alone, None);
+        assert!(!expected.observations.is_empty(), "{id}");
+        assert_eq!(expected.subject.trace_id.as_ref(), Some(id));
+        assert_eq!(select(&mixed, Some(id)), expected);
+        assert_eq!(select(&alone, Some(id)), expected);
     }
 }
 
