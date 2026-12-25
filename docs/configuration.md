@@ -4,16 +4,29 @@ Alloy configuration is typed (`ferrum_alloy::config::AlloyConfig`) and validated
 
 ## Precedence
 
-Highest first:
+`AlloyApp` loads its configuration from these layers, highest first, unless you pass it an [`AlloyConfig` of your own](#passing-an-alloyconfig):
 
 1. **Builder overrides**: explicit calls such as `AlloyApp::new("name")` (sets `service.name`), `.bind(addr)`, `.management_bind(addr)`, `.version(v)`.
 2. **Environment**: the `FERRUM_ALLOY_*` variables listed below.
 3. **Configuration file**: TOML, from `AlloyApp::config_file(path)` or else `FERRUM_ALLOY_CONFIG`. The file must exist when named. Without either, no file is read.
 4. **Defaults**: shown in the reference below.
 
-`AlloyApp::config(AlloyConfig)` bypasses loading entirely: no file or environment is read.
-
 Merging is per key. A table in a higher layer replaces only the keys it sets.
+
+`AlloyApp::prepare()` loads and validates the configuration, and `run()` and `into_parts()` call it if you have not. The first success is cached: configuration set on the builder afterwards (`.bind(addr)`, `.config_file(path)`, `.config(config)`) has no effect. A failed call caches nothing.
+
+### Passing an `AlloyConfig`
+
+`AlloyApp::config(AlloyConfig)` bypasses all of these layers. No file or environment is read, and the builder overrides `.bind(addr)`, `.management_bind(addr)`, and `.version(v)` are ignored, whether they are called before or after `.config(config)`. The only field Alloy fills in is a missing `service.name`, from `AlloyApp::new("name")`. The configuration is still validated. Set the fields before passing it:
+
+```rust
+let mut config = AlloyConfig::default();
+config.server.bind = "127.0.0.1:18888".parse()?;
+config.management.bind = "127.0.0.1:19999".parse()?;
+config.service.version = Some(env!("CARGO_PKG_VERSION").into());
+
+AlloyApp::new("orders").config(config).router(router).run().await?;
+```
 
 ## Strictness
 
@@ -21,7 +34,7 @@ Merging is per key. A table in a higher layer replaces only the keys it sets.
 - Unknown `FERRUM_ALLOY_*` variables are errors, which catches typos. The command's own variables (below) are known and ignored.
 - Values must parse:
   - integers must be non-negative;
-  - booleans are `true`/`false`/`1`/`0`;
+  - booleans are `true` or `false` in TOML; in an environment variable, `1` and `0` work too;
   - floats must be finite;
   - socket addresses must be `IP:port` (host names are rejected).
 - Every section parses whether or not its Cargo feature is compiled. Enabling a section whose feature is missing is an error, not a no-op. For example, `otlp.enabled = true` without `otel` fails.
