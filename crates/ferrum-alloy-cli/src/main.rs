@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 
 mod check;
 mod diagnose;
@@ -205,27 +206,24 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
     }
 }
 
-/// Whether the arguments ask for JSON output. Read from the raw arguments,
-/// because rejected ones have no parsed form. Only these subcommands have a
-/// JSON format; `edge export --format` names other kinds of output.
+/// Whether the arguments, up to any `--`, ask for JSON output. Read from the
+/// raw arguments, because rejected ones have no parsed form and may precede
+/// the subcommand. Only these subcommands have a JSON format; `edge export
+/// --format` names other kinds of output.
 fn wants_json(args: &[OsString]) -> bool {
-    let mut args = args.iter().skip(1).map(|arg| arg.to_str());
-    if !matches!(
-        args.next().flatten(),
-        Some("check" | "diagnose" | "version")
-    ) {
-        return false;
-    }
-    let mut after_flag = false;
-    for arg in args {
-        match arg {
-            Some("--") => return false,
-            Some("--format=json") => return true,
-            Some("json") if after_flag => return true,
-            _ => after_flag = arg == Some("--format"),
-        }
-    }
-    false
+    let args: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_str().unwrap_or_default())
+        .take_while(|arg| *arg != "--")
+        .collect();
+    let cli = Cli::command();
+    let subcommand = args
+        .iter()
+        .find(|arg| **arg == "help" || cli.find_subcommand(arg).is_some());
+    matches!(subcommand, Some(&("check" | "diagnose" | "version")))
+        && (args.contains(&"--format=json")
+            || args.windows(2).any(|pair| pair == ["--format", "json"]))
 }
 
 /// The JSON document of a failure that has printed none.
@@ -238,20 +236,45 @@ fn print_json_error(message: &str) {
     let _ = print(&format!("{value:#}\n"));
 }
 
+/// Describes rejected arguments for the JSON document: the kind of problem,
+/// the options it concerns, and the valid choices. Never the rejected text,
+/// which may be a credential given in the wrong place.
+fn usage_reason(error: &clap::Error) -> String {
+    let kind = error.kind();
+    let mut reason = kind.as_str().unwrap_or("invalid arguments").to_owned();
+    let mut add = |label: &str, context: ContextKind| {
+        let names = match error.get(context) {
+            Some(ContextValue::String(name)) => name.clone(),
+            Some(ContextValue::Strings(names)) if !names.is_empty() => names.join(", "),
+            _ => return,
+        };
+        reason.push_str(label);
+        reason.push_str(&names);
+    };
+    // For an unknown argument, this context is what the caller typed; for
+    // every other kind it is the option as the command declares it.
+    if kind != ErrorKind::UnknownArgument {
+        add(": ", ContextKind::InvalidArg);
+        if error.get(ContextKind::PriorArg) == error.get(ContextKind::InvalidArg) {
+            add("; given more than once: ", ContextKind::PriorArg);
+        } else {
+            add("; conflicts with: ", ContextKind::PriorArg);
+        }
+    }
+    add("; valid values: ", ContextKind::ValidValue);
+    add("; valid subcommands: ", ContextKind::ValidSubcommand);
+    reason.push_str("; see --help");
+    reason
+}
+
 /// Reports arguments clap rejected, or prints the help or version it was
 /// asked for, exactly as `clap::Error::exit` does, plus the JSON document.
 fn usage_error(error: &clap::Error, json: bool) -> ExitCode {
-    let code = error.exit_code();
     if json && error.use_stderr() {
-        // The first paragraph is the error; usage and tips follow it.
-        let text = error.render().to_string();
-        let text = text.split("\n\n").next().unwrap_or_default().trim();
-        let text = text.strip_prefix("error: ").unwrap_or(text);
-        let redactor = edge_lookup::CredentialRedactor::from_env();
-        print_json_error(&redactor.redact(text));
+        print_json_error(&usage_reason(error));
     }
     let _ = error.print();
-    ExitCode::from(u8::try_from(code).unwrap_or(2))
+    ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2))
 }
 
 fn main() -> ExitCode {

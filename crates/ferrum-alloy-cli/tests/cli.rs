@@ -160,7 +160,9 @@ fn check_reports_an_unknown_feature_as_json() {
     assert_eq!(stderr(&output), "");
     let expected = serde_json::json!({
         "valid": false,
-        "errors": ["unknown feature \"nope\""],
+        "errors": ["unknown feature in --features; valid names: otel, edge, tls, \
+            postgres, openapi, openapi-ui, jwt, http-client, compression, cors, \
+            diagnostics, full, default"],
     });
     assert_eq!(json_document(&output), expected);
 
@@ -209,27 +211,6 @@ fn json_mode_prints_a_document_on_every_failing_exit() {
             1,
             "missing",
         ),
-        // Rejected arguments.
-        (
-            &["diagnose", "--format", "json"],
-            2,
-            "required arguments were not provided",
-        ),
-        (
-            &["check", "--format", "json", "--nope"],
-            2,
-            "unexpected argument '--nope' found",
-        ),
-        (
-            &["check", "--nope", "--format=json"],
-            2,
-            "unexpected argument '--nope' found",
-        ),
-        (
-            &["version", "--format", "json", "extra"],
-            2,
-            "unexpected argument 'extra' found",
-        ),
     ] {
         let output = run(args);
         assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
@@ -238,8 +219,54 @@ fn json_mode_prints_a_document_on_every_failing_exit() {
         assert_eq!(errors.len(), 1, "{args:?}: {document}");
         let error = errors[0].as_str().unwrap();
         assert!(error.contains(reason), "{args:?}: {error}");
-        assert!(!error.starts_with("error:") && !error.contains("Usage:"));
         assert!(stderr(&output).contains(reason), "{args:?}");
+    }
+
+    // Rejected arguments, before or after the subcommand. The document says
+    // what is wrong and what is valid, not what was typed.
+    for (args, reason) in [
+        (
+            &["diagnose", "--format", "json"][..],
+            "one or more required arguments were not provided: \
+             <--input <INPUT>|--otlp <OTLP>|--url <URL>|--edge-observation <EDGE_OBSERVATION>>; \
+             see --help",
+        ),
+        (
+            &["check", "--format", "json", "--nope"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["--nope", "check", "--format=json"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["--format", "json", "version"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["version", "--format", "json", "nope"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["diagnose", "--format", "json", "--timeout-ms", "nope"],
+            "invalid value for one of the arguments: --timeout-ms <TIMEOUT_MS>; see --help",
+        ),
+        (
+            &["check", "--format", "nope", "--format", "json"],
+            "one of the values isn't valid for an argument: --format <FORMAT>; \
+             valid values: human, json; see --help",
+        ),
+        (
+            &["check", "--format", "json", "--format", "json"],
+            "an argument cannot be used with one or more of the other specified arguments: \
+             --format <FORMAT>; given more than once: --format <FORMAT>; see --help",
+        ),
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), 2, "{args:?}");
+        let expected = serde_json::json!({ "errors": [reason] });
+        assert_eq!(json_document(&output), expected, "{args:?}");
+        assert!(stderr(&output).starts_with("error: "), "{args:?}");
     }
 
     // Without JSON output, failures leave stdout empty as before.
@@ -248,6 +275,8 @@ fn json_mode_prints_a_document_on_every_failing_exit() {
         &["check", "--nope"],
         &["check", "--format", "yaml"],
         &["edge", "export", "--format", "json"],
+        &["--nope", "edge", "check", "--format", "json"],
+        &["check", "--nope", "--", "--format", "json"],
     ] {
         let output = run(args);
         assert_ne!(code(&output), 0, "{args:?}");
@@ -259,18 +288,43 @@ fn json_mode_prints_a_document_on_every_failing_exit() {
     assert!(stdout(&help).contains("Usage:"));
 }
 
-/// A rejected argument that repeats a credential does not carry it to stdout.
+/// A credential given in the wrong place is never repeated in the document,
+/// wherever it came from; the text on stderr is unchanged.
 #[test]
-fn json_usage_errors_redact_credentials() {
-    let output = bin()
-        .env(TOKEN_ENV, "env-credential-value")
-        .args(["diagnose", "--format", "json", "--env-credential-value"])
-        .output()
-        .unwrap();
-    assert_eq!(code(&output), 2);
-    json_document(&output);
-    let text = stdout(&output);
-    assert!(!text.contains("env-credential-value"), "{text}");
+fn json_errors_never_repeat_rejected_text() {
+    const SECRET: &str = "misplaced-credential-value";
+    let dir = tempfile::tempdir().unwrap();
+    let token = write(dir.path(), "token", SECRET);
+    let flag = format!("--{SECRET}");
+    let url = [
+        "diagnose",
+        "--format=json",
+        "--url",
+        "http://127.0.0.1:9",
+        "--request-id",
+        "req-7",
+        "--token-file",
+        &token,
+    ];
+    for (args, exit) in [
+        ([&url[..], &[SECRET]].concat(), 2),
+        ([&url[..], &[&flag]].concat(), 2),
+        ([&url[..], &["--timeout-ms", SECRET]].concat(), 2),
+        (vec!["check", "--format", SECRET, "--format", "json"], 2),
+        (vec![SECRET, "check", "--format", "json"], 2),
+        (
+            vec!["check", "--format=json", "--no-env", "--features", SECRET],
+            3,
+        ),
+    ] {
+        let output = run(&args);
+        assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
+        let document = json_document(&output).to_string();
+        assert!(!document.contains(SECRET), "{args:?}: {document}");
+        if exit == 2 {
+            assert!(stderr(&output).contains(SECRET), "{args:?}");
+        }
+    }
 }
 
 #[test]
