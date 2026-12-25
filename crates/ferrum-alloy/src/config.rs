@@ -2059,7 +2059,7 @@ impl AlloyConfig {
         ] {
             if !is_literal_path(path) {
                 error(format!(
-                    "{name} must be a literal path starting with '/', without '{{', '}}', '*', '?', '#', spaces, other characters a request path cannot carry, or a segment starting with ':'"
+                    "{name} must be a literal path starting with '/', without '{{', '}}', '*', '?', '#', spaces, other characters a request path cannot carry, or a segment starting with ':', and at most 65534 bytes long"
                 ));
             }
         }
@@ -2575,8 +2575,8 @@ fn openapi_ui_issues(config: &AlloyConfig, error: &mut impl FnMut(String)) {
 ///
 /// axum matches the request URI's path, so the path must also be one that
 /// the server's own URI parser reads back unchanged: a `?` or `#` would end
-/// it, and the parser refuses a request with a character such as `<`, so a
-/// route with one of them would never match.
+/// it, and the parser refuses a request with a character such as `<` or a
+/// target longer than 65,534 bytes, so such a route would never match.
 fn is_literal_path(path: &str) -> bool {
     path.starts_with('/')
         && path

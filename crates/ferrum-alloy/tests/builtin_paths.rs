@@ -135,7 +135,9 @@ fn paths_axum_cannot_route_literally_fail_validation_and_composition() {
         }),
         ("openapi.path", |c, p| c.openapi.path = p.into()),
     ];
+    let too_long = format!("/{}", "a".repeat(65_534));
     for path in [
+        too_long.as_str(),
         "/:live",
         "/probes/:live",
         "/*live",
@@ -176,7 +178,9 @@ fn paths_axum_cannot_route_literally_fail_validation_and_composition() {
 /// A path that validation accepts is served as written (#429).
 #[tokio::test]
 async fn accepted_health_paths_are_reachable() {
+    let longest = format!("/{}", "a".repeat(65_533));
     for path in [
+        longest.as_str(),
         "/",
         "/ready",
         "/ready/",
