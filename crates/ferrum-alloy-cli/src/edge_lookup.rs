@@ -167,7 +167,12 @@ impl CredentialRedactor {
     /// Redact strings before serialization, preserving JSON syntax. Remove
     /// credential-bearing keys instead of renaming them: a renamed key could
     /// collide with safe data or recreate the credential through a suffix.
+    /// Without a registered credential nothing can match, so the value is
+    /// not walked. Every credential source is resolved before any output.
     pub(crate) fn redact_json(&self, value: &mut serde_json::Value) {
+        if self.is_empty() {
+            return;
+        }
         match value {
             serde_json::Value::String(text) => *text = self.redact(text),
             // An all-digit credential can be reflected as a JSON number

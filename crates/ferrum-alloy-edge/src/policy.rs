@@ -398,10 +398,6 @@ where
             return Box::pin(async move { Ok(response) });
         }
 
-        let assertion_present = request
-            .headers()
-            .keys()
-            .any(|name| is_gateway_written_header(name.as_str()));
         match (&verification, policy.config.accept_consumer_identity) {
             (GatewayVerification::Verified { identity }, true) => {
                 policy
@@ -428,32 +424,85 @@ where
                     .stats
                     .verified_gateway_requests
                     .fetch_add(1, Ordering::Relaxed);
-                strip(&mut request, assertion_present, &policy.stats);
+                strip(&mut request, &policy.stats);
             }
-            _ => strip(&mut request, assertion_present, &policy.stats),
+            _ => strip(&mut request, &policy.stats),
         }
         request.extensions_mut().insert(verification);
         Box::pin(self.inner.call(request))
     }
 }
 
-fn strip<B>(request: &mut Request<B>, present: bool, stats: &EdgeStats) {
-    if !present {
+fn strip<B>(request: &mut Request<B>, stats: &EdgeStats) {
+    if !remove_matching(request.headers_mut(), is_gateway_written_header) {
         return;
-    }
-    let forged: Vec<_> = request
-        .headers()
-        .keys()
-        .filter(|name| is_gateway_written_header(name.as_str()))
-        .cloned()
-        .collect();
-    for name in forged {
-        request.headers_mut().remove(name);
     }
     stats
         .stripped_unverified_identity
         .fetch_add(1, Ordering::Relaxed);
     tracing::debug!(target: "ferrum_alloy::edge", "removed gateway-asserted headers from a request without a verified gateway identity");
+}
+
+/// Removes every header whose name `matches`, with all of its values, and
+/// returns whether there was one. Each distinct name is judged once, and
+/// every match is collected before the first removal: `HeaderMap::remove`
+/// reorders the remaining entries, so removing while iterating could skip one.
+fn remove_matching(headers: &mut HeaderMap, matches: impl Fn(&str) -> bool) -> bool {
+    let forged: Vec<_> = headers
+        .keys()
+        .filter(|name| matches(name.as_str()))
+        .cloned()
+        .collect();
+    for name in &forged {
+        headers.remove(name);
+    }
+    !forged.is_empty()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod strip_tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// Each distinct name is classified once, wherever the matches are, and
+    /// every matching name goes with all of its values.
+    #[test]
+    fn each_header_name_is_classified_once() {
+        for total in [64usize, 128] {
+            let last = total - 1;
+            for forged in [vec![], vec![0], vec![last], vec![0, 1, total / 2, last]] {
+                let mut headers = HeaderMap::new();
+                for index in 0..total {
+                    let name = if forged.contains(&index) {
+                        // Dash and underscore spellings are distinct names.
+                        let separator = if index % 2 == 0 { '-' } else { '_' };
+                        format!("x{separator}consumer{separator}n{index}")
+                    } else {
+                        format!("x-plain-{index}")
+                    };
+                    let name: http::HeaderName = name.parse().unwrap();
+                    headers.append(name.clone(), HeaderValue::from_static("a"));
+                    headers.append(name, HeaderValue::from_static("b"));
+                }
+                let calls = Cell::new(0);
+                let removed = remove_matching(&mut headers, |name| {
+                    calls.set(calls.get() + 1);
+                    is_gateway_written_header(name)
+                });
+                assert_eq!(calls.get(), total, "{forged:?}");
+                assert_eq!(removed, !forged.is_empty());
+                assert_eq!(headers.keys_len(), total - forged.len());
+                assert_eq!(headers.len(), 2 * (total - forged.len()));
+                assert!(
+                    !headers
+                        .keys()
+                        .any(|name| is_gateway_written_header(name.as_str()))
+                );
+            }
+        }
+    }
 }
 
 /// Parity with a real Ferrum Edge (>= v1.0.0): CI sends each case of

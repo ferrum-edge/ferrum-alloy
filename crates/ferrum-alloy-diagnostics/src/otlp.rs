@@ -38,6 +38,7 @@
 //! exceed those limits fails with [`ImportError::ReportRejected`]; evidence
 //! is never dropped to make it fit.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
@@ -180,8 +181,10 @@ const MAX_ATTR_BYTES: usize = 512;
 
 /// Lists the distinct trace ids in an OTLP/JSON export.
 pub fn trace_ids(input: &str, limits: &ImportLimits) -> Result<Vec<String>, ImportError> {
-    let spans = read_spans(input, limits)?;
-    let ids: BTreeSet<String> = spans.into_iter().map(|s| s.trace_id).collect();
+    let mut ids = BTreeSet::new();
+    visit_spans(input, limits, |entry| {
+        ids.insert(entry.trace_id);
+    })?;
     Ok(ids.into_iter().collect())
 }
 
@@ -199,25 +202,7 @@ pub fn import(
     {
         return Err(ImportError::InvalidTraceId);
     }
-    let spans = read_spans(input, limits)?;
-    let selected: String = match trace_id {
-        Some(id) => id.to_owned(),
-        None => {
-            let ids: BTreeSet<&str> = spans.iter().map(|s| s.trace_id.as_str()).collect();
-            match ids.len() {
-                0 => return Err(ImportError::NoSpans(None)),
-                1 => ids.into_iter().next().unwrap_or_default().to_owned(),
-                n => return Err(ImportError::AmbiguousTrace(n)),
-            }
-        }
-    };
-    let mut spans: Vec<RawSpan> = spans
-        .into_iter()
-        .filter(|s| s.trace_id == selected)
-        .collect();
-    if spans.is_empty() {
-        return Err(ImportError::NoSpans(Some(selected)));
-    }
+    let (selected, mut spans) = select_spans(input, trace_id, limits)?;
     spans.sort_by(|a, b| {
         a.start
             .cmp(&b.start)
@@ -325,7 +310,74 @@ fn rejection(error: ReportError) -> ImportError {
     ImportError::ReportRejected(message)
 }
 
-fn read_spans(input: &str, limits: &ImportLimits) -> Result<Vec<RawSpan>, ImportError> {
+/// Reads the spans of the trace `trace_id`, or of the only trace present
+/// when it is `None`. The whole input is still read and checked, but only
+/// spans that can belong to the result are built.
+fn select_spans(
+    input: &str,
+    trace_id: Option<&str>,
+    limits: &ImportLimits,
+) -> Result<(String, Vec<RawSpan>), ImportError> {
+    let mut spans = Vec::new();
+    if let Some(id) = trace_id {
+        visit_spans(input, limits, |entry| {
+            if entry.trace_id == id {
+                spans.push(build_span(entry));
+            }
+        })?;
+        if spans.is_empty() {
+            return Err(ImportError::NoSpans(Some(id.to_owned())));
+        }
+        return Ok((id.to_owned(), spans));
+    }
+    let mut ids = BTreeSet::new();
+    visit_spans(input, limits, |entry| {
+        if !ids.contains(&entry.trace_id) {
+            ids.insert(entry.trace_id.clone());
+        }
+        if ids.len() == 1 {
+            spans.push(build_span(entry));
+        } else {
+            // Ambiguous: only the number of traces still matters.
+            spans = Vec::new();
+        }
+    })?;
+    match (ids.len(), ids.pop_first()) {
+        (1, Some(id)) => Ok((id, spans)),
+        (0, _) => Err(ImportError::NoSpans(None)),
+        (n, _) => Err(ImportError::AmbiguousTrace(n)),
+    }
+}
+
+/// A `spans` entry with a valid trace id and span id.
+struct SpanEntry<'a> {
+    trace_id: String,
+    span_id: String,
+    item: &'a Value,
+    resource: &'a Resource<'a>,
+    scope: &'a str,
+}
+
+/// The resource of one `resourceSpans` entry. Its attributes are read when
+/// the first span that needs them is built.
+struct Resource<'a> {
+    value: Option<&'a Value>,
+    attributes: OnceCell<BTreeMap<String, AttrValue>>,
+}
+
+impl Resource<'_> {
+    fn attributes(&self) -> &BTreeMap<String, AttrValue> {
+        self.attributes.get_or_init(|| attributes(self.value))
+    }
+}
+
+/// Reads the whole input and passes every valid span entry to `visit`, in
+/// file order. Limits and malformed lines fail wherever they are.
+fn visit_spans(
+    input: &str,
+    limits: &ImportLimits,
+    mut visit: impl FnMut(SpanEntry<'_>),
+) -> Result<(), ImportError> {
     if input.len() > limits.max_bytes {
         return Err(ImportError::TooLarge(format!(
             "{} bytes > {} bytes",
@@ -333,7 +385,6 @@ fn read_spans(input: &str, limits: &ImportLimits) -> Result<Vec<RawSpan>, Import
             limits.max_bytes
         )));
     }
-    let mut spans = Vec::new();
     // Span entries visited across all lines, valid or not.
     let mut visited = 0usize;
     for (line_no, line) in input.lines().enumerate() {
@@ -352,9 +403,9 @@ fn read_spans(input: &str, limits: &ImportLimits) -> Result<Vec<RawSpan>, Import
             line: line_no + 1,
             message: e.to_string(),
         })?;
-        collect_request(&value, limits, &mut visited, &mut spans)?;
+        visit_request(&value, limits, &mut visited, &mut visit)?;
     }
-    Ok(spans)
+    Ok(())
 }
 
 fn depth_exceeds(line: &str, max: usize) -> bool {
@@ -384,30 +435,31 @@ fn depth_exceeds(line: &str, max: usize) -> bool {
     false
 }
 
-/// Reads the spans of one export request into `out`. `visited` counts span
-/// entries across the whole file and is checked against
-/// [`ImportLimits::max_spans`] before an entry is parsed, so invalid entries
-/// use the same budget as the valid spans kept in `out`.
-fn collect_request(
+/// Passes the valid span entries of one export request to `visit`. `visited`
+/// counts span entries across the whole file and is checked against
+/// [`ImportLimits::max_spans`] before an entry is read, so invalid entries
+/// use the same budget as valid ones.
+fn visit_request(
     value: &Value,
     limits: &ImportLimits,
     visited: &mut usize,
-    out: &mut Vec<RawSpan>,
+    visit: &mut impl FnMut(SpanEntry<'_>),
 ) -> Result<(), ImportError> {
     let Some(resource_spans) = value.get("resourceSpans").and_then(Value::as_array) else {
         return Ok(());
     };
     for resource_span in resource_spans {
-        let resource_attrs = attributes(
-            resource_span
+        let resource = Resource {
+            value: resource_span
                 .get("resource")
                 .and_then(|r| r.get("attributes")),
-        );
+            attributes: OnceCell::new(),
+        };
         let Some(scope_spans) = resource_span.get("scopeSpans").and_then(Value::as_array) else {
             continue;
         };
         for scope_span in scope_spans {
-            let scope_name = scope_span
+            let scope = scope_span
                 .get("scope")
                 .and_then(|s| s.get("name"))
                 .and_then(Value::as_str)
@@ -423,8 +475,14 @@ fn collect_request(
                     )));
                 }
                 *visited += 1;
-                if let Some(span) = parse_span(item, &resource_attrs, scope_name) {
-                    out.push(span);
+                if let Some((trace_id, span_id)) = span_ids(item) {
+                    visit(SpanEntry {
+                        trace_id,
+                        span_id,
+                        item,
+                        resource: &resource,
+                        scope,
+                    });
                 }
             }
         }
@@ -432,16 +490,24 @@ fn collect_request(
     Ok(())
 }
 
-fn parse_span(
-    item: &Value,
-    resource: &BTreeMap<String, AttrValue>,
-    scope: &str,
-) -> Option<RawSpan> {
+/// The lowercased trace id and span id of a `spans` entry, when both are
+/// valid. An entry without them is not a span.
+fn span_ids(item: &Value) -> Option<(String, String)> {
     let trace_id = item.get("traceId")?.as_str()?.to_ascii_lowercase();
     let span_id = item.get("spanId")?.as_str()?.to_ascii_lowercase();
-    if !is_hex(&trace_id, 32) || !is_hex(&span_id, 16) {
-        return None;
-    }
+    (is_hex(&trace_id, 32) && is_hex(&span_id, 16)).then_some((trace_id, span_id))
+}
+
+/// Builds the full span of a valid entry.
+fn build_span(entry: SpanEntry<'_>) -> RawSpan {
+    let SpanEntry {
+        trace_id,
+        span_id,
+        item,
+        resource,
+        scope,
+    } = entry;
+    let resource = resource.attributes();
     let parent_span_id = item
         .get("parentSpanId")
         .and_then(Value::as_str)
@@ -469,7 +535,7 @@ fn parse_span(
             .filter(|name| !name.trim().is_empty())
     };
     let service = named(resource).or_else(|| named(&attributes));
-    Some(RawSpan {
+    RawSpan {
         trace_id,
         span_id,
         parent_span_id,
@@ -480,7 +546,7 @@ fn parse_span(
         attributes,
         producer,
         service,
-    })
+    }
 }
 
 fn producer_for(
@@ -1203,5 +1269,63 @@ fn alloy_observations(span: &RawSpan, report: &mut DiagnosticReport) {
         ) {
             report.observations.push(o);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod selection_tests {
+    use super::*;
+
+    fn line(trace: u32, span: u32) -> String {
+        serde_json::json!({ "resourceSpans": [{
+            "resource": { "attributes": [
+                { "key": "service.name", "value": { "stringValue": format!("svc-{trace}") } }
+            ] },
+            "scopeSpans": [{ "scope": { "name": "test" }, "spans": [
+                { "traceId": format!("{trace:032X}"), "spanId": format!("{span:016x}") },
+                { "traceId": format!("{trace:032x}"), "spanId": "not a span id" },
+            ] }]
+        }] })
+        .to_string()
+    }
+
+    /// Only the selected trace's spans are built, in file order.
+    #[test]
+    fn only_the_selected_trace_is_built() {
+        let limits = ImportLimits::default();
+        let lines: Vec<String> = (1..=300).map(|n| line(n % 100 + 1, n)).collect();
+        let input = lines.join("\n");
+        let id = format!("{:032x}", 7);
+        let (selected, spans) = select_spans(&input, Some(&id), &limits).unwrap();
+        assert_eq!(selected, id);
+        let ids: Vec<&str> = spans.iter().map(|s| s.span_id.as_str()).collect();
+        let expected = [6, 106, 206].map(|n| format!("{n:016x}"));
+        assert_eq!(ids, expected);
+        assert!(spans.iter().all(|s| s.service.as_deref() == Some("svc-7")));
+        assert_eq!(
+            select_spans(&input, None, &limits).unwrap_err(),
+            ImportError::AmbiguousTrace(100)
+        );
+        assert_eq!(
+            select_spans(&lines[5], None, &limits).unwrap(),
+            select_spans(&lines[5], Some(&id), &limits).unwrap()
+        );
+    }
+
+    /// Resource attributes are read only for a span that is built.
+    #[test]
+    fn resource_attributes_are_read_on_demand() {
+        let input = line(1, 1);
+        let mut entries = 0;
+        visit_spans(&input, &ImportLimits::default(), |entry| {
+            entries += 1;
+            assert!(entry.resource.attributes.get().is_none());
+            let resource = entry.resource;
+            build_span(entry);
+            assert!(resource.attributes.get().is_some());
+        })
+        .unwrap();
+        assert_eq!(entries, 1, "an entry without a span id is not a span");
     }
 }

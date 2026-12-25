@@ -171,6 +171,44 @@ fn diagnose_explains_reports_in_both_formats() {
     );
 }
 
+/// Output without a credential, which skips redaction, is byte for byte the
+/// output with one that occurs nowhere, which walks everything. A saved
+/// report holds the same data (redaction only changes its key order).
+#[test]
+fn diagnose_output_is_the_same_with_no_credential_and_an_unrelated_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = fixture("reports/db-operation-dominates.json");
+    let trace = fixture("otlp/edge-alloy-trace.jsonl");
+    let selected = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let sources: [&[&str]; 3] = [
+        &["--input", &report],
+        &["--otlp", &trace, "--trace-id", selected],
+        &["--otlp", &trace, "--list-traces"],
+    ];
+    for source in sources {
+        for format in ["human", "json"] {
+            let outputs = [None, Some("an-unrelated-credential")].map(|credential| {
+                let saved = dir.path().join("saved.json");
+                let mut command = bin();
+                if let Some(credential) = credential {
+                    command.env("FERRUM_ALLOY_DIAGNOSTICS_TOKEN", credential);
+                }
+                command.arg("diagnose").args(source);
+                command.args(["--format", format, "--write-report"]);
+                let output = command.arg(&saved).output().unwrap();
+                assert_eq!(code(&output), 0, "{}", stderr(&output));
+                // Listing traces writes no report.
+                let written = saved.exists().then(|| read_json(&saved));
+                let _ = std::fs::remove_file(&saved);
+                (output.stdout, output.stderr, written)
+            });
+            assert_eq!(outputs[0], outputs[1], "{source:?} {format}");
+            let listing = source.contains(&"--list-traces");
+            assert_eq!(outputs[0].2.is_none(), listing, "{source:?}");
+        }
+    }
+}
+
 #[test]
 fn diagnose_downgrades_forged_trust_claims() {
     let output = run(&[
