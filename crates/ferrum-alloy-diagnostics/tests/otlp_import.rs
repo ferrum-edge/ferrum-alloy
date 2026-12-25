@@ -448,6 +448,88 @@ fn malformed_span_entries_count_against_the_span_limit() {
     assert_eq!(trace_ids(&within, &limits).unwrap(), [OK_TRACE]);
 }
 
+/// Selecting one trace of a mixed export gives the report of an export that
+/// holds only that trace.
+#[test]
+fn a_selected_trace_imports_as_if_it_were_alone() {
+    let mixed: Vec<String> = [
+        "edge-alloy-trace.jsonl",
+        "edge-attempt-spans.jsonl",
+        "body-phase-operation.jsonl",
+    ]
+    .iter()
+    .flat_map(|name| {
+        let text = otlp_fixture(name);
+        text.lines().map(str::to_owned).collect::<Vec<_>>()
+    })
+    .collect();
+    let mixed = mixed.join("\n");
+    let limits = ImportLimits::default();
+    let ids = trace_ids(&mixed, &limits).unwrap();
+    assert!(ids.len() >= 3, "{ids:?}");
+    assert!(ids.is_sorted());
+    for id in &ids {
+        let alone: Vec<String> = mixed
+            .lines()
+            .map(|line| {
+                let mut value: Value = serde_json::from_str(line).unwrap();
+                for resource in value["resourceSpans"].as_array_mut().unwrap() {
+                    for scope in resource["scopeSpans"].as_array_mut().unwrap() {
+                        let spans = scope["spans"].as_array_mut().unwrap();
+                        spans.retain(|span| span["traceId"] == **id);
+                    }
+                }
+                value.to_string()
+            })
+            .collect();
+        let alone = alone.join("\n");
+        let expected = import(&alone, None, collector(), &limits);
+        assert_eq!(import(&mixed, Some(id), collector(), &limits), expected);
+        assert_eq!(import(&alone, Some(id), collector(), &limits), expected);
+    }
+}
+
+/// The whole input is checked whatever is selected: an error after the
+/// selected spans, or after the traces became ambiguous, still wins.
+#[test]
+fn a_later_error_wins_over_the_selection() {
+    let trace = |id: &str| {
+        request_with(vec![
+            json!({ "traceId": id, "spanId": "00f067aa0ba902b7", "kind": 2 }),
+        ])
+    };
+    let lines = [trace(OK_TRACE), trace(REJECTED_TRACE)].join("\n");
+    let absent = "f".repeat(32);
+    let mut limits = ImportLimits::default();
+    limits.max_spans = 2;
+    limits.max_depth = 16;
+    let deep = "[".repeat(17);
+    let third = trace(OK_TRACE);
+    for (tail, expected) in [
+        ("{not json", None),
+        (deep.as_str(), Some("line 3 nesting exceeds 16")),
+        (third.as_str(), Some("more than 2 spans")),
+    ] {
+        let input = format!("{lines}\n{tail}\n");
+        let check = |error: ImportError| match expected {
+            Some(message) => assert_eq!(error, ImportError::TooLarge(message.into())),
+            None => assert!(matches!(error, ImportError::InvalidJson { line: 3, .. })),
+        };
+        check(trace_ids(&input, &limits).unwrap_err());
+        for id in [None, Some(OK_TRACE), Some(absent.as_str())] {
+            check(import(&input, id, collector(), &limits).unwrap_err());
+        }
+    }
+    assert_eq!(
+        import(&lines, Some(&absent), collector(), &limits).unwrap_err(),
+        ImportError::NoSpans(Some(absent.clone()))
+    );
+    assert_eq!(
+        import(&lines, None, collector(), &limits).unwrap_err(),
+        ImportError::AmbiguousTrace(2)
+    );
+}
+
 fn by_code<'a>(findings: &'a [Finding], code: &str) -> &'a Finding {
     findings
         .iter()
