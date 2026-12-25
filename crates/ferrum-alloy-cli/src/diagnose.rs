@@ -272,7 +272,7 @@ fn run_redacted(
         findings.push(lookup.finding());
         ferrum_alloy_diagnostics::rules::sort_findings(&mut findings);
     }
-    report.findings.clone_from(&findings);
+    report.findings = findings;
     if let Some(path) = &args.write_report {
         let json = if redactor.is_empty() {
             report_bytes(&report, &limits)?
@@ -295,7 +295,7 @@ fn run_redacted(
     }
     match args.format {
         Format::Human => {
-            let text = render_text(&report, &findings, &warnings);
+            let text = render_text(&report, &report.findings, &warnings);
             let text = redactor.redact(&text);
             crate::print(&printable(&text))?;
         }
