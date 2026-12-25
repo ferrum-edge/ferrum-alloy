@@ -135,7 +135,7 @@ byte-identical.
 
 For Alloy `v1.4.0`, the repository adopts signed
 [`contracts-edge-1.4.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.4.0)
-at `PENDING-CONTRACTS-1.4.0-commit` (SSH-signed tag object `PENDING-CONTRACTS-1.4.0-tag-object`)
+at `8f10c57c3293cae0a578bc73a908a60deaeea2f6` (SSH-signed tag object `b6e67a087d2f40431769cd0d589a84854f7feecd`)
 paired with Ferrum Edge `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`,
 baseline) and `v1.3.0` (previous), as recorded in
 [compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
