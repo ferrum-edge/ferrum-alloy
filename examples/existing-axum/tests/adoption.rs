@@ -42,3 +42,31 @@ async fn existing_router_state_and_middleware_keep_working() {
     drop(response);
     assert_eq!(metrics.request_count("GET", "__unmatched__", 404), 1);
 }
+
+/// The dependencies that getting started lists for an existing application
+/// name every crate its code uses, `tower` included (#437).
+#[test]
+fn getting_started_lists_the_crates_its_code_uses() {
+    let guide = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/getting-started.md");
+    let guide = std::fs::read_to_string(guide).unwrap();
+    let (_, section) = guide
+        .split_once("\n## Path 2: an existing Axum application\n")
+        .unwrap();
+    let block = |language: &str| {
+        let (_, rest) = section.split_once(&format!("```{language}\n")).unwrap();
+        rest.split_once("```").unwrap().0
+    };
+    let listed: Vec<String> = block("toml")
+        .lines()
+        .filter_map(|line| line.split_once(" = "))
+        .map(|(name, _)| name.replace('-', "_"))
+        .collect();
+    let used: Vec<&str> = block("rust")
+        .lines()
+        .filter_map(|line| line.strip_prefix("use ")?.split("::").next())
+        .collect();
+    assert!(used.contains(&"tower"), "{used:?}");
+    for name in used {
+        assert!(listed.iter().any(|l| l == name), "{name}: {listed:?}");
+    }
+}

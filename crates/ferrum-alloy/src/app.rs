@@ -143,20 +143,25 @@ impl AlloyApp {
         self
     }
 
-    /// Uses this configuration as-is: no file or environment is read.
+    /// Uses this configuration as-is: no file or environment is read, and
+    /// the overrides [`bind`](Self::bind),
+    /// [`management_bind`](Self::management_bind), and
+    /// [`version`](Self::version) do not apply, whether called before or
+    /// after. Set those fields on `config` instead. Only a missing
+    /// `service.name` is filled in, from [`new`](Self::new).
     pub fn config(mut self, config: AlloyConfig) -> Self {
         self.explicit_config = Some(config);
         self
     }
 
-    /// Overrides `server.bind`.
+    /// Overrides `server.bind`. No effect with [`config`](Self::config).
     pub fn bind(mut self, addr: SocketAddr) -> Self {
         self.overrides
             .set(&["server", "bind"], toml::Value::String(addr.to_string()));
         self
     }
 
-    /// Overrides `management.bind`.
+    /// Overrides `management.bind`. No effect with [`config`](Self::config).
     pub fn management_bind(mut self, addr: SocketAddr) -> Self {
         self.overrides.set(
             &["management", "bind"],
@@ -166,6 +171,7 @@ impl AlloyApp {
     }
 
     /// Overrides `service.version` (typically `env!("CARGO_PKG_VERSION")`).
+    /// No effect with [`config`](Self::config).
     pub fn version(mut self, version: impl Into<String>) -> Self {
         self.overrides
             .set(&["service", "version"], toml::Value::String(version.into()));
@@ -223,8 +229,10 @@ impl AlloyApp {
     }
 
     /// Loads and validates configuration and initializes telemetry. Call it
-    /// before building resources that need configuration (database pools);
-    /// later calls return the same configuration.
+    /// before building resources that need configuration (database pools).
+    /// Success is cached: later calls, and running the application, use the
+    /// same configuration, and configuration set on the builder afterwards
+    /// has no effect.
     pub fn prepare(&mut self) -> Result<&AlloyConfig, AlloyError> {
         if self.prepared.is_none() {
             // Clone, do not take: when validation or telemetry setup

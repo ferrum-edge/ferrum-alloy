@@ -174,7 +174,20 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, CliError> {
         }
     };
     let features: Vec<&str> = match &args.features {
-        Some(list) => assumed_features(list)?,
+        Some(list) => match assumed_features(list) {
+            Ok(features) => features,
+            Err(CliError::Invalid(_)) if args.format == Format::Json => {
+                // Never the rejected name: it may be a misplaced credential.
+                let message = format!(
+                    "unknown feature in --features; valid names: {}, full, default",
+                    ALL_FEATURES.join(", ")
+                );
+                let value = serde_json::json!({ "valid": false, "errors": [message] });
+                crate::print(&format!("{value:#}\n"))?;
+                return Ok(ExitCode::from(INVALID));
+            }
+            Err(error) => return Err(error),
+        },
         None => ALL_FEATURES.to_vec(),
     };
     let issues = config.check(&features);

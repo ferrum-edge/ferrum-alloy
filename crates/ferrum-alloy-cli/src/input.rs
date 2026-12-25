@@ -12,7 +12,8 @@ use crate::error::CliError;
 
 /// The usual invalid-input error for `path` refused with `error`.
 pub(crate) fn invalid(path: &Path, error: ReadError) -> CliError {
-    CliError::Invalid(describe(path, error))
+    let reason = error.to_string();
+    CliError::Invalid(describe(path, error)).because(reason)
 }
 
 /// Why `path` was refused, naming the path and never quoting the file.

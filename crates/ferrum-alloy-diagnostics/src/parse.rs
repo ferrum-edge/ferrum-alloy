@@ -427,8 +427,14 @@ fn check_header(value: &Value, warnings: &mut Vec<Issue>) -> Result<(), ReportEr
     Ok(())
 }
 
+/// The major and minor version of `"<major>.<minor>"`. The major must be
+/// written without leading zeros: the schema's pattern for it is a literal
+/// (`^1\.[0-9]{1,4}$`), and the string is written back as it was read.
 fn parse_version(version: &str) -> Option<(u32, u32)> {
     let (major, minor) = version.split_once('.')?;
+    if major.len() > 1 && major.starts_with('0') {
+        return None;
+    }
     let valid = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit());
     if !valid(major) || !valid(minor) {
         return None;
@@ -664,6 +670,12 @@ fn validate(report: &DiagnosticReport, limits: &Limits, warnings: &mut Vec<Issue
                     observation.attributes.len(),
                     limits.max_attributes
                 ),
+            );
+        }
+        if observation.scope.attempt == Some(0) {
+            error(
+                format!("{path}/scope/attempt"),
+                "must be at least 1; leave it out when the attempt is unknown".into(),
             );
         }
         if let Some(span) = &observation.span {

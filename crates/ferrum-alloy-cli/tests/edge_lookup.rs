@@ -132,6 +132,16 @@ fn assert_private(output: &Output) {
     assert!(!text.contains(TOKEN), "{text}");
 }
 
+/// The error on stderr, after checking that stdout is only the JSON document
+/// that reports the same one.
+fn json_error(output: &Output) -> String {
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reason = error.strip_prefix("error: ").unwrap().trim_end();
+    assert_eq!(document, json!({ "errors": [reason] }));
+    error
+}
+
 #[test]
 fn an_authenticated_bound_record_confirms_only_the_new_record_finding() {
     let record = record();
@@ -334,8 +344,7 @@ fn a_trickling_body_cannot_extend_the_whole_operation_deadline() {
     );
     let output = proof.output;
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8_lossy(&output.stderr);
+    let error = json_error(&output);
     assert_eq!(error, "error: Edge record read failed or timed out\n");
     assert!(!error.contains(&proof.url));
     assert_private(&output);
@@ -525,9 +534,15 @@ fn redaction_refuses_to_save_a_report_if_required_structure_contains_the_credent
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("not writing"));
+    let path = saved.to_str().unwrap();
+    let refused = format!("not writing {path}: ");
+    let reason = error.strip_prefix("error: ").unwrap();
+    let reason = reason.strip_prefix(&refused).unwrap().trim_end();
     assert!(!error.contains("schema"));
-    assert!(output.stdout.is_empty());
+    // The document has the same reason, with the option instead of its path.
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = format!("--write-report: not writing: {reason}");
+    assert_eq!(document, json!({ "errors": [expected] }));
     assert!(!saved.exists());
 }
 

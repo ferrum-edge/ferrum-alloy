@@ -145,6 +145,250 @@ fn usage_errors_exit_2() {
     assert_eq!(code(&run(&["diagnose"])), 2, "a source is required");
 }
 
+/// The one JSON document on stdout, whatever the exit status.
+fn json_document(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {:?} {:?}", stdout(output), stderr(output)))
+}
+
+/// An unknown feature is a validation failure like any other (#434).
+#[test]
+fn check_reports_an_unknown_feature_as_json() {
+    let args = ["check", "--no-env", "--features", "nope"];
+    let output = run(&[&args[..], &["--format", "json"]].concat());
+    assert_eq!(code(&output), 3);
+    assert_eq!(stderr(&output), "");
+    let expected = serde_json::json!({
+        "valid": false,
+        "errors": ["unknown feature in --features; valid names: otel, edge, tls, \
+            postgres, openapi, openapi-ui, jwt, http-client, compression, cors, \
+            diagnostics, full, default"],
+    });
+    assert_eq!(json_document(&output), expected);
+
+    let human = run(&args);
+    assert_eq!(code(&human), 3);
+    assert_eq!(stdout(&human), "");
+    assert_eq!(stderr(&human), "error: unknown feature \"nope\"\n");
+}
+
+/// With `--format json` every failing exit prints one JSON document with the
+/// reason, keeps its exit code, and still explains itself on stderr (#434).
+#[test]
+fn json_mode_prints_a_document_on_every_failing_exit() {
+    let report = fixture("reports/unattributed-interval.json");
+    let unsupported = fixture("reports/unsupported-major.json");
+    let trace = fixture("otlp/edge-alloy-trace.jsonl");
+    let dir = tempfile::tempdir().unwrap();
+    // Several traces, and none chosen.
+    let args = ["diagnose", "--format", "json", "--otlp", &trace];
+    let output = run(&args);
+    assert_eq!(code(&output), 3);
+    let reason = stderr(&output);
+    let reason = reason.strip_prefix("error: ").unwrap().trim_end();
+    let expected = serde_json::json!({ "errors": [reason] });
+    assert_eq!(json_document(&output), expected);
+
+    // Where the text on stderr repeats the value given for an option, the
+    // document names the option instead.
+    const VALUE: &str = "misplaced-credential-value";
+    let absent = dir.path().join(VALUE);
+    let absent = absent.to_str().unwrap();
+    let nowhere = format!("{absent}/out.json");
+    let binary = dir.path().join(format!("{VALUE}.bin"));
+    std::fs::write(&binary, [0xff]).unwrap();
+    let binary = binary.to_str().unwrap();
+    let copy = dir.path().join(format!("{VALUE}.json"));
+    std::fs::copy(&unsupported, &copy).unwrap();
+    let copy = copy.to_str().unwrap();
+    let absent_trace = "0123456789abcdef0123456789abcdef";
+    let url = ["--request-id", "req-7", "--url", "http://127.0.0.1:9"];
+    let missing = std::fs::read(absent).unwrap_err().to_string();
+    for (args, exit, option, reason, value) in [
+        (vec!["--input", absent], 3, "--input", &*missing, VALUE),
+        (vec!["--input", VALUE], 3, "--input", &missing, VALUE),
+        (vec!["--otlp", absent], 3, "--otlp", &missing, VALUE),
+        (vec!["--otlp", binary], 3, "--otlp", "not UTF-8", VALUE),
+        (
+            vec!["--input", copy],
+            3,
+            "--input",
+            "unsupported schema_version",
+            VALUE,
+        ),
+        (
+            [&url[..], &["--token-file", VALUE]].concat(),
+            3,
+            "--token-file",
+            &missing,
+            VALUE,
+        ),
+        (
+            [&url[..], &["--token-file", binary]].concat(),
+            3,
+            "--token-file",
+            "not UTF-8",
+            VALUE,
+        ),
+        (
+            vec![
+                "--edge-admin-url",
+                "https://edge.invalid",
+                "--edge-observation",
+                VALUE,
+            ],
+            3,
+            "--edge-observation",
+            &missing,
+            VALUE,
+        ),
+        (
+            vec!["--input", &report, "--write-report", &nowhere],
+            1,
+            "--write-report",
+            "open directory: ",
+            VALUE,
+        ),
+        (
+            vec!["--input", &report, "--write-report", "."],
+            3,
+            "--write-report",
+            "names no file",
+            ". names",
+        ),
+        (
+            vec!["--otlp", &trace, "--trace-id", absent_trace],
+            3,
+            "--trace-id",
+            "no spans found",
+            absent_trace,
+        ),
+        (
+            url.to_vec(),
+            1,
+            "--url",
+            "fetching the report failed: ",
+            "127.0.0.1",
+        ),
+    ] {
+        let args = [&["diagnose", "--format=json"][..], &args].concat();
+        let output = run(&args);
+        assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
+        let document = json_document(&output);
+        let errors = document["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{args:?}: {document}");
+        let error = errors[0].as_str().unwrap();
+        let expected = format!("{option}: {reason}");
+        assert!(error.starts_with(&expected), "{args:?}: {error}");
+        assert!(!stdout(&output).contains(value), "{args:?}: {error}");
+        assert!(stderr(&output).contains(value), "{args:?}");
+    }
+
+    // Rejected arguments, before or after the subcommand. The document says
+    // what is wrong and what is valid, not what was typed.
+    for (args, reason) in [
+        (
+            &["diagnose", "--format", "json"][..],
+            "one or more required arguments were not provided: \
+             <--input <INPUT>|--otlp <OTLP>|--url <URL>|--edge-observation <EDGE_OBSERVATION>>; \
+             see --help",
+        ),
+        (
+            &["check", "--format", "json", "--nope"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["--nope", "check", "--format=json"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["--format", "json", "version"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["version", "--format", "json", "nope"],
+            "unexpected argument found; see --help",
+        ),
+        (
+            &["diagnose", "--format", "json", "--timeout-ms", "nope"],
+            "invalid value for one of the arguments: --timeout-ms <TIMEOUT_MS>; see --help",
+        ),
+        (
+            &["check", "--format", "nope", "--format", "json"],
+            "one of the values isn't valid for an argument: --format <FORMAT>; \
+             valid values: human, json; see --help",
+        ),
+        (
+            &["check", "--format", "json", "--format", "json"],
+            "an argument cannot be used with one or more of the other specified arguments: \
+             --format <FORMAT>; given more than once: --format <FORMAT>; see --help",
+        ),
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), 2, "{args:?}");
+        let expected = serde_json::json!({ "errors": [reason] });
+        assert_eq!(json_document(&output), expected, "{args:?}");
+        assert!(stderr(&output).starts_with("error: "), "{args:?}");
+    }
+
+    // Without JSON output, failures leave stdout empty as before.
+    for args in [
+        &["diagnose", "--input", "no-such-file"][..],
+        &["check", "--nope"],
+        &["check", "--format", "yaml"],
+        &["edge", "export", "--format", "json"],
+        &["--nope", "edge", "check", "--format", "json"],
+        &["check", "--nope", "--", "--format", "json"],
+    ] {
+        let output = run(args);
+        assert_ne!(code(&output), 0, "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+    // Help is text that was asked for, not a failure.
+    let help = run(&["check", "--format", "json", "--help"]);
+    assert_eq!(code(&help), 0);
+    assert!(stdout(&help).contains("Usage:"));
+}
+
+/// A credential given in the wrong place is never repeated in the document,
+/// wherever it came from; the text on stderr is unchanged.
+#[test]
+fn json_errors_never_repeat_rejected_text() {
+    const SECRET: &str = "misplaced-credential-value";
+    let dir = tempfile::tempdir().unwrap();
+    let token = write(dir.path(), "token", SECRET);
+    let flag = format!("--{SECRET}");
+    let url = [
+        "diagnose",
+        "--format=json",
+        "--url",
+        "http://127.0.0.1:9",
+        "--request-id",
+        "req-7",
+        "--token-file",
+        &token,
+    ];
+    for (args, exit) in [
+        ([&url[..], &[SECRET]].concat(), 2),
+        ([&url[..], &[&flag]].concat(), 2),
+        ([&url[..], &["--timeout-ms", SECRET]].concat(), 2),
+        (vec!["check", "--format", SECRET, "--format", "json"], 2),
+        (vec![SECRET, "check", "--format", "json"], 2),
+        (
+            vec!["check", "--format=json", "--no-env", "--features", SECRET],
+            3,
+        ),
+    ] {
+        let output = run(&args);
+        assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
+        let document = json_document(&output).to_string();
+        assert!(!document.contains(SECRET), "{args:?}: {document}");
+        if exit == 2 {
+            assert!(stderr(&output).contains(SECRET), "{args:?}");
+        }
+    }
+}
+
 #[test]
 fn diagnose_explains_reports_in_both_formats() {
     let human = run(&[
@@ -169,6 +413,44 @@ fn diagnose_explains_reports_in_both_formats() {
         value["report"]["findings"][0]["code"],
         "alloy.service.operation_dominates"
     );
+}
+
+/// Output without a credential, which skips redaction, is byte for byte the
+/// output with one that occurs nowhere, which walks everything. A saved
+/// report holds the same data (redaction only changes its key order).
+#[test]
+fn diagnose_output_is_the_same_with_no_credential_and_an_unrelated_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = fixture("reports/db-operation-dominates.json");
+    let trace = fixture("otlp/edge-alloy-trace.jsonl");
+    let selected = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let sources: [&[&str]; 3] = [
+        &["--input", &report],
+        &["--otlp", &trace, "--trace-id", selected],
+        &["--otlp", &trace, "--list-traces"],
+    ];
+    for source in sources {
+        for format in ["human", "json"] {
+            let outputs = [None, Some("an-unrelated-credential")].map(|credential| {
+                let saved = dir.path().join("saved.json");
+                let mut command = bin();
+                if let Some(credential) = credential {
+                    command.env("FERRUM_ALLOY_DIAGNOSTICS_TOKEN", credential);
+                }
+                command.arg("diagnose").args(source);
+                command.args(["--format", format, "--write-report"]);
+                let output = command.arg(&saved).output().unwrap();
+                assert_eq!(code(&output), 0, "{}", stderr(&output));
+                // Listing traces writes no report.
+                let written = saved.exists().then(|| read_json(&saved));
+                let _ = std::fs::remove_file(&saved);
+                (output.stdout, output.stderr, written)
+            });
+            assert_eq!(outputs[0], outputs[1], "{source:?} {format}");
+            let listing = source.contains(&"--list-traces");
+            assert_eq!(outputs[0].2.is_none(), listing, "{source:?}");
+        }
+    }
 }
 
 #[test]
@@ -3833,6 +4115,12 @@ fn new_refuses_names_cargo_cannot_load() {
         ("incremental", None),
         ("build", None),
         ("openapi", Some("openapi")),
+        // Names of the generated project's dependencies and modules (#428).
+        ("serde-json", None),
+        ("http-body-util", None),
+        ("url", Some("http-client")),
+        ("auth", Some("jwt")),
+        ("db", Some("postgres")),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["new", name];
@@ -4181,6 +4469,12 @@ fn generated_projects_build_and_pass_their_tests() {
             "starters-api",
             vec!["openapi", "postgres", "jwt", "http-client"],
         ),
+        // Names that only collide with other integrations' code (#428).
+        ("url", vec!["jwt"]),
+        ("auth", vec!["http-client"]),
+        ("postgres", vec![]),
+        // Features without template code of their own.
+        ("features-api", vec!["otel", "edge", "tls"]),
     ] {
         let target = generate(dir.path(), name, &with);
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

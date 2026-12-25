@@ -64,7 +64,7 @@ use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::rejection::PathRejection;
@@ -503,6 +503,21 @@ impl Ring {
         expired
     }
 
+    /// Takes every record out at once when even the newest has been retained
+    /// for `max_age` or longer at `now`. The ring stays behind empty, and its
+    /// sequence numbers go on from where they were.
+    fn detach_expired(&mut self, now: Instant, max_age: Option<Duration>) -> Option<Self> {
+        let (_, newest) = self.records.last_key_value()?;
+        if now.saturating_duration_since(newest.inserted) < max_age? {
+            return None;
+        }
+        let emptied = Self {
+            next_seq: self.next_seq,
+            ..Self::default()
+        };
+        Some(std::mem::replace(self, emptied))
+    }
+
     /// Checks a local attempt's consistency, without modifying retention.
     /// Returns the cap replacement, if any, to reserve before eviction.
     fn admit(&self, key: &Key, record: &Stored) -> Result<Option<u64>, ()> {
@@ -827,6 +842,14 @@ enum Answer {
     Failed(AuthorizerFailure),
 }
 
+/// Expired records taken out of the store, unreachable by any reader. Drop
+/// it after releasing the store's lock.
+struct Detached<'a> {
+    // Freed before the slot below is given back.
+    _ring: Ring,
+    _slot: MutexGuard<'a, ()>,
+}
+
 /// The bounded evidence store: the telemetry layer's sink.
 #[derive(Debug)]
 pub(crate) struct EvidenceStore {
@@ -834,6 +857,11 @@ pub(crate) struct EvidenceStore {
     max_bytes: usize,
     max_age: Option<Duration>,
     ring: Mutex<Ring>,
+    /// Held while detached records are freed outside the `ring` lock, so at
+    /// most one detached store exists beside the retained records.
+    reclaiming: Mutex<()>,
+    /// Changed only under the `ring` lock, as are `resets` and `evicted`, so a
+    /// reader holding it sees them agree with the retained records.
     stored: AtomicU64,
     /// Times the store was emptied after a panic while it was locked.
     resets: AtomicU64,
@@ -844,6 +872,9 @@ pub(crate) struct EvidenceStore {
     /// This process's producer instance in reports, so readers compare its
     /// intervals only with each other (they share one clock).
     instance: String,
+    /// Runs after a read unlocked the store and before it frees records.
+    #[cfg(test)]
+    before_free: std::sync::OnceLock<fn(&EvidenceStore)>,
 }
 
 impl EvidenceStore {
@@ -854,6 +885,7 @@ impl EvidenceStore {
             max_bytes: settings.max_bytes,
             max_age: (!max_age.is_zero()).then_some(max_age),
             ring: Mutex::new(Ring::default()),
+            reclaiming: Mutex::new(()),
             stored: AtomicU64::new(0),
             resets: AtomicU64::new(0),
             evicted: Default::default(),
@@ -861,7 +893,15 @@ impl EvidenceStore {
             retrievals: Default::default(),
             authorizer_failures: Default::default(),
             instance: format!("alloy-{}", RequestId::generate()),
+            #[cfg(test)]
+            before_free: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Locks the store until the result is dropped, to hold up its readers.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> impl Sized + '_ {
+        self.ring()
     }
 
     /// Locks the store. A panic while it was locked may have left its
@@ -876,13 +916,43 @@ impl EvidenceStore {
         })
     }
 
-    /// Locks the store after removing the records that are too old at
-    /// `now`.
-    fn fresh(&self, now: Instant) -> MutexGuard<'_, Ring> {
+    /// Removes and counts the records that are too old at `now`. When that
+    /// is all of them, they are returned to be freed once `ring` is unlocked,
+    /// unless another thread is still freeing earlier ones: then they are
+    /// freed here, which keeps the memory outside the store bounded.
+    #[must_use = "free the detached records after unlocking the store"]
+    fn expire(&self, ring: &mut Ring, now: Instant) -> Option<Detached<'_>> {
+        let Some(detached) = ring.detach_expired(now, self.max_age) else {
+            let expired = ring.expire(now, self.max_age);
+            self.count_evicted(Evicted::Age, expired);
+            return None;
+        };
+        self.count_evicted(Evicted::Age, detached.live() as u64);
+        let slot = match self.reclaiming.try_lock() {
+            Ok(slot) => slot,
+            // The slot guards no data, so a panic left nothing to repair.
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(Detached {
+            _ring: detached,
+            _slot: slot,
+        })
+    }
+
+    /// Reads the store after removing the records that are too old at `now`.
+    /// `read` runs before any of them are freed outside the lock.
+    fn fresh<T>(&self, now: Instant, read: impl FnOnce(&Ring) -> T) -> T {
         let mut ring = self.ring();
-        let expired = ring.expire(now, self.max_age);
-        self.count_evicted(Evicted::Age, expired);
-        ring
+        let detached = self.expire(&mut ring, now);
+        let answer = read(&ring);
+        drop(ring);
+        #[cfg(test)]
+        if let Some(hook) = self.before_free.get() {
+            hook(self);
+        }
+        drop(detached);
+        answer
     }
 
     fn count_evicted(&self, reason: Evicted, count: u64) {
@@ -912,14 +982,15 @@ impl EvidenceStore {
             return;
         }
         let key = (Arc::clone(&record.tenant), record.diagnostic_id.clone());
+        // Declared before the guard, so on every path it is freed after it.
+        let _detached;
         let mut ring = self.ring();
         // Another thread may have read the clock later but locked first.
         // Keeping admission times in sequence order keeps expiry a prefix.
         if let Some((_, newest)) = ring.records.last_key_value() {
             record.inserted = record.inserted.max(newest.inserted);
         }
-        let expired = ring.expire(record.inserted, self.max_age);
-        self.count_evicted(Evicted::Age, expired);
+        _detached = self.expire(&mut ring, record.inserted);
         let replacement = match ring.admit(&key, &record) {
             Ok(replacement) => replacement,
             Err(()) => {
@@ -936,38 +1007,38 @@ impl EvidenceStore {
             self.count_skipped(Skipped::FairShare);
             return;
         };
-        let mut evicted = [0u64; 4];
         for (seq, reason) in plan {
             if ring.remove(seq) {
-                evicted[reason as usize] += 1;
+                self.count_evicted(reason, 1);
             }
         }
         ring.push(key, record);
-        drop(ring);
         self.stored.fetch_add(1, Ordering::Relaxed);
-        for (counter, count) in self.evicted.iter().zip(evicted) {
-            if count > 0 {
-                counter.fetch_add(count, Ordering::Relaxed);
-            }
-        }
+        drop(ring);
     }
 
     /// What `tenant` has under `request_id`. An expired record is removed
     /// first, so it is missing exactly like an evicted one.
     fn find(&self, tenant: &str, request_id: RequestId) -> Found {
         let tenant: Arc<str> = Arc::from(tenant);
-        self.fresh(Instant::now()).find(&tenant, &request_id)
+        self.fresh(Instant::now(), |ring| ring.find(&tenant, &request_id))
     }
 
     /// Records and estimated bytes currently retained.
+    #[cfg(test)]
     pub(crate) fn retained(&self) -> (usize, usize) {
-        let ring = self.fresh(Instant::now());
-        (ring.live(), ring.bytes)
+        self.fresh(Instant::now(), |ring| (ring.live(), ring.bytes))
     }
 
     /// Prometheus text for retention and retrievals.
     pub(crate) fn render_prometheus(&self) -> String {
-        let (records, bytes) = self.retained();
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        // Together, so that the totals account for exactly these records.
+        let (records, bytes, stored, resets, evicted) = self.fresh(Instant::now(), |ring| {
+            let evicted = self.evicted.each_ref().map(load);
+            let (stored, resets) = (load(&self.stored), load(&self.resets));
+            (ring.live(), ring.bytes, stored, resets, evicted)
+        });
         let mut out = String::new();
         for (name, kind, help, value) in [
             (
@@ -986,13 +1057,13 @@ impl EvidenceStore {
                 "ferrum_alloy_diagnostics_stored_total",
                 "counter",
                 "Request evidence records retained.",
-                self.stored.load(Ordering::Relaxed),
+                stored,
             ),
             (
                 "ferrum_alloy_diagnostics_resets_total",
                 "counter",
                 "Times the evidence store was emptied after a panic while it was locked.",
-                self.resets.load(Ordering::Relaxed),
+                resets,
             ),
         ] {
             out.push_str(&format!(
@@ -1005,10 +1076,10 @@ impl EvidenceStore {
                 "Retained records evicted to stay within a bound.",
                 "reason",
                 &[
-                    ("count", &self.evicted[0]),
-                    ("bytes", &self.evicted[1]),
-                    ("request_id_limit", &self.evicted[2]),
-                    ("age", &self.evicted[3]),
+                    ("count", evicted[0]),
+                    ("bytes", evicted[1]),
+                    ("request_id_limit", evicted[2]),
+                    ("age", evicted[3]),
                 ][..],
             ),
             (
@@ -1016,10 +1087,10 @@ impl EvidenceStore {
                 "Finalized requests whose evidence was not retained.",
                 "reason",
                 &[
-                    ("untagged", &self.skipped[0]),
-                    ("too_large", &self.skipped[1]),
-                    ("request_id_conflict", &self.skipped[2]),
-                    ("fair_share", &self.skipped[3]),
+                    ("untagged", load(&self.skipped[0])),
+                    ("too_large", load(&self.skipped[1])),
+                    ("request_id_conflict", load(&self.skipped[2])),
+                    ("fair_share", load(&self.skipped[3])),
                 ][..],
             ),
             (
@@ -1027,8 +1098,8 @@ impl EvidenceStore {
                 "Diagnostic retrieval requests by outcome; denials count as not_found.",
                 "outcome",
                 &[
-                    ("served", &self.retrievals[0]),
-                    ("not_found", &self.retrievals[1]),
+                    ("served", load(&self.retrievals[0])),
+                    ("not_found", load(&self.retrievals[1])),
                 ][..],
             ),
             (
@@ -1036,17 +1107,14 @@ impl EvidenceStore {
                 "Diagnostic retrievals denied because the authorizer timed out or panicked.",
                 "reason",
                 &[
-                    ("timeout", &self.authorizer_failures[0]),
-                    ("panic", &self.authorizer_failures[1]),
+                    ("timeout", load(&self.authorizer_failures[0])),
+                    ("panic", load(&self.authorizer_failures[1])),
                 ][..],
             ),
         ] {
             out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} counter\n"));
-            for (value_label, counter) in values {
-                out.push_str(&format!(
-                    "{name}{{{label}=\"{value_label}\"}} {}\n",
-                    counter.load(Ordering::Relaxed)
-                ));
+            for (value_label, value) in values {
+                out.push_str(&format!("{name}{{{label}=\"{value_label}\"}} {value}\n"));
             }
         }
         out
@@ -2530,6 +2598,181 @@ mod tests {
         let count = r#"ferrum_alloy_diagnostics_evicted_total{reason="count"}"#;
         assert_eq!(metric(&store, count), 0);
         check(&store);
+    }
+
+    /// Fills `store` with `count` records of two tenants, all past the
+    /// maximum age of 1 second.
+    fn fill_and_expire(store: &EvidenceStore, count: usize) {
+        for n in 0..count {
+            let tenant = ["acme", "other"][n % 2];
+            store.record(evidence(Some(tenant), &format!("old-{n}")));
+        }
+        backdate(store, Duration::from_millis(1_500));
+    }
+
+    fn aging_store(max_records: usize) -> EvidenceStore {
+        let mut config = settings(max_records, 1024 * 1024);
+        config.max_age_ms = 1_000;
+        EvidenceStore::new(&config)
+    }
+
+    /// When every record has expired they leave at once: whichever call
+    /// finds them, none is visible afterwards, the age count is exact, and
+    /// sequence numbers go on.
+    #[test]
+    fn a_fully_expired_store_is_emptied_at_once() {
+        let aged = r#"ferrum_alloy_diagnostics_evicted_total{reason="age"}"#;
+        for label in ["lookup", "scrape", "insert"] {
+            let store = aging_store(20);
+            fill_and_expire(&store, 20);
+            match label {
+                "lookup" => assert_eq!(found(&store, "acme", "old-0"), 0),
+                "scrape" => assert_eq!(store.retained(), (0, 0)),
+                _ => store.record(evidence(Some("third"), "new")),
+            }
+            let live = usize::from(label == "insert");
+            assert_eq!(store.ring().live(), live, "{label}");
+            assert_eq!(store.ring().next_seq, 20 + live as u64, "{label}");
+            assert_eq!(metric(&store, aged), 20, "{label}");
+            assert!(store.reclaiming.try_lock().is_ok(), "{label}");
+            for n in 0..20 {
+                for tenant in ["acme", "other", "third"] {
+                    assert_eq!(found(&store, tenant, &format!("old-{n}")), 0);
+                }
+            }
+            check(&store);
+            store.record(evidence(Some("acme"), "after"));
+            assert_eq!(found(&store, "acme", "after"), 1, "{label}");
+            assert_eq!(found(&store, "other", "after"), 0, "{label}");
+            assert_eq!(metric(&store, aged), 20, "{label}");
+            check(&store);
+        }
+    }
+
+    /// The whole store is detached exactly when its newest record is too
+    /// old; otherwise, or with expiry disabled, it stays in place.
+    #[test]
+    fn only_a_fully_expired_store_is_detached() {
+        let store = aging_store(10);
+        let now = Instant::now();
+        assert!(store.ring().detach_expired(now, store.max_age).is_none());
+        fill_and_expire(&store, 4);
+        let mut ring = store.ring();
+        assert!(ring.detach_expired(now, None).is_none(), "expiry disabled");
+        let newest = ring.records.last_key_value().unwrap().1.inserted;
+        let limit = newest + Duration::from_secs(1);
+        let early = limit - Duration::from_nanos(1);
+        assert!(ring.detach_expired(early, store.max_age).is_none());
+        assert_eq!(ring.live(), 4);
+        let detached = ring.detach_expired(limit, store.max_age).unwrap();
+        assert_eq!((detached.live(), ring.live(), ring.bytes), (4, 0, 0));
+        assert_eq!(ring.next_seq, 4);
+    }
+
+    /// While earlier detached records are still being freed, newly expired
+    /// ones are not detached beside them.
+    #[test]
+    fn at_most_one_detached_store_exists() {
+        let store = aging_store(10);
+        fill_and_expire(&store, 6);
+        let mut ring = store.ring();
+        let first = store.expire(&mut ring, Instant::now());
+        drop(ring);
+        assert!(first.is_some());
+        fill_and_expire(&store, 4);
+        let mut ring = store.ring();
+        assert!(store.expire(&mut ring, Instant::now()).is_none());
+        assert_eq!(ring.live(), 0, "expired records still leave the store");
+        drop(ring);
+        drop(first);
+        assert!(store.reclaiming.try_lock().is_ok());
+        let aged = r#"ferrum_alloy_diagnostics_evicted_total{reason="age"}"#;
+        assert_eq!(metric(&store, aged), 10);
+        check(&store);
+    }
+
+    /// Threads that all find the store expired count each record once and
+    /// keep it within its limits.
+    #[test]
+    fn concurrent_calls_after_an_idle_period_account_exactly() {
+        const THREADS: usize = 4;
+        const EACH: usize = 50;
+        let store = aging_store(64);
+        fill_and_expire(&store, 64);
+        let start = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let (store, start) = (&store, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let tenant = format!("tenant-{thread}");
+                    for n in 0..EACH {
+                        store.record(evidence(Some(&tenant), &format!("new-{thread}-{n}")));
+                        assert_eq!(found(store, "acme", "old-0"), 0);
+                        assert!(store.retained().0 <= 64);
+                    }
+                });
+            }
+        });
+        let evicted = |reason: &str| {
+            let series = format!("ferrum_alloy_diagnostics_evicted_total{{reason=\"{reason}\"}}");
+            metric(&store, &series)
+        };
+        assert!(evicted("age") >= 64);
+        let stored = metric(&store, "ferrum_alloy_diagnostics_stored_total");
+        assert_eq!(stored, (64 + THREADS * EACH) as u64);
+        let live = metric(&store, "ferrum_alloy_diagnostics_records");
+        assert_eq!(evicted("age") + evicted("count") + live, stored);
+        check(&store);
+    }
+
+    /// A scrape's stored and evicted totals describe the records it reports,
+    /// not those admitted while it frees expired ones.
+    #[test]
+    fn a_scrape_reads_the_totals_before_it_frees_records() {
+        let store = aging_store(10);
+        fill_and_expire(&store, 3);
+        let admit = |store: &EvidenceStore| store.record(evidence(Some("acme"), "late"));
+        store.before_free.set(admit).unwrap();
+        let text = store.render_prometheus();
+        for line in [
+            "ferrum_alloy_diagnostics_records 0",
+            "ferrum_alloy_diagnostics_stored_total 3",
+            r#"ferrum_alloy_diagnostics_evicted_total{reason="age"} 3"#,
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} not in:\n{text}");
+        }
+        assert_eq!(held(&store, "acme"), 1, "admitted during the scrape");
+        check(&store);
+    }
+
+    /// Every scrape during concurrent admissions accounts exactly.
+    #[test]
+    fn concurrent_scrapes_agree_with_the_retained_records() {
+        let store = EvidenceStore::new(&settings(8, 1024 * 1024));
+        let value = |text: &str, series: &str| -> u64 {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(series)?.rsplit(' ').next())
+                .map(|value| value.parse::<u64>().unwrap())
+                .sum()
+        };
+        std::thread::scope(|scope| {
+            for thread in 0..2 {
+                let store = &store;
+                scope.spawn(move || {
+                    for n in 0..500 {
+                        store.record(evidence(Some("acme"), &format!("req-{thread}-{n}")));
+                    }
+                });
+            }
+            for _ in 0..200 {
+                let text = store.render_prometheus();
+                let evicted = value(&text, "ferrum_alloy_diagnostics_evicted_total{");
+                let records = value(&text, "ferrum_alloy_diagnostics_records ");
+                let stored = value(&text, "ferrum_alloy_diagnostics_stored_total ");
+                assert_eq!(records + evicted, stored);
+            }
+        });
     }
 
     #[tokio::test]

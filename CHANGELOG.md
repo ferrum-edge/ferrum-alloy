@@ -6,6 +6,50 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Health and OpenAPI paths that no request can match are refused.** `health.liveness_path`, `health.readiness_path` and
+  `openapi.path` may not contain `?`, `#` or another character that a request path cannot carry, such as `<` or a control
+  character, and may be at most 65,534 bytes long. `1.3.0` accepted such paths but never served them: with `?` or `#`,
+  the request got `404`; with the other characters or a longer path, the HTTP parser refused it. Remove the query or
+  fragment, percent-encode the character, or shorten the path. (#429)
+- **Diagnostic reports with a major version not spelled `1`, or with attempt 0, are refused.** Write the major of
+  `schema_version` as `1`, not `01`. `scope.attempt` starts at 1; leave it out when unknown. (#436)
+- **A service manifest `schema_version` with a sign, such as `+1.0`, is refused.** Write `1.0`. (#431)
+
+### Added
+
+- `Metrics::prometheus_snapshot` and `metrics::PrometheusSnapshot` in `ferrum-alloy-telemetry` render the Prometheus text
+  in bounded batches, so an async caller can yield between them. (#438)
+
+### Changed
+
+- With `--format json`, `check`, `diagnose` and `version` print one JSON document on stdout for every failure too. A
+  failure without a result prints `{"errors": [...]}`. That document names the option or kind of problem, the reason
+  and any valid choices, never the rejected text or the path or URL given. Exit codes are unchanged. (#434)
+- `/metrics` formats large registries in steps that yield to other requests, and renders at most two scrapes at once;
+  further ones wait. (#438)
+- Requests past the metric series cap, and route templates past the interner cap, no longer take a global write lock.
+  (#427)
+- An evidence store whose records have all expired is emptied in one step. The records are freed outside its lock,
+  except when another thread is still freeing earlier ones. (#430)
+- `ferrum-alloy diagnose --otlp` builds only the selected trace's spans, and none for `--list-traces`. (#432)
+- `ferrum-alloy diagnose` no longer copies findings or walks JSON output when no credential is configured. (#440)
+- The Edge policy classifies each header name once when stripping gateway-written headers, and not at all for verified
+  handoff. (#439)
+
+### Fixed
+
+- `check --format json` reports an unknown `--features` name as JSON with `valid: false`. (#434)
+- `ServiceManifest` serialized as JSON leaves out absent options instead of writing `null`, which its own v1 schema
+  refuses. `null` is still read. Absent options are now left out by every serde format, so a positional format that does
+  not describe itself cannot round-trip a manifest that omits one; the contract is JSON. (#431)
+- `ferrum-alloy new` refuses names whose project could not compile: its dependencies (`serde-json`, `http-body-util`, and
+  `url` with `http-client`) and modules its starters import (`auth`, `header`, `db`, `postgres`, `upstream`, each only
+  with the starter that uses it). (#428)
+- Documentation: the existing-application guide lists `tower` (#437), the configuration guide says that an explicit
+  `AlloyConfig` skips builder overrides (#433), and the service manifest rustdoc no longer calls Alloy Git-only (#435).
+
 ## [1.3.0] - 2026-12-24
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated

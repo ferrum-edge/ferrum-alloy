@@ -86,17 +86,32 @@ const MAX_INTERNED_TEMPLATES: usize = 4_096;
 fn intern_template(template: &str) -> Arc<str> {
     static INTERNED: LazyLock<RwLock<HashSet<Arc<str>>>> =
         LazyLock::new(|| RwLock::new(HashSet::new()));
-    if let Ok(set) = INTERNED.read()
-        && let Some(hit) = set.get(template)
-    {
-        return Arc::clone(hit);
-    }
+    intern_in(&INTERNED, MAX_INTERNED_TEMPLATES, template)
+}
+
+/// Shares `template` through `interned`, which never holds more than `cap`.
+/// Entries are never removed, so once the set is full an unseen template can
+/// never enter it and does not need the write lock.
+#[cfg(feature = "axum")]
+fn intern_in(interned: &RwLock<HashSet<Arc<str>>>, cap: usize, template: &str) -> Arc<str> {
+    let full = match interned.read() {
+        Ok(set) => {
+            if let Some(hit) = set.get(template) {
+                return Arc::clone(hit);
+            }
+            set.len() >= cap
+        }
+        Err(_) => false,
+    };
     let owned: Arc<str> = Arc::from(template);
-    if let Ok(mut set) = INTERNED.write() {
+    if full {
+        return owned;
+    }
+    if let Ok(mut set) = interned.write() {
         if let Some(hit) = set.get(template) {
             return Arc::clone(hit);
         }
-        if set.len() < MAX_INTERNED_TEMPLATES {
+        if set.len() < cap {
             set.insert(Arc::clone(&owned));
         }
     }
@@ -173,5 +188,49 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         let other = intern_template("/orders/{id}");
         assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    /// At capacity an unseen template is answered while another thread holds
+    /// the read lock, so it cannot be waiting for the write lock.
+    #[test]
+    fn a_full_interner_answers_unseen_templates_without_the_write_lock() {
+        for cap in [0usize, 1, 3] {
+            let interned = RwLock::new(HashSet::new());
+            let known: Vec<_> = (0..cap)
+                .map(|n| intern_in(&interned, cap, &format!("/known/{n}")))
+                .collect();
+            let held = interned.read().unwrap();
+            std::thread::scope(|scope| {
+                let (send, answered) = std::sync::mpsc::channel();
+                let interned = &interned;
+                scope.spawn(move || send.send(intern_in(interned, cap, "/unseen")));
+                let unseen = answered.recv_timeout(std::time::Duration::from_secs(10));
+                drop(held);
+                assert_eq!(&*unseen.unwrap(), "/unseen", "cap {cap}");
+            });
+            assert_eq!(interned.read().unwrap().len(), cap);
+            for (n, first) in known.iter().enumerate() {
+                let again = intern_in(&interned, cap, &format!("/known/{n}"));
+                assert!(Arc::ptr_eq(first, &again));
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_interning_never_exceeds_the_cap() {
+        const CAP: usize = 8;
+        let interned = RwLock::new(HashSet::new());
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let interned = &interned;
+                scope.spawn(move || {
+                    for n in 0..200 {
+                        let template = format!("/{}/{n}", thread % 2);
+                        assert_eq!(&*intern_in(interned, CAP, &template), template);
+                    }
+                });
+            }
+        });
+        assert_eq!(interned.read().unwrap().len(), CAP);
     }
 }
