@@ -55,7 +55,7 @@ The `jwt` starter's `alloy.toml` sets the JWKS lifetime explicitly, using the de
 
 The generated `Cargo.toml` follows the `main` branch by default. Use `--alloy-branch <name>` to select a branch, `--alloy-tag <name>` to select a tag, or `--alloy-rev <commit>` to select a 7–40 character hexadecimal commit ID. These options are mutually exclusive. Pin a commit for reproducible builds. Use `--alloy-path <checkout>/crates/ferrum-alloy` to use a local checkout.
 
-`ferrum-alloy new` refuses non-empty or symlinked targets, validates the name, never overwrites files, and downloads nothing. Cargo fetches dependencies when you build.
+`ferrum-alloy new` refuses non-empty or symlinked targets, validates the name (which cannot be that of a dependency or module the generated code uses, such as `serde-json`, or `auth` with `--with jwt`), never overwrites files, and downloads nothing. Cargo fetches dependencies when you build.
 
 ### By hand
 

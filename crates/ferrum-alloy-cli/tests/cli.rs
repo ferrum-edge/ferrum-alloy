@@ -3833,6 +3833,12 @@ fn new_refuses_names_cargo_cannot_load() {
         ("incremental", None),
         ("build", None),
         ("openapi", Some("openapi")),
+        // Names of the generated project's dependencies and modules (#428).
+        ("serde-json", None),
+        ("http-body-util", None),
+        ("url", Some("http-client")),
+        ("auth", Some("jwt")),
+        ("db", Some("postgres")),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut args = vec!["new", name];
@@ -4181,6 +4187,12 @@ fn generated_projects_build_and_pass_their_tests() {
             "starters-api",
             vec!["openapi", "postgres", "jwt", "http-client"],
         ),
+        // Names that only collide with other integrations' code (#428).
+        ("url", vec!["jwt"]),
+        ("auth", vec!["http-client"]),
+        ("postgres", vec![]),
+        // Features without template code of their own.
+        ("features-api", vec!["otel", "edge", "tls"]),
     ] {
         let target = generate(dir.path(), name, &with);
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
