@@ -145,6 +145,134 @@ fn usage_errors_exit_2() {
     assert_eq!(code(&run(&["diagnose"])), 2, "a source is required");
 }
 
+/// The one JSON document on stdout, whatever the exit status.
+fn json_document(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {:?} {:?}", stdout(output), stderr(output)))
+}
+
+/// An unknown feature is a validation failure like any other (#434).
+#[test]
+fn check_reports_an_unknown_feature_as_json() {
+    let args = ["check", "--no-env", "--features", "nope"];
+    let output = run(&[&args[..], &["--format", "json"]].concat());
+    assert_eq!(code(&output), 3);
+    assert_eq!(stderr(&output), "");
+    let expected = serde_json::json!({
+        "valid": false,
+        "errors": ["unknown feature \"nope\""],
+    });
+    assert_eq!(json_document(&output), expected);
+
+    let human = run(&args);
+    assert_eq!(code(&human), 3);
+    assert_eq!(stdout(&human), "");
+    assert_eq!(stderr(&human), "error: unknown feature \"nope\"\n");
+}
+
+/// With `--format json` every failing exit prints one JSON document with the
+/// reason, keeps its exit code, and still explains itself on stderr (#434).
+#[test]
+fn json_mode_prints_a_document_on_every_failing_exit() {
+    let report = fixture("reports/unattributed-interval.json");
+    let unsupported = fixture("reports/unsupported-major.json");
+    let trace = fixture("otlp/edge-alloy-trace.jsonl");
+    let dir = tempfile::tempdir().unwrap();
+    let nowhere = dir.path().join("missing/out.json");
+    let nowhere = nowhere.to_str().unwrap();
+    for (args, exit, reason) in [
+        (
+            &["diagnose", "--input", "no-such-file", "--format", "json"][..],
+            3,
+            "no-such-file",
+        ),
+        (
+            &["diagnose", "--input", &unsupported, "--format=json"],
+            3,
+            "unsupported schema_version",
+        ),
+        // Several traces, and none chosen.
+        (
+            &["diagnose", "--format", "json", "--otlp", &trace],
+            3,
+            "trace",
+        ),
+        (
+            &[
+                "diagnose",
+                "--format=json",
+                "--input",
+                &report,
+                "--write-report",
+                nowhere,
+            ],
+            1,
+            "missing",
+        ),
+        // Rejected arguments.
+        (
+            &["diagnose", "--format", "json"],
+            2,
+            "required arguments were not provided",
+        ),
+        (
+            &["check", "--format", "json", "--nope"],
+            2,
+            "unexpected argument '--nope' found",
+        ),
+        (
+            &["check", "--nope", "--format=json"],
+            2,
+            "unexpected argument '--nope' found",
+        ),
+        (
+            &["version", "--format", "json", "extra"],
+            2,
+            "unexpected argument 'extra' found",
+        ),
+    ] {
+        let output = run(args);
+        assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
+        let document = json_document(&output);
+        let errors = document["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{args:?}: {document}");
+        let error = errors[0].as_str().unwrap();
+        assert!(error.contains(reason), "{args:?}: {error}");
+        assert!(!error.starts_with("error:") && !error.contains("Usage:"));
+        assert!(stderr(&output).contains(reason), "{args:?}");
+    }
+
+    // Without JSON output, failures leave stdout empty as before.
+    for args in [
+        &["diagnose", "--input", "no-such-file"][..],
+        &["check", "--nope"],
+        &["check", "--format", "yaml"],
+        &["edge", "export", "--format", "json"],
+    ] {
+        let output = run(args);
+        assert_ne!(code(&output), 0, "{args:?}");
+        assert_eq!(stdout(&output), "", "{args:?}");
+    }
+    // Help is text that was asked for, not a failure.
+    let help = run(&["check", "--format", "json", "--help"]);
+    assert_eq!(code(&help), 0);
+    assert!(stdout(&help).contains("Usage:"));
+}
+
+/// A rejected argument that repeats a credential does not carry it to stdout.
+#[test]
+fn json_usage_errors_redact_credentials() {
+    let output = bin()
+        .env(TOKEN_ENV, "env-credential-value")
+        .args(["diagnose", "--format", "json", "--env-credential-value"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 2);
+    json_document(&output);
+    let text = stdout(&output);
+    assert!(!text.contains("env-credential-value"), "{text}");
+}
+
 #[test]
 fn diagnose_explains_reports_in_both_formats() {
     let human = run(&[

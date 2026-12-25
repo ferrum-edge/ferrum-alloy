@@ -527,4 +527,6 @@ This runs the configuration validation that startup runs, without binding socket
 - `--features otel,tls,...` names the features your build compiles. By default every feature is assumed, so only feature-independent problems fail.
 - `--no-env` ignores `FERRUM_ALLOY_*` variables in the current environment.
 - `--show-effective` prints the merged configuration with secrets redacted.
-- `--format json` prints the result as JSON.
+- `--format json` prints the result as JSON. Invalid configuration, including an unknown name in `--features`, exits `3` with `valid` set to `false` and the reasons in `errors`.
+
+With `--format json`, `check`, `diagnose`, and `version` print exactly one JSON document on stdout whatever the exit code, unless stdout itself cannot be written or you asked for `--help`. A failure that has no result to report, such as rejected arguments (exit `2`), an unreadable report (exit `3`), or a failed write (exit `1`), prints an object whose `errors` array holds the reason, and also the usual text on stderr.

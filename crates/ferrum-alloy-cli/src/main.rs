@@ -4,10 +4,16 @@
 //! Exit codes: `0` success, `1` unexpected failure, `2` usage error,
 //! `3` invalid input (configuration, manifest, report), `4` a `--check`
 //! found drift.
+//!
+//! With `--format json`, every exit prints one JSON document on stdout. A
+//! failure that has no document of its own prints `{"errors": [...]}` there,
+//! besides its text on stderr.
 
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -70,7 +76,12 @@ enum Command {
     },
 }
 
+/// Set once anything was written to stdout, so that a failure afterwards
+/// never adds a second JSON document.
+static PRINTED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn print(text: &str) -> Result<(), CliError> {
+    PRINTED.store(true, Ordering::Relaxed);
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(text.as_bytes())
@@ -194,11 +205,68 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
     }
 }
 
+/// Whether the arguments ask for JSON output. Read from the raw arguments,
+/// because rejected ones have no parsed form. Only these subcommands have a
+/// JSON format; `edge export --format` names other kinds of output.
+fn wants_json(args: &[OsString]) -> bool {
+    let mut args = args.iter().skip(1).map(|arg| arg.to_str());
+    if !matches!(
+        args.next().flatten(),
+        Some("check" | "diagnose" | "version")
+    ) {
+        return false;
+    }
+    let mut after_flag = false;
+    for arg in args {
+        match arg {
+            Some("--") => return false,
+            Some("--format=json") => return true,
+            Some("json") if after_flag => return true,
+            _ => after_flag = arg == Some("--format"),
+        }
+    }
+    false
+}
+
+/// The JSON document of a failure that has printed none.
+fn print_json_error(message: &str) {
+    if PRINTED.load(Ordering::Relaxed) {
+        return;
+    }
+    let value = serde_json::json!({ "errors": [output::printable(message)] });
+    // Nothing is left to report a failed write with; stderr has the error.
+    let _ = print(&format!("{value:#}\n"));
+}
+
+/// Reports arguments clap rejected, or prints the help or version it was
+/// asked for, exactly as `clap::Error::exit` does, plus the JSON document.
+fn usage_error(error: &clap::Error, json: bool) -> ExitCode {
+    let code = error.exit_code();
+    if json && error.use_stderr() {
+        // The first paragraph is the error; usage and tips follow it.
+        let text = error.render().to_string();
+        let text = text.split("\n\n").next().unwrap_or_default().trim();
+        let text = text.strip_prefix("error: ").unwrap_or(text);
+        let redactor = edge_lookup::CredentialRedactor::from_env();
+        print_json_error(&redactor.redact(text));
+    }
+    let _ = error.print();
+    ExitCode::from(u8::try_from(code).unwrap_or(2))
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let json = wants_json(&args);
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) => return usage_error(&error, json),
+    };
     match run(cli) {
         Ok(code) => code,
         Err(error) => {
+            if json {
+                print_json_error(&error.to_string());
+            }
             eprint(&format!("error: {error}\n"));
             error.exit_code()
         }
