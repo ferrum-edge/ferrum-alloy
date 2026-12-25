@@ -7,7 +7,7 @@
 //!
 //! With `--format json`, every exit prints one JSON document on stdout. A
 //! failure that has no document of its own prints `{"errors": [...]}` there,
-//! besides its text on stderr.
+//! besides its text on stderr, naming options but not what was given for them.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -288,7 +288,7 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             if json {
-                print_json_error(&error.to_string());
+                print_json_error(&error.json_reason());
             }
             eprint(&format!("error: {error}\n"));
             error.exit_code()

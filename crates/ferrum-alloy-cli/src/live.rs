@@ -55,7 +55,7 @@ pub(crate) fn token(
     let raw = match token_file {
         Some(path) => {
             let secret = ferrum_alloy::files::read_secret_file_bounded(path, MAX_TOKEN_FILE_BYTES)
-                .map_err(|e| invalid(path, e))?;
+                .map_err(|e| invalid(path, e).option("--token-file"))?;
             let without_path = secret
                 .permission_warning_without_path()
                 .unwrap_or_default()
@@ -67,7 +67,11 @@ pub(crate) fn token(
                     without_path,
                 });
             std::str::from_utf8(&secret.bytes)
-                .map_err(|_| CliError::Invalid(format!("{} is not UTF-8", path.display())))?
+                .map_err(|_| {
+                    CliError::Invalid(format!("{} is not UTF-8", path.display()))
+                        .because("not UTF-8")
+                        .option("--token-file")
+                })?
                 .to_owned()
         }
         None => match std::env::var(TOKEN_ENV) {
@@ -167,7 +171,13 @@ pub(crate) fn fetch(
         // read. Keep a request-level timeout as the complete-operation deadline.
         .timeout(timeout)
         .send()
-        .map_err(|e| CliError::Io(format!("fetching the report failed: {}", with_causes(&e))))?;
+        .map_err(|e| {
+            let failed = "fetching the report failed";
+            let error = CliError::Io(format!("{failed}: {}", with_causes(&e)));
+            error
+                .because(format!("{failed}: {}", with_causes(&e.without_url())))
+                .option("--url")
+        })?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => return Err(CliError::Io(NOT_FOUND.into())),

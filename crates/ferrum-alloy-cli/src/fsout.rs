@@ -16,6 +16,8 @@ use crate::error::CliError;
 
 const TEMP_ATTEMPTS: u32 = 5;
 
+const NO_DIRECTORY: &str = "must name an output directory";
+
 fn temp_suffix() -> String {
     let random = RandomState::new().build_hasher().finish();
     format!(".{}.{random:016x}.tmp", std::process::id())
@@ -70,9 +72,11 @@ impl OutputDir {
                 "open parent directory {}: {error}",
                 parent.display()
             ))
+            .because(format!("open parent directory: {error}"))
         })?;
         let name = path.file_name().ok_or_else(|| {
             CliError::Invalid(format!("{} must name an output directory", path.display()))
+                .because(NO_DIRECTORY)
         })?;
         let root = match context.open_dir_nofollow(name) {
             Ok(root) => root,
@@ -107,9 +111,9 @@ impl OutputDir {
     /// (`.`, `..`, filesystem roots) use an ambient directory handle directly;
     /// the final component cannot itself be a directory link in those cases.
     pub(crate) fn for_file(path: &Path) -> Result<(Self, OsString), CliError> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| CliError::Invalid(format!("{} names no file", path.display())))?;
+        let name = path.file_name().ok_or_else(|| {
+            CliError::Invalid(format!("{} names no file", path.display())).because("names no file")
+        })?;
         let parent = parent_context(path);
         let output = if parent.file_name().is_some() {
             Self::open_named(parent, false)
@@ -126,15 +130,19 @@ impl OutputDir {
                 })
                 .map_err(|error| {
                     CliError::Io(format!("open directory {}: {error}", parent.display()))
+                        .because(format!("open directory: {error}"))
                 })
         } else {
             Err(CliError::Invalid(format!(
                 "{} must name an output directory",
                 parent.display()
-            )))
+            ))
+            .because(NO_DIRECTORY))
         }
         .map_err(|error| match error {
-            CliError::Io(error) => CliError::Io(format!("write {}: {error}", path.display())),
+            CliError::Because { error, reason } if matches!(*error, CliError::Io(_)) => {
+                CliError::Io(format!("write {}: {error}", path.display())).because(reason)
+            }
             error => error,
         })?;
         #[cfg(test)]
@@ -304,8 +312,12 @@ fn directory_open_error(context: &Dir, name: &OsStr, path: &Path, error: io::Err
             "{} must be a real directory: {error}",
             path.display()
         ))
+        .because(format!(
+            "the parent directory must be a real directory: {error}"
+        ))
     } else {
         CliError::Io(format!("open directory {}: {error}", path.display()))
+            .because(format!("open directory: {error}"))
     }
 }
 
@@ -337,17 +349,17 @@ pub(crate) fn write_atomically(
     let (output, name) = OutputDir::for_file(path)?;
     output
         .write_atomically(Path::new(&name), bytes, new_file_mode)
-        .map_err(|error| CliError::Io(format!("write {}: {error}", path.display())))
+        .map_err(|error| CliError::Io(format!("write {}: {error}", path.display())).because(error))
 }
 
 /// Removes trailing separators and `.` components, refusing `..` or an
 /// unnamed root. Normalization is syntax only, never a filesystem fence.
 fn normalize_output_root(path: &Path) -> Result<PathBuf, CliError> {
     let Some(name) = path.file_name() else {
-        return Err(CliError::Invalid(format!(
-            "{} must name an output directory",
-            path.display()
-        )));
+        return Err(
+            CliError::Invalid(format!("{} must name an output directory", path.display()))
+                .because(NO_DIRECTORY),
+        );
     };
     Ok(parent_context(path).join(name))
 }

@@ -87,9 +87,10 @@ pub(crate) struct DiagnoseArgs {
     format: Format,
 }
 
-fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
+/// Reads the file given for `option`.
+fn read(option: &str, path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
     let max = u64::try_from(max).unwrap_or(u64::MAX);
-    read_regular_file_bounded(path, max).map_err(|e| invalid(path, e))
+    read_regular_file_bounded(path, max).map_err(|e| invalid(path, e).option(option))
 }
 
 /// Keeps a saved fetched report within the room the offline note needed.
@@ -185,15 +186,18 @@ fn run_redacted(
         .edge_observation
         .as_deref()
         .map(|path| {
-            let bytes = read(path, edge_record::MAX_RECORD_BYTES)?;
+            let bytes = read("--edge-observation", path, edge_record::MAX_RECORD_BYTES)?;
             edge_record::parse_observation(&bytes).map_err(|e| CliError::Invalid(e.to_string()))
         })
         .transpose()?;
     // The index of the note this run's `--url` parse appended, if any.
     let (mut report, warnings, claimed, fetched_note) = if let Some(path) = &args.input {
-        let bytes = read(path, limits.max_bytes)?;
-        let parsed = parse_offline(&bytes, &limits)
-            .map_err(|e| CliError::Invalid(format!("{}: {e}", path.display())))?;
+        let bytes = read("--input", path, limits.max_bytes)?;
+        let parsed = parse_offline(&bytes, &limits).map_err(|e| {
+            CliError::Invalid(format!("{}: {e}", path.display()))
+                .because(e)
+                .option("--input")
+        })?;
         (
             parsed.report,
             parsed.warnings,
@@ -202,9 +206,12 @@ fn run_redacted(
         )
     } else if let Some(path) = &args.otlp {
         let import_limits = ImportLimits::default();
-        let bytes = read(path, import_limits.max_bytes)?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| CliError::Invalid(format!("{} is not UTF-8", path.display())))?;
+        let bytes = read("--otlp", path, import_limits.max_bytes)?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            CliError::Invalid(format!("{} is not UTF-8", path.display()))
+                .because("not UTF-8")
+                .option("--otlp")
+        })?;
         if args.list_traces {
             let ids = otlp::trace_ids(&text, &import_limits)
                 .map_err(|e| CliError::Invalid(e.to_string()))?;
@@ -225,7 +232,15 @@ fn run_redacted(
         let collector = cli_collector();
         // Strict even without --write-report; see the module documentation.
         let report = otlp::import(&text, args.trace_id.as_deref(), collector, &import_limits)
-            .map_err(|e| CliError::Invalid(e.to_string()))?;
+            .map_err(|e| {
+                let error = CliError::Invalid(e.to_string());
+                match e {
+                    otlp::ImportError::NoSpans(Some(_)) => error
+                        .because("no spans found for this trace")
+                        .option("--trace-id"),
+                    _ => error,
+                }
+            })?;
         (report, Vec::new(), None, None)
     } else if let Some(base) = &args.url {
         let Some(request_id) = args.request_id.as_deref() else {
@@ -286,12 +301,15 @@ fn run_redacted(
         // Findings and pretty printing add bytes after the report was
         // checked: never write a file that `diagnose --input` would reject.
         if let Err(e) = parse_offline(&json, &limits) {
-            return Err(CliError::Invalid(format!(
-                "not writing {}: `diagnose --input` would reject the report: {e}",
-                path.display()
-            )));
+            let reason = format!("`diagnose --input` would reject the report: {e}");
+            return Err(
+                CliError::Invalid(format!("not writing {}: {reason}", path.display()))
+                    .because(format!("not writing: {reason}"))
+                    .option("--write-report"),
+            );
         }
-        crate::fsout::write_atomically(path, &json, crate::fsout::NewFileMode::Private)?;
+        crate::fsout::write_atomically(path, &json, crate::fsout::NewFileMode::Private)
+            .map_err(|error| error.option("--write-report"))?;
     }
     match args.format {
         Format::Human => {

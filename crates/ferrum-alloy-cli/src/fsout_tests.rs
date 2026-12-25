@@ -332,7 +332,10 @@ fn failed_atomic_replacement_preserves_a_substituted_temporary_leaf() {
         let result = invoke(command(kind, &root, &input(dir.path())));
         drop(clear);
         let (temporary, expected) = attacker.join().unwrap();
-        assert!(matches!(result, Err(CliError::Io(_))), "{kind}");
+        assert!(
+            matches!(&result, Err(CliError::Because { error, .. }) if matches!(**error, CliError::Io(_))),
+            "{kind}"
+        );
         assert_eq!(std::fs::read(&temporary).unwrap(), b"foreign contents");
         assert_eq!(std::fs::read(&original).unwrap(), expected);
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"destination contents");

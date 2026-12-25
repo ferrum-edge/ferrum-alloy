@@ -180,46 +180,108 @@ fn json_mode_prints_a_document_on_every_failing_exit() {
     let unsupported = fixture("reports/unsupported-major.json");
     let trace = fixture("otlp/edge-alloy-trace.jsonl");
     let dir = tempfile::tempdir().unwrap();
-    let nowhere = dir.path().join("missing/out.json");
-    let nowhere = nowhere.to_str().unwrap();
-    for (args, exit, reason) in [
+    // Several traces, and none chosen.
+    let args = ["diagnose", "--format", "json", "--otlp", &trace];
+    let output = run(&args);
+    assert_eq!(code(&output), 3);
+    let reason = stderr(&output);
+    let reason = reason.strip_prefix("error: ").unwrap().trim_end();
+    let expected = serde_json::json!({ "errors": [reason] });
+    assert_eq!(json_document(&output), expected);
+
+    // Where the text on stderr repeats the value given for an option, the
+    // document names the option instead.
+    const VALUE: &str = "misplaced-credential-value";
+    let absent = dir.path().join(VALUE);
+    let absent = absent.to_str().unwrap();
+    let nowhere = format!("{absent}/out.json");
+    let binary = dir.path().join(format!("{VALUE}.bin"));
+    std::fs::write(&binary, [0xff]).unwrap();
+    let binary = binary.to_str().unwrap();
+    let copy = dir.path().join(format!("{VALUE}.json"));
+    std::fs::copy(&unsupported, &copy).unwrap();
+    let copy = copy.to_str().unwrap();
+    let absent_trace = "0123456789abcdef0123456789abcdef";
+    let url = ["--request-id", "req-7", "--url", "http://127.0.0.1:9"];
+    let missing = std::fs::read(absent).unwrap_err().to_string();
+    for (args, exit, option, reason, value) in [
+        (vec!["--input", absent], 3, "--input", &*missing, VALUE),
+        (vec!["--input", VALUE], 3, "--input", &missing, VALUE),
+        (vec!["--otlp", absent], 3, "--otlp", &missing, VALUE),
+        (vec!["--otlp", binary], 3, "--otlp", "not UTF-8", VALUE),
         (
-            &["diagnose", "--input", "no-such-file", "--format", "json"][..],
+            vec!["--input", copy],
             3,
-            "no-such-file",
-        ),
-        (
-            &["diagnose", "--input", &unsupported, "--format=json"],
-            3,
+            "--input",
             "unsupported schema_version",
+            VALUE,
         ),
-        // Several traces, and none chosen.
         (
-            &["diagnose", "--format", "json", "--otlp", &trace],
+            [&url[..], &["--token-file", VALUE]].concat(),
             3,
-            "trace",
+            "--token-file",
+            &missing,
+            VALUE,
         ),
         (
-            &[
-                "diagnose",
-                "--format=json",
-                "--input",
-                &report,
-                "--write-report",
-                nowhere,
+            [&url[..], &["--token-file", binary]].concat(),
+            3,
+            "--token-file",
+            "not UTF-8",
+            VALUE,
+        ),
+        (
+            vec![
+                "--edge-admin-url",
+                "https://edge.invalid",
+                "--edge-observation",
+                VALUE,
             ],
+            3,
+            "--edge-observation",
+            &missing,
+            VALUE,
+        ),
+        (
+            vec!["--input", &report, "--write-report", &nowhere],
             1,
-            "missing",
+            "--write-report",
+            "open directory: ",
+            VALUE,
+        ),
+        (
+            vec!["--input", &report, "--write-report", "."],
+            3,
+            "--write-report",
+            "names no file",
+            ". names",
+        ),
+        (
+            vec!["--otlp", &trace, "--trace-id", absent_trace],
+            3,
+            "--trace-id",
+            "no spans found",
+            absent_trace,
+        ),
+        (
+            url.to_vec(),
+            1,
+            "--url",
+            "fetching the report failed: ",
+            "127.0.0.1",
         ),
     ] {
-        let output = run(args);
+        let args = [&["diagnose", "--format=json"][..], &args].concat();
+        let output = run(&args);
         assert_eq!(code(&output), exit, "{args:?}: {}", stderr(&output));
         let document = json_document(&output);
         let errors = document["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{args:?}: {document}");
         let error = errors[0].as_str().unwrap();
-        assert!(error.contains(reason), "{args:?}: {error}");
-        assert!(stderr(&output).contains(reason), "{args:?}");
+        let expected = format!("{option}: {reason}");
+        assert!(error.starts_with(&expected), "{args:?}: {error}");
+        assert!(!stdout(&output).contains(value), "{args:?}: {error}");
+        assert!(stderr(&output).contains(value), "{args:?}");
     }
 
     // Rejected arguments, before or after the subcommand. The document says

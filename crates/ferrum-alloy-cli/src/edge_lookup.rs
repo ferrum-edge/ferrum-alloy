@@ -161,6 +161,9 @@ impl CredentialRedactor {
             CliError::Io(text) => CliError::Io(self.redact(&text)),
             CliError::Invalid(text) => CliError::Invalid(self.redact(&text)),
             CliError::Drift(text) => CliError::Drift(self.redact(&text)),
+            CliError::Because { error, reason } => {
+                self.redact_error(*error).because(self.redact(&reason))
+            }
         }
     }
 

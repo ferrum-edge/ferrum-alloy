@@ -533,9 +533,16 @@ fn redaction_refuses_to_save_a_report_if_required_structure_contains_the_credent
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
-    let error = json_error(&output);
-    assert!(error.contains("not writing"));
+    let error = String::from_utf8_lossy(&output.stderr);
+    let path = saved.to_str().unwrap();
+    let refused = format!("not writing {path}: ");
+    let reason = error.strip_prefix("error: ").unwrap();
+    let reason = reason.strip_prefix(&refused).unwrap().trim_end();
     assert!(!error.contains("schema"));
+    // The document has the same reason, with the option instead of its path.
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = format!("--write-report: not writing: {reason}");
+    assert_eq!(document, json!({ "errors": [expected] }));
     assert!(!saved.exists());
 }
 
