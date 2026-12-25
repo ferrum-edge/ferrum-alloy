@@ -262,7 +262,7 @@ scrape_configs:
       - targets: ["127.0.0.1:9090"]
 ```
 
-The credentials file holds the token and nothing else; point it at the same file the service reads through `FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE` (Alloy ignores a trailing CR/LF) and keep it readable only by the Prometheus service account. Without `management.tls` the management listener speaks plain HTTP, so scrape it over loopback or a trusted network, or configure `management.tls` and scrape over HTTPS; a non-loopback `management.bind` already requires the token. A scrape with no token, or a wrong one, gets `401` and counts against the endpoint rate-limit budget before any metrics handler runs.
+The credentials file holds the token and nothing else; point it at the same file the service reads through `FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE` (Alloy ignores a trailing CR/LF) and keep it readable only by the Prometheus service account. Without `management.tls` the management listener speaks plain HTTP, so scrape it over loopback or a trusted network, or configure `management.tls` and scrape over HTTPS; a non-loopback `management.bind` already requires the token. A scrape with no token, or a wrong one, gets `401` and counts against the endpoint rate-limit budget before any metrics handler runs. At most two scrapes are rendered at once; further ones wait. Each scrape reads the request metrics at one moment and formats them in small steps, so a large registry does not hold up other requests.
 
 ### `[health]`
 

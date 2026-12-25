@@ -29,7 +29,9 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
+use ferrum_alloy_telemetry::Metrics;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, WWW_AUTHENTICATE};
+use tokio::sync::Semaphore;
 use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::config::Secret;
@@ -75,6 +77,25 @@ pub(crate) struct ManagementState {
     pub(crate) rate_limiter: Option<Arc<RateLimiter>>,
     #[cfg(feature = "diagnostics")]
     pub(crate) diagnostics: Option<crate::diagnostics::Retrieval>,
+}
+
+/// Scrapes that may render at the same time; further ones wait their turn.
+const MAX_CONCURRENT_RENDERS: usize = 2;
+
+/// Renders the request metrics as they are once a render slot is free,
+/// yielding to the runtime's other tasks between batches. All of the work
+/// happens in this future, so when the client disconnects or the listener
+/// closes the connection at the drain budget, dropping it stops the render
+/// and frees its slot.
+async fn render_metrics(metrics: &Metrics, renders: &Semaphore) -> String {
+    // The semaphore is never closed, so this always gets a permit.
+    let _permit = renders.acquire().await;
+    let mut text = String::new();
+    let mut snapshot = metrics.prometheus_snapshot();
+    while snapshot.render_batch(&mut text) {
+        tokio::task::yield_now().await;
+    }
+    text
 }
 
 /// Constant-time comparison of equal-length byte strings. Length differences
@@ -128,6 +149,7 @@ fn no_store(mut response: Response) -> Response {
 }
 
 pub(crate) fn router(state: ManagementState, openapi_path: &str) -> Router {
+    let renders = Arc::new(Semaphore::new(MAX_CONCURRENT_RENDERS));
     let mut router = Router::new()
         .route(LIVENESS_PATH, get(|| async { health::liveness() }))
         .route(
@@ -156,11 +178,11 @@ pub(crate) fn router(state: ManagementState, openapi_path: &str) -> Router {
         .route(
             METRICS_PATH,
             get(
-                |State(state): State<ManagementState>, headers: HeaderMap| async move {
+                move |State(state): State<ManagementState>, headers: HeaderMap| async move {
                     if !authorized(&headers, state.token.as_ref()) {
                         return unauthorized();
                     }
-                    let mut text = state.lifecycle.metrics().render_prometheus();
+                    let mut text = render_metrics(&state.lifecycle.metrics(), &renders).await;
                     let app: &ServerStats = &state.app_stats;
                     let management: &ServerStats = &state.management_stats;
                     text.push_str(&ServerStats::render_prometheus(&[
@@ -266,6 +288,7 @@ pub(crate) fn openapi_response(document: Option<Bytes>) -> Response {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use http::header::AUTHORIZATION;
 
@@ -337,5 +360,85 @@ mod tests {
         assert!(!authorized(&headers(&["Basic abc", valid]), Some(&token)));
         assert!(!authorized(&headers(&["Bearer"]), Some(&token)));
         assert!(!authorized(&headers(&["Bearer  "]), Some(&token)));
+    }
+
+    /// A registry with `routes` series, recorded through the public layer.
+    async fn recorded(routes: usize) -> Arc<Metrics> {
+        use tower::{Layer as _, ServiceExt as _};
+
+        let metrics = Arc::new(Metrics::default());
+        let layer = ferrum_alloy_telemetry::TelemetryLayer::new(Default::default())
+            .unwrap()
+            .with_metrics(Arc::clone(&metrics));
+        let mut router = Router::new();
+        for n in 0..routes {
+            router = router.route(&format!("/r{n}"), get(|| async { "ok" }));
+        }
+        let router = router.layer(ferrum_alloy_telemetry::RecordRouteLayer);
+        let service = layer.layer(router);
+        for n in 0..routes {
+            let request = axum::extract::Request::get(format!("/r{n}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = service.clone().oneshot(request).await.unwrap();
+            drop(response);
+        }
+        assert_eq!(metrics.series_len(), routes);
+        metrics
+    }
+
+    /// On one runtime thread, another task runs many times during a large
+    /// scrape, whose text is that of a synchronous render.
+    #[tokio::test]
+    async fn a_large_scrape_yields_and_renders_the_same_text() {
+        let metrics = recorded(500).await;
+        let renders = Semaphore::new(1);
+        let turns = std::cell::Cell::new(0);
+        let other = async {
+            loop {
+                turns.set(turns.get() + 1);
+                tokio::task::yield_now().await;
+            }
+        };
+        let text = tokio::select! {
+            text = render_metrics(&metrics, &renders) => text,
+            () = other => unreachable!(),
+        };
+        assert_eq!(text, metrics.render_prometheus());
+        assert!(turns.get() >= 30, "{}", turns.get());
+        assert_eq!(renders.available_permits(), 1);
+    }
+
+    /// Scrapes beyond the bound wait and then see current values; a dropped
+    /// scrape, waiting or rendering, frees what it held.
+    #[tokio::test]
+    async fn renders_are_bounded_and_stop_when_dropped() {
+        use futures_util::poll;
+
+        let metrics = recorded(100).await;
+        let renders = Semaphore::new(MAX_CONCURRENT_RENDERS);
+        let mut running: Vec<_> = (0..MAX_CONCURRENT_RENDERS)
+            .map(|_| Box::pin(render_metrics(&metrics, &renders)))
+            .collect();
+        for render in &mut running {
+            assert!(poll!(render).is_pending());
+        }
+        assert_eq!(renders.available_permits(), 0);
+        let mut abandoned = Box::pin(render_metrics(&metrics, &renders));
+        let mut waiting = Box::pin(render_metrics(&metrics, &renders));
+        for _ in 0..100 {
+            assert!(poll!(&mut abandoned).is_pending());
+            assert!(poll!(&mut waiting).is_pending(), "no slot is free");
+        }
+        drop(abandoned);
+        // The client of one running scrape goes away.
+        running.pop();
+        metrics
+            .duplicate_instrumentation
+            .fetch_add(7, std::sync::atomic::Ordering::Relaxed);
+        let text = waiting.await;
+        assert_eq!(text, metrics.render_prometheus());
+        drop(running);
+        assert_eq!(renders.available_permits(), MAX_CONCURRENT_RENDERS);
     }
 }

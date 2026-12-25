@@ -59,9 +59,11 @@ pub struct Histogram {
 }
 
 /// One read of a [`Histogram`]'s buckets: per-bucket counts, the last for
-/// observations past every finite bound.
+/// observations past every finite bound, and the sum read right after them.
+#[derive(Debug)]
 struct HistogramSnapshot {
     buckets: [u64; DURATION_BUCKETS.len() + 1],
+    sum_nanos: u64,
 }
 
 impl HistogramSnapshot {
@@ -91,6 +93,7 @@ impl Histogram {
     fn snapshot(&self) -> HistogramSnapshot {
         HistogramSnapshot {
             buckets: std::array::from_fn(|i| self.buckets[i].load(Ordering::Relaxed)),
+            sum_nanos: self.sum_nanos.load(Ordering::Relaxed),
         }
     }
 }
@@ -98,8 +101,10 @@ impl Histogram {
 /// Route template -> (method, status) -> series. Keyed by route first so a
 /// lookup borrows the route `&str` without allocating.
 type SeriesMap = HashMap<Arc<str>, HashMap<(&'static str, u16), Arc<Series>>>;
-/// `(method, route, status)` and its series, used when rendering.
-type SeriesEntry = ((&'static str, Arc<str>, u16), Arc<Series>);
+/// `(method, route, status)`.
+type SeriesKey = (&'static str, Arc<str>, u16);
+/// A key and its series, used when rendering.
+type SeriesEntry = (SeriesKey, Arc<Series>);
 
 #[derive(Debug, Default)]
 pub(crate) struct Series {
@@ -338,6 +343,16 @@ impl Metrics {
     /// Renders every metric in Prometheus text exposition format 0.0.4.
     pub fn render_prometheus(&self) -> String {
         let mut out = String::new();
+        let mut snapshot = self.prometheus_snapshot();
+        while snapshot.render_batch(&mut out) {}
+        out
+    }
+
+    /// Reads every metric now, to be formatted later in batches. An async
+    /// caller can yield between batches, so a large registry does not occupy
+    /// its executor thread; whatever is recorded meanwhile is left out. The
+    /// concatenated batches are what [`Self::render_prometheus`] returns.
+    pub fn prometheus_snapshot(&self) -> PrometheusSnapshot {
         let mut entries: Vec<SeriesEntry> = self
             .series
             .read()
@@ -352,52 +367,29 @@ impl Metrics {
             })
             .unwrap_or_default();
         entries.sort_by(|a, b| (a.0.0, &*a.0.1, a.0.2).cmp(&(b.0.0, &*b.0.1, b.0.2)));
-        let overflow_key: (&'static str, Arc<str>, u16) =
-            (OVERFLOW_LABEL, Arc::from(OVERFLOW_LABEL), 0);
-
-        for (name, help, pick) in [
-            (
-                "http_server_request_duration_seconds",
-                "Alloy middleware entry until the response body was finalized (completed, failed, or dropped).",
-                (|s: &Series| &s.duration) as fn(&Series) -> &Histogram,
-            ),
-            (
-                "ferrum_alloy_server_time_to_headers_seconds",
-                "Alloy middleware entry until the service produced response headers.",
-                (|s: &Series| &s.time_to_headers) as fn(&Series) -> &Histogram,
-            ),
-        ] {
-            let _ = writeln!(out, "# HELP {name} {help}");
-            let _ = writeln!(out, "# TYPE {name} histogram");
-            let rows = entries
-                .iter()
-                .map(|(k, s)| (k, &**s))
-                .chain(std::iter::once((&overflow_key, &*self.overflow)));
-            for (key, series) in rows {
-                let histogram = pick(series);
-                let snapshot = histogram.snapshot();
-                let count = snapshot.count();
-                if count == 0 {
-                    continue;
-                }
-                let labels = format!(
-                    "http_request_method=\"{}\",http_route=\"{}\",http_response_status_code=\"{}\"",
-                    escape(key.0),
-                    escape(&key.1),
-                    key.2
-                );
-                let mut cumulative = 0u64;
-                for (bound, bucket) in DURATION_BUCKETS.iter().zip(&snapshot.buckets) {
-                    cumulative = cumulative.wrapping_add(*bucket);
-                    let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{bound}\"}} {cumulative}");
-                }
-                let _ = writeln!(out, "{name}_bucket{{{labels},le=\"+Inf\"}} {count}");
-                let sum = histogram.sum_nanos.load(Ordering::Relaxed) as f64 / 1e9;
-                let _ = writeln!(out, "{name}_sum{{{labels}}} {sum}");
-                let _ = writeln!(out, "{name}_count{{{labels}}} {count}");
-            }
+        entries.push((
+            (OVERFLOW_LABEL, Arc::from(OVERFLOW_LABEL), 0),
+            Arc::clone(&self.overflow),
+        ));
+        // One family after the other, in the order they are rendered.
+        let durations = entries.iter().map(|(_, s)| s.duration.snapshot()).collect();
+        let times_to_headers = entries
+            .iter()
+            .map(|(_, s)| s.time_to_headers.snapshot())
+            .collect();
+        PrometheusSnapshot {
+            keys: entries.into_iter().map(|(key, _)| key).collect(),
+            families: [durations, times_to_headers],
+            family: 0,
+            row: 0,
+            rest: self.render_unlabeled_by_route(),
         }
+    }
 
+    /// Every metric after the per-series histograms: a small, fixed number
+    /// of lines.
+    fn render_unlabeled_by_route(&self) -> String {
+        let mut out = String::new();
         let _ = writeln!(
             out,
             "# HELP http_server_active_requests Requests whose response has not been finalized, including streaming bodies.\n# TYPE http_server_active_requests gauge\nhttp_server_active_requests {}",
@@ -457,6 +449,86 @@ impl Metrics {
         );
         out
     }
+}
+
+/// `(name, help)` of the per-series histogram families, as rendered.
+const SERIES_FAMILIES: [(&str, &str); 2] = [
+    (
+        "http_server_request_duration_seconds",
+        "Alloy middleware entry until the response body was finalized (completed, failed, or dropped).",
+    ),
+    (
+        "ferrum_alloy_server_time_to_headers_seconds",
+        "Alloy middleware entry until the service produced response headers.",
+    ),
+];
+
+/// Series formatted by one [`PrometheusSnapshot::render_batch`] call, at 17
+/// lines each.
+const RENDER_BATCH_SERIES: usize = 32;
+
+/// The values of every metric at one moment, formatted in batches. See
+/// [`Metrics::prometheus_snapshot`].
+#[derive(Debug)]
+pub struct PrometheusSnapshot {
+    keys: Vec<SeriesKey>,
+    /// Per family of [`SERIES_FAMILIES`], one histogram per key.
+    families: [Vec<HistogramSnapshot>; SERIES_FAMILIES.len()],
+    /// The next family and row to format.
+    family: usize,
+    row: usize,
+    /// The metrics after the histograms, already formatted.
+    rest: String,
+}
+
+impl PrometheusSnapshot {
+    /// Appends the next bounded batch of text to `out`. Returns `false` once
+    /// everything has been appended.
+    pub fn render_batch(&mut self, out: &mut String) -> bool {
+        let (Some((name, help)), Some(histograms)) = (
+            SERIES_FAMILIES.get(self.family),
+            self.families.get(self.family),
+        ) else {
+            out.push_str(&std::mem::take(&mut self.rest));
+            return false;
+        };
+        if self.row == 0 {
+            let _ = writeln!(out, "# HELP {name} {help}");
+            let _ = writeln!(out, "# TYPE {name} histogram");
+        }
+        let rows = self.keys.iter().zip(histograms);
+        for (key, histogram) in rows.skip(self.row).take(RENDER_BATCH_SERIES) {
+            render_histogram(out, name, key, histogram);
+        }
+        self.row += RENDER_BATCH_SERIES;
+        if self.row >= self.keys.len() {
+            self.family += 1;
+            self.row = 0;
+        }
+        true
+    }
+}
+
+fn render_histogram(out: &mut String, name: &str, key: &SeriesKey, snapshot: &HistogramSnapshot) {
+    let count = snapshot.count();
+    if count == 0 {
+        return;
+    }
+    let labels = format!(
+        "http_request_method=\"{}\",http_route=\"{}\",http_response_status_code=\"{}\"",
+        escape(key.0),
+        escape(&key.1),
+        key.2
+    );
+    let mut cumulative = 0u64;
+    for (bound, bucket) in DURATION_BUCKETS.iter().zip(&snapshot.buckets) {
+        cumulative = cumulative.wrapping_add(*bucket);
+        let _ = writeln!(out, "{name}_bucket{{{labels},le=\"{bound}\"}} {cumulative}");
+    }
+    let _ = writeln!(out, "{name}_bucket{{{labels},le=\"+Inf\"}} {count}");
+    let sum = snapshot.sum_nanos as f64 / 1e9;
+    let _ = writeln!(out, "{name}_sum{{{labels}}} {sum}");
+    let _ = writeln!(out, "{name}_count{{{labels}}} {count}");
 }
 
 fn escape(value: &str) -> std::borrow::Cow<'_, str> {
@@ -611,6 +683,84 @@ mod tests {
         assert_eq!(bucket("10"), "3");
         assert_eq!(bucket("+Inf"), "4");
         assert!(out.contains("_count{http_request_method=\"GET\""), "{out}");
+    }
+
+    /// The whole text, pinned: series order, escaping, skipped empty
+    /// histograms, the overflow series last, and the fixed metrics after.
+    #[test]
+    fn rendered_text_is_stable() {
+        let metrics = Metrics::with_max_series(3);
+        for (method, route) in [("POST", "/a"), ("GET", "/q\"\\"), ("GET", "/b")] {
+            metrics.record_duration(method, route, 200, Duration::from_millis(3));
+        }
+        let headers = Duration::from_millis(300);
+        metrics
+            .series_for("GET", "/b", 200)
+            .record_time_to_headers(headers);
+        metrics.record_duration("GET", "/late", 200, Duration::from_secs(30));
+        let out = metrics.render_prometheus();
+        let counts: Vec<&str> = out.lines().filter(|l| l.contains("_count{")).collect();
+        assert_eq!(
+            counts,
+            [
+                r#"http_server_request_duration_seconds_count{http_request_method="GET",http_route="/b",http_response_status_code="200"} 1"#,
+                r#"http_server_request_duration_seconds_count{http_request_method="GET",http_route="/q\"\\",http_response_status_code="200"} 1"#,
+                r#"http_server_request_duration_seconds_count{http_request_method="POST",http_route="/a",http_response_status_code="200"} 1"#,
+                r#"http_server_request_duration_seconds_count{http_request_method="__overflow__",http_route="__overflow__",http_response_status_code="0"} 1"#,
+                r#"ferrum_alloy_server_time_to_headers_seconds_count{http_request_method="GET",http_route="/b",http_response_status_code="200"} 1"#,
+            ]
+        );
+        let families: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("# TYPE "))
+            .collect();
+        assert_eq!(
+            families,
+            [
+                "http_server_request_duration_seconds histogram",
+                "ferrum_alloy_server_time_to_headers_seconds histogram",
+                "http_server_active_requests gauge",
+                "ferrum_alloy_response_body_outcomes_total counter",
+                "ferrum_alloy_trace_context_decisions_total counter",
+                "ferrum_alloy_request_id_decisions_total counter",
+                "ferrum_alloy_response_header_suppressions_total counter",
+                "ferrum_alloy_telemetry_spans_lost_total counter",
+                "ferrum_alloy_duplicate_instrumentation_total counter",
+                "ferrum_alloy_telemetry_spans_exported_total counter",
+                "ferrum_alloy_metric_series gauge",
+            ]
+        );
+        assert!(out.ends_with("\nferrum_alloy_metric_series 3\n"));
+    }
+
+    /// A snapshot is one moment, whatever is recorded between its batches,
+    /// and each batch is bounded.
+    #[test]
+    fn batches_render_the_moment_of_the_snapshot() {
+        // Series counts around the batch size; the overflow row is one more.
+        for series in [0, 1, 30, 31, 32, 33, 100] {
+            let metrics = Metrics::with_max_series(1_000);
+            for n in 0..series {
+                let entry = metrics.series_for("GET", &format!("/r/{n}"), 200);
+                entry.record_time_to_headers(Duration::from_millis(3));
+                entry.record_duration(Duration::from_millis(300));
+            }
+            let expected = metrics.render_prometheus();
+            let mut snapshot = metrics.prometheus_snapshot();
+            let mut out = String::new();
+            let mut more = true;
+            while more {
+                let mut batch = String::new();
+                more = snapshot.render_batch(&mut batch);
+                assert!(batch.lines().count() <= 17 * RENDER_BATCH_SERIES + 2);
+                out.push_str(&batch);
+                // Known and new series, between batches.
+                metrics.record_duration("GET", "/r/0", 200, Duration::from_secs(1));
+                metrics.record_duration("GET", &format!("/n/{}", out.len()), 200, Duration::ZERO);
+                metrics.request_started();
+            }
+            assert_eq!(out, expected, "{series} series");
+        }
     }
 
     /// Checks every rendered histogram series in one exposition: cumulative
