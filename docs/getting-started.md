@@ -135,11 +135,15 @@ Alloy's own server (`AlloyParts::serve`) adds header limits, connection limits, 
 
 ## Path 2: an existing Axum application
 
-Add only the telemetry crate and keep your runtime, subscriber, state, middleware, and server. This is `examples/existing-axum`.
+Add only the telemetry crate and keep your runtime, subscriber, state, middleware, and server. This is `examples/existing-axum`. The code below also uses `tower::Layer`, so your application needs a direct `tower` dependency; Axum's own does not count.
 
 ```toml
 [dependencies]
 ferrum-alloy-telemetry = { git = "https://github.com/ferrum-edge/ferrum-alloy", tag = "v1.3.0" }
+tower = "0.5"
+# You already have these.
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```rust
