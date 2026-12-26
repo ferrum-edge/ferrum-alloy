@@ -93,11 +93,18 @@ fn load(args: &ExportArgs) -> Result<Vec<u8>, CliError> {
         )));
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    crate::eprint(&format!(
-        "running: cargo run --quiet --manifest-path {} --bin {}\n",
-        shown(&manifest_path),
-        args.bin
-    ));
+    crate::eprint(&match crate::copyable(&manifest_path) {
+        Some(path) => format!(
+            "running: cargo run --quiet --manifest-path {path} --bin {}\n",
+            args.bin
+        ),
+        None => format!(
+            "running the {} binary of {} (no command: {})\n",
+            args.bin,
+            shown(&manifest_path),
+            crate::NOT_COPYABLE
+        ),
+    });
     let mut child = Command::new(cargo)
         .arg("run")
         .arg("--quiet")

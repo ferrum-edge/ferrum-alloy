@@ -10,7 +10,7 @@ use ferrum_alloy_edge::manifest::ServiceManifest;
 
 use crate::error::CliError;
 use crate::input::{ReadError, read_regular_file_bounded};
-use crate::output::{one_line, shown};
+use crate::output::shown;
 
 /// Output kinds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -99,11 +99,13 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
                                 }
                             })?;
                     }
-                    crate::eprint(&format!(
-                        "wrote {} (validate with: ferrum-edge validate -m file -c {})\n",
-                        shown(path),
-                        one_line(&crate::shell_quote(path))
-                    ));
+                    let validate = match crate::copyable(path) {
+                        Some(path) => {
+                            format!("validate with: ferrum-edge validate -m file -c {path}")
+                        }
+                        None => format!("no validate command: {}", crate::NOT_COPYABLE),
+                    };
+                    crate::eprint(&format!("wrote {} ({validate})\n", shown(path)));
                     Ok(())
                 }
                 None => crate::print(&yaml),

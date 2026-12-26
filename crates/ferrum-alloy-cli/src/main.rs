@@ -102,7 +102,7 @@ pub(crate) fn eprint(text: &str) {
 /// runs under: POSIX single quotes off Windows, `CommandLineToArgvW`
 /// double quotes on Windows (what Command Prompt and PowerShell pass
 /// to the command being run).
-pub(crate) fn shell_quote(path: &std::path::Path) -> String {
+fn shell_quote(path: &std::path::Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         quote_windows(&text)
@@ -110,6 +110,17 @@ pub(crate) fn shell_quote(path: &std::path::Path) -> String {
         quote_posix(&text)
     }
 }
+
+/// [`shell_quote`] for a command to copy, or `None` when the path has
+/// characters that messages replace: the command would name another path.
+pub(crate) fn copyable(path: &std::path::Path) -> Option<String> {
+    let text = path.to_str()?;
+    let unchanged = output::printable(&output::one_line(text)) == text;
+    unchanged.then(|| shell_quote(path))
+}
+
+/// Why a message leaves out the command that [`copyable`] refused.
+pub(crate) const NOT_COPYABLE: &str = "the path has control or other unprintable characters";
 
 fn quote_posix(text: &str) -> String {
     let plain = !text.is_empty()
@@ -291,8 +302,8 @@ fn print_usage_error(error: &clap::Error, args: &[OsString]) {
             let _ = safe.print();
         }
         // The printable form fails differently, for example because it is
-        // valid UTF-8: report the original problem without colors.
-        _ => eprint(&error.render().to_string()),
+        // valid UTF-8: name the original problem without any typed text.
+        _ => eprint(&format!("error: {}\n", usage_reason(error))),
     }
 }
 

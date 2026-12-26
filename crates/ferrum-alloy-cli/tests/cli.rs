@@ -299,12 +299,111 @@ fn stdout_does_not_repeat_control_characters_of_a_path() {
     assert_eq!(code(&run(&export)), 0);
     assert_shown(&run(&[&export[..], &["--check"]].concat()), 1, 1);
 
-    // `new` names the project directory, and again in the `cd` command.
+    // `new` names the project directory.
     let alloy = repo().join("crates/ferrum-alloy");
     let alloy = alloy.to_str().unwrap();
     let target = path(&format!("new-{HOSTILE}"));
     let new = ["new", "demo", "--alloy-path", alloy, "--path", &target];
-    assert_shown(&run(&new), 2, 6);
+    assert_shown(&run(&new), 1, 5);
+}
+
+/// A command to copy names the real path, or is left out.
+#[cfg(unix)]
+#[test]
+fn printed_commands_never_name_another_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write(
+        dir.path(),
+        "service.toml",
+        &std::fs::read_to_string(repo().join("examples/edge-observability/ferrum-service.toml"))
+            .unwrap(),
+    );
+    let cargo = write(dir.path(), "cargo", "#!/bin/sh\nexit 1\n");
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let alloy = repo().join("crates/ferrum-alloy");
+    let alloy = alloy.to_str().unwrap();
+    for (name, copyable) in [("a b", true), ("a\tb", false), ("a\nb", false)] {
+        let target = dir.path().join(name);
+        let target = target.to_str().unwrap();
+        let yaml = format!("{target}.yaml");
+        let new = run(&["new", "demo", "--alloy-path", alloy, "--path", target]);
+        let edge = run(&["edge", "export", "--manifest", &manifest, "--output", &yaml]);
+        let openapi = bin()
+            .args(["openapi", "export", "--project", target])
+            .env("CARGO", &cargo)
+            .output()
+            .unwrap();
+        assert_eq!(code(&new), 0, "{}", stderr(&new));
+        assert_eq!(code(&edge), 0, "{}", stderr(&edge));
+        for (text, command) in [
+            (stdout(&new), format!("  cd '{target}'\n")),
+            (
+                stderr(&edge),
+                format!("ferrum-edge validate -m file -c '{yaml}')\n"),
+            ),
+            (
+                stderr(&openapi),
+                format!("cargo run --quiet --manifest-path '{target}/Cargo.toml' --bin openapi\n"),
+            ),
+        ] {
+            let (start, _) = command.split_once('\'').unwrap();
+            assert_eq!(text.contains(&command), copyable, "{name:?}: {text:?}");
+            assert_eq!(text.contains(start), copyable, "{name:?}: {text:?}");
+            let reason = "the path has control or other unprintable characters";
+            assert_eq!(text.contains(reason), !copyable, "{name:?}: {text:?}");
+        }
+    }
+}
+
+/// Invalid UTF-8 is reported without any typed text, the command's own name
+/// included.
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_with_control_characters_is_not_repeated() {
+    use std::os::unix::{ffi::OsStrExt as _, process::CommandExt as _};
+
+    let output = bin()
+        .arg0("a\n\u{1b}[31mb")
+        .arg("new")
+        .arg(std::ffi::OsStr::from_bytes(b"x\x1b[31m\n\xff"))
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 2);
+    assert_eq!(
+        stderr(&output),
+        "error: invalid UTF-8 was detected in one or more arguments; see --help\n"
+    );
+}
+
+/// How messages show a path does not change what is redacted elsewhere: a
+/// credential with a line break is not its escaped spelling.
+#[test]
+fn json_and_saved_reports_keep_text_that_only_resembles_a_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let credential = "a\"\nb";
+    let similar = r#"a"\nb"#.repeat(205);
+    let report = std::fs::read_to_string(fixture("reports/unattributed-interval.json")).unwrap();
+    let mut report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    report["collection"]["notes"] = serde_json::json!([similar, format!("x {credential} y")]);
+    let input = write(dir.path(), "report.json", &report.to_string());
+    let saved = dir.path().join("saved.json");
+    let output = bin()
+        .args(["diagnose", "--format=json", "--input", &input])
+        .arg("--write-report")
+        .arg(&saved)
+        .env("FERRUM_ALLOY_EDGE_DIAGNOSTICS_TOKEN", credential)
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let saved = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    for report in [&json_document(&output)["report"], &saved] {
+        let notes = &report["collection"]["notes"];
+        assert_eq!(notes[0], similar.as_str());
+        assert_eq!(notes[1], "x [REDACTED] y");
+    }
 }
 
 /// The one JSON document on stdout, whatever the exit status.
