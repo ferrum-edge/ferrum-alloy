@@ -9,6 +9,7 @@ use std::path::Path;
 pub(crate) use ferrum_alloy::files::{ReadError, read_regular_file_bounded};
 
 use crate::error::CliError;
+use crate::output::shown;
 
 /// The usual invalid-input error for `path` refused with `error`.
 pub(crate) fn invalid(path: &Path, error: ReadError) -> CliError {
@@ -18,7 +19,7 @@ pub(crate) fn invalid(path: &Path, error: ReadError) -> CliError {
 
 /// Why `path` was refused, naming the path and never quoting the file.
 pub(crate) fn describe(path: &Path, error: ReadError) -> String {
-    let path = path.display();
+    let path = shown(path);
     match error {
         ReadError::Io(e) => format!("{path}: {e}"),
         ReadError::NotRegular => format!("{path} is not a regular file"),

@@ -11,6 +11,7 @@ use ferrum_alloy::config::{AlloyConfig, ClientAuth, ConfigError, EdgeMode, Overr
 
 use crate::Format;
 use crate::error::{CliError, INVALID};
+use crate::output::{one_line, printable, shown};
 
 /// Arguments for `check`.
 #[derive(Debug, Args)]
@@ -169,7 +170,15 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, CliError> {
                     crate::print(&format!("{value:#}\n"))?;
                     Ok(ExitCode::from(INVALID))
                 }
-                Format::Human => Err(CliError::Invalid(error.to_string())),
+                Format::Human => {
+                    let mut text = error.to_string();
+                    if let ConfigError::Read { path, .. } | ConfigError::Syntax { path, .. } =
+                        &error
+                    {
+                        text = text.replace(&path.display().to_string(), &shown(path));
+                    }
+                    Err(CliError::Invalid(text))
+                }
             };
         }
     };
@@ -254,7 +263,7 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, CliError> {
                 sources
                     .file
                     .as_ref()
-                    .map_or("(no file)".to_owned(), |p| p.display().to_string())
+                    .map_or("(no file)".to_owned(), |p| shown(p))
             ));
             if !sources.env.is_empty() {
                 out.push_str(&format!("environment: {}\n", sources.env.join(", ")));
@@ -275,16 +284,18 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, CliError> {
             }
             out.push_str("  live probes                not run (check is offline and read-only)\n");
             for warning in &warnings {
-                out.push_str(&format!("\nwarning: {warning}"));
+                out.push_str(&format!("\nwarning: {}", one_line(warning)));
             }
             for error in &errors {
-                out.push_str(&format!("\nerror: {error}"));
+                out.push_str(&format!("\nerror: {}", one_line(error)));
             }
             out.push_str(if errors.is_empty() {
                 "\n\nconfiguration is valid\n"
             } else {
                 "\n\nconfiguration is invalid\n"
             });
+            // The effective configuration below is a document, printed as is.
+            let mut out = printable(&out);
             if args.show_effective {
                 out.push_str("\n# effective configuration (secrets redacted)\n");
                 out.push_str(&config.redacted_toml());

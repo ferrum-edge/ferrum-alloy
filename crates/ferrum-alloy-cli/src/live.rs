@@ -21,6 +21,7 @@ use reqwest::header::{ACCEPT, RETRY_AFTER};
 
 use crate::error::CliError;
 use crate::input::invalid;
+use crate::output::shown;
 
 /// Environment variable holding the credential for `--url`. Service
 /// configuration knows it as the command's own and ignores it.
@@ -68,7 +69,7 @@ pub(crate) fn token(
                 });
             std::str::from_utf8(&secret.bytes)
                 .map_err(|_| {
-                    CliError::Invalid(format!("{} is not UTF-8", path.display()))
+                    CliError::Invalid(format!("{} is not UTF-8", shown(path)))
                         .because("not UTF-8")
                         .option("--token-file")
                 })?

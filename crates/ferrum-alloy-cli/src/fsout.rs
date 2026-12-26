@@ -13,6 +13,7 @@ use cap_std::fs::{Dir, OpenOptions};
 use cap_std::fs::{OpenOptionsExt, Permissions, PermissionsExt};
 
 use crate::error::CliError;
+use crate::output::shown;
 
 const TEMP_ATTEMPTS: u32 = 5;
 
@@ -46,17 +47,17 @@ impl OutputDir {
         if create_ancestors {
             let parent = parent_context(&path);
             std::fs::create_dir_all(parent)
-                .map_err(|error| CliError::Io(format!("create {}: {error}", parent.display())))?;
+                .map_err(|error| CliError::Io(format!("create {}: {error}", shown(parent))))?;
         }
         let output = Self::open_named(&path, true)?;
         let mut entries = output
             .root
             .entries()
-            .map_err(|error| CliError::Io(format!("{}: {error}", path.display())))?;
+            .map_err(|error| CliError::Io(format!("{}: {error}", shown(&path))))?;
         if entries.next().is_some() {
             return Err(CliError::Invalid(format!(
                 "{} is not empty; refusing to overwrite",
-                path.display()
+                shown(&path)
             )));
         }
         #[cfg(test)]
@@ -68,14 +69,11 @@ impl OutputDir {
         let path = normalize_output_root(path)?;
         let parent = parent_context(&path);
         let context = Dir::open_ambient_dir(parent, ambient_authority()).map_err(|error| {
-            CliError::Io(format!(
-                "open parent directory {}: {error}",
-                parent.display()
-            ))
-            .because(format!("open parent directory: {error}"))
+            CliError::Io(format!("open parent directory {}: {error}", shown(parent)))
+                .because(format!("open parent directory: {error}"))
         })?;
         let name = path.file_name().ok_or_else(|| {
-            CliError::Invalid(format!("{} must name an output directory", path.display()))
+            CliError::Invalid(format!("{} must name an output directory", shown(&path)))
                 .because(NO_DIRECTORY)
         })?;
         let root = match context.open_dir_nofollow(name) {
@@ -85,7 +83,7 @@ impl OutputDir {
                     Ok(()) => {}
                     Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                     Err(error) => {
-                        return Err(CliError::Io(format!("create {}: {error}", path.display())));
+                        return Err(CliError::Io(format!("create {}: {error}", shown(&path))));
                     }
                 }
                 #[cfg(test)]
@@ -112,7 +110,7 @@ impl OutputDir {
     /// the final component cannot itself be a directory link in those cases.
     pub(crate) fn for_file(path: &Path) -> Result<(Self, OsString), CliError> {
         let name = path.file_name().ok_or_else(|| {
-            CliError::Invalid(format!("{} names no file", path.display())).because("names no file")
+            CliError::Invalid(format!("{} names no file", shown(path))).because("names no file")
         })?;
         let parent = parent_context(path);
         let output = if parent.file_name().is_some() {
@@ -129,19 +127,18 @@ impl OutputDir {
                     _context: None,
                 })
                 .map_err(|error| {
-                    CliError::Io(format!("open directory {}: {error}", parent.display()))
+                    CliError::Io(format!("open directory {}: {error}", shown(parent)))
                         .because(format!("open directory: {error}"))
                 })
         } else {
-            Err(CliError::Invalid(format!(
-                "{} must name an output directory",
-                parent.display()
-            ))
-            .because(NO_DIRECTORY))
+            Err(
+                CliError::Invalid(format!("{} must name an output directory", shown(parent)))
+                    .because(NO_DIRECTORY),
+            )
         }
         .map_err(|error| match error {
             CliError::Because { error, reason } if matches!(*error, CliError::Io(_)) => {
-                CliError::Io(format!("write {}: {error}", path.display())).because(reason)
+                CliError::Io(format!("write {}: {error}", shown(path))).because(reason)
             }
             error => error,
         })?;
@@ -308,15 +305,11 @@ fn directory_open_error(context: &Dir, name: &OsStr, path: &Path, error: io::Err
         .symlink_metadata(name)
         .is_ok_and(|metadata| metadata.file_type().is_symlink() || !metadata.is_dir())
     {
-        CliError::Invalid(format!(
-            "{} must be a real directory: {error}",
-            path.display()
-        ))
-        .because(format!(
-            "the parent directory must be a real directory: {error}"
-        ))
+        CliError::Invalid(format!("{} must be a real directory: {error}", shown(path))).because(
+            format!("the parent directory must be a real directory: {error}"),
+        )
     } else {
-        CliError::Io(format!("open directory {}: {error}", path.display()))
+        CliError::Io(format!("open directory {}: {error}", shown(path)))
             .because(format!("open directory: {error}"))
     }
 }
@@ -349,7 +342,7 @@ pub(crate) fn write_atomically(
     let (output, name) = OutputDir::for_file(path)?;
     output
         .write_atomically(Path::new(&name), bytes, new_file_mode)
-        .map_err(|error| CliError::Io(format!("write {}: {error}", path.display())).because(error))
+        .map_err(|error| CliError::Io(format!("write {}: {error}", shown(path))).because(error))
 }
 
 /// Removes trailing separators and `.` components, refusing `..` or an
@@ -357,7 +350,7 @@ pub(crate) fn write_atomically(
 fn normalize_output_root(path: &Path) -> Result<PathBuf, CliError> {
     let Some(name) = path.file_name() else {
         return Err(
-            CliError::Invalid(format!("{} must name an output directory", path.display()))
+            CliError::Invalid(format!("{} must name an output directory", shown(path)))
                 .because(NO_DIRECTORY),
         );
     };
@@ -382,7 +375,7 @@ impl std::fmt::Display for WriteNewError {
             formatter,
             "{} {}: {}",
             self.operation,
-            self.path.display(),
+            shown(&self.path),
             self.source
         )
     }

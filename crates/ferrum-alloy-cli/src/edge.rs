@@ -10,6 +10,7 @@ use ferrum_alloy_edge::manifest::ServiceManifest;
 
 use crate::error::CliError;
 use crate::input::{ReadError, read_regular_file_bounded};
+use crate::output::shown;
 
 /// Output kinds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -52,17 +53,17 @@ pub(crate) fn read_manifest(path: &Path) -> Result<ServiceManifest, CliError> {
     let bytes = match read_regular_file_bounded(path, MAX_MANIFEST_BYTES) {
         Ok(bytes) => bytes,
         Err(ReadError::Io(e)) => {
-            return Err(CliError::Invalid(format!("{}: {e}", path.display())));
+            return Err(CliError::Invalid(format!("{}: {e}", shown(path))));
         }
         Err(_) => {
             return Err(CliError::Invalid(format!(
                 "{} must be a regular file of at most {MAX_MANIFEST_BYTES} bytes",
-                path.display()
+                shown(path)
             )));
         }
     };
     let text = String::from_utf8(bytes)
-        .map_err(|_| CliError::Invalid(format!("{} is not UTF-8", path.display())))?;
+        .map_err(|_| CliError::Invalid(format!("{} is not UTF-8", shown(path))))?;
     ServiceManifest::from_toml(&text).map_err(|e| CliError::Invalid(e.to_string()))
 }
 
@@ -91,18 +92,20 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
                                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                                     CliError::Invalid(format!(
                                         "{} exists; pass --force to replace it",
-                                        path.display()
+                                        shown(path)
                                     ))
                                 } else {
                                     CliError::Io(error.to_string())
                                 }
                             })?;
                     }
-                    crate::eprint(&format!(
-                        "wrote {} (validate with: ferrum-edge validate -m file -c {})\n",
-                        path.display(),
-                        crate::shell_quote(path)
-                    ));
+                    let validate = match crate::copyable(path) {
+                        Some(path) => {
+                            format!("validate with: ferrum-edge validate -m file -c {path}")
+                        }
+                        None => format!("no validate command: {}", crate::NOT_COPYABLE),
+                    };
+                    crate::eprint(&format!("wrote {} ({validate})\n", shown(path)));
                     Ok(())
                 }
                 None => crate::print(&yaml),
@@ -134,10 +137,10 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
                     .map_err(|error| {
                         CliError::Io(format!(
                             "{error}; a partial output tree may remain at {}; remove it before re-running",
-                            root.display()
+                            shown(&root)
                         ))
                     })?;
-                crate::eprint(&format!("wrote {}\n", path.display()));
+                crate::eprint(&format!("wrote {}\n", shown(&path)));
             }
             // The tree holds broker placeholders, not the endpoint itself:
             // name each slot so the operator can seed it before planning.
@@ -146,26 +149,12 @@ pub(crate) fn run(command: EdgeCommand) -> Result<(), CliError> {
                     "seed GitForgeOps broker slot {} with {} from {} ({} holds {})\n",
                     slot.slot,
                     slot.manifest_key,
-                    one_line(&args.manifest.display().to_string()),
+                    shown(&args.manifest),
                     slot.file,
                     export::GITFORGEOPS_REQUIRED_PLACEHOLDER,
                 ));
             }
             Ok(())
         }
-    }
-}
-
-/// `text` with line breaks escaped, so one instruction stays on one line.
-fn one_line(text: &str) -> String {
-    text.replace('\r', "\\r").replace('\n', "\\n")
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn instructions_stay_on_one_line() {
-        assert_eq!(super::one_line("a\nb\r\nc.toml"), "a\\nb\\r\\nc.toml");
-        assert_eq!(super::one_line("plain.toml"), "plain.toml");
     }
 }

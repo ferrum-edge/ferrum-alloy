@@ -145,6 +145,267 @@ fn usage_errors_exit_2() {
     assert_eq!(code(&run(&["diagnose"])), 2, "a source is required");
 }
 
+/// Text in an argument that would drive a terminal, reorder text, or add a
+/// line of its own.
+const HOSTILE: &str = "x\u{1b}[31m\u{1b}]0;t\u{7}\r\u{9b}2J\u{202E}\nerror: forged";
+/// What stderr shows for [`HOSTILE`].
+const HOSTILE_SHOWN: &str = "x?[31m?]0;t?\\r?2J?\\nerror: forged";
+
+/// Usage errors repeat what was typed without its control characters, and
+/// keep clap's own colors, text, and exit code.
+#[test]
+fn usage_errors_do_not_repeat_control_characters() {
+    // As on a terminal: clap and its writer strip escapes from a pipe.
+    let run = |args: &[&str], color: bool| {
+        let (set, removed) = if color {
+            ("CLICOLOR_FORCE", "NO_COLOR")
+        } else {
+            ("NO_COLOR", "CLICOLOR_FORCE")
+        };
+        bin()
+            .args(args)
+            .env(set, "1")
+            .env_remove(removed)
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap()
+    };
+    let option = format!("--{HOSTILE}");
+    let assigned = format!("--timeout-ms={HOSTILE}");
+    for args in [
+        vec![HOSTILE],
+        vec!["edge", HOSTILE],
+        vec!["version", HOSTILE],
+        vec!["version", &option],
+        vec!["version", "--format", HOSTILE],
+        vec!["new", "demo", "--with", HOSTILE],
+        vec!["diagnose", "--input", "report.json", &assigned],
+    ] {
+        // The same arguments, already printable, are the expected report.
+        let shown: Vec<String> = args
+            .iter()
+            .map(|arg| arg.replace(HOSTILE, HOSTILE_SHOWN))
+            .collect();
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        for color in [true, false] {
+            let output = run(&args, color);
+            let text = stderr(&output);
+            assert_eq!(code(&output), 2, "{args:?}: {text:?}");
+            assert_eq!(stdout(&output), "", "{args:?}");
+            assert_eq!(text, stderr(&run(&shown, color)), "{args:?}");
+            assert!(text.contains(HOSTILE_SHOWN), "{args:?}: {text:?}");
+            assert_eq!(text.contains('\u{1b}'), color, "{args:?}: {text:?}");
+        }
+    }
+
+    // JSON output never held the typed text, and still says the same.
+    let hostile = run(&["version", "--format=json", &option], true);
+    let plain = run(&["version", "--format=json", "--x"], true);
+    assert_eq!(code(&hostile), 2);
+    assert_eq!(stdout(&hostile), stdout(&plain));
+}
+
+/// Alloy's own messages show a typed path on one line, without its control
+/// characters, and keep their exit codes.
+#[cfg(unix)]
+#[test]
+fn messages_do_not_repeat_control_characters_of_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join(HOSTILE);
+    let absent = absent.to_str().unwrap();
+    let below = format!("{absent}/out.json");
+    let document = write(
+        dir.path(),
+        "openapi.json",
+        r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}"#,
+    );
+    let report = fixture("reports/unattributed-interval.json");
+    let export = ["openapi", "export", "--input", &document, "--output"];
+    for (args, exit) in [
+        (vec!["check", "--no-env", "--config", absent], 3),
+        (vec!["diagnose", "--input", absent], 3),
+        (
+            vec!["diagnose", "--input", &report, "--write-report", &below],
+            1,
+        ),
+        (vec!["edge", "export", "--manifest", absent], 3),
+        (vec!["openapi", "export", "--project", absent], 3),
+        ([&export[..], &[&below]].concat(), 1),
+        ([&export[..], &[absent, "--check"]].concat(), 4),
+        (vec!["new", "demo", "--alloy-path", absent], 3),
+        (vec!["new", "demo", "--path", &below], 1),
+        // Written, and named in the confirmation. Last: it creates the file.
+        ([&export[..], &[absent]].concat(), 0),
+    ] {
+        let output = run(&args);
+        let text = stderr(&output);
+        assert_eq!(code(&output), exit, "{args:?}: {text:?}");
+        assert!(text.contains(HOSTILE_SHOWN), "{args:?}: {text:?}");
+        assert_eq!(text.lines().count(), 1, "{args:?}: {text:?}");
+        let raw = |c: char| c.is_control() && c != '\n' || c == '\u{202E}';
+        assert!(!text.contains(raw), "{args:?}: {text:?}");
+    }
+}
+
+/// Human-readable stdout shows a path given as an argument or read from a
+/// file the same way; JSON output keeps it as it is.
+#[cfg(unix)]
+#[test]
+fn stdout_does_not_repeat_control_characters_of_a_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    // The output has `lines` lines, `shown` of which name the path.
+    let assert_shown = |output: &Output, shown: usize, lines: usize| {
+        let text = stdout(output);
+        assert_eq!(code(output), 0, "{text:?} {}", stderr(output));
+        assert_eq!(text.matches(HOSTILE_SHOWN).count(), shown, "{text:?}");
+        assert_eq!(text.lines().count(), lines, "{text:?}");
+        let raw = |c: char| c.is_control() && c != '\n' || c == '\u{202E}';
+        assert!(!text.contains(raw), "{text:?}");
+    };
+
+    // `check` names the file, and a key file that the file names, which the
+    // warning quotes with its own escapes.
+    let key = path(&format!("key-{HOSTILE}"));
+    std::fs::write(&key, "").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let config = |key: &str| {
+        let key = toml::Value::String(key.to_owned());
+        format!("[server.tls]\ncert_path = \"cert.pem\"\nkey_path = {key}\n")
+    };
+    let hostile = write(dir.path(), HOSTILE, &config(&key));
+    let plain_key = path("key-plain");
+    std::fs::copy(&key, &plain_key).unwrap();
+    let plain = write(dir.path(), "plain.toml", &config(&plain_key));
+    let check = |config: &str| run(&["check", "--no-env", "--config", config]);
+    let lines = stdout(&check(&plain)).lines().count();
+    let checked = check(&hostile);
+    assert_shown(&checked, 1, lines);
+    let quoted = r"key-x\u{1b}[31m";
+    assert!(stdout(&checked).contains(quoted), "{}", stdout(&checked));
+    let json = run(&["check", "--no-env", "--format=json", "--config", &hostile]);
+    let json = json_document(&json);
+    assert_eq!(json["sources"]["file"], hostile.as_str());
+    let warning = json["warnings"][0].as_str().unwrap();
+    assert!(warning.contains(quoted), "{json}");
+
+    // `openapi export --check` names the document it compared.
+    let document = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}"#;
+    let input = write(dir.path(), "openapi.json", document);
+    let output = path(&format!("out-{HOSTILE}"));
+    let export = ["openapi", "export", "--input", &input, "--output", &output];
+    assert_eq!(code(&run(&export)), 0);
+    assert_shown(&run(&[&export[..], &["--check"]].concat()), 1, 1);
+
+    // `new` names the project directory.
+    let alloy = repo().join("crates/ferrum-alloy");
+    let alloy = alloy.to_str().unwrap();
+    let target = path(&format!("new-{HOSTILE}"));
+    let new = ["new", "demo", "--alloy-path", alloy, "--path", &target];
+    assert_shown(&run(&new), 1, 5);
+}
+
+/// A command to copy names the real path, or is left out.
+#[cfg(unix)]
+#[test]
+fn printed_commands_never_name_another_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = write(
+        dir.path(),
+        "service.toml",
+        &std::fs::read_to_string(repo().join("examples/edge-observability/ferrum-service.toml"))
+            .unwrap(),
+    );
+    let cargo = write(dir.path(), "cargo", "#!/bin/sh\nexit 1\n");
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let alloy = repo().join("crates/ferrum-alloy");
+    let alloy = alloy.to_str().unwrap();
+    for (name, copyable) in [("a b", true), ("a\tb", false), ("a\nb", false)] {
+        let target = dir.path().join(name);
+        let target = target.to_str().unwrap();
+        let yaml = format!("{target}.yaml");
+        let new = run(&["new", "demo", "--alloy-path", alloy, "--path", target]);
+        let edge = run(&["edge", "export", "--manifest", &manifest, "--output", &yaml]);
+        let openapi = bin()
+            .args(["openapi", "export", "--project", target])
+            .env("CARGO", &cargo)
+            .output()
+            .unwrap();
+        assert_eq!(code(&new), 0, "{}", stderr(&new));
+        assert_eq!(code(&edge), 0, "{}", stderr(&edge));
+        for (text, command) in [
+            (stdout(&new), format!("  cd '{target}'\n")),
+            (
+                stderr(&edge),
+                format!("ferrum-edge validate -m file -c '{yaml}')\n"),
+            ),
+            (
+                stderr(&openapi),
+                format!("cargo run --quiet --manifest-path '{target}/Cargo.toml' --bin openapi\n"),
+            ),
+        ] {
+            let (start, _) = command.split_once('\'').unwrap();
+            assert_eq!(text.contains(&command), copyable, "{name:?}: {text:?}");
+            assert_eq!(text.contains(start), copyable, "{name:?}: {text:?}");
+            let reason = "the path has control or other unprintable characters";
+            assert_eq!(text.contains(reason), !copyable, "{name:?}: {text:?}");
+        }
+    }
+}
+
+/// Invalid UTF-8 is reported without any typed text, the command's own name
+/// included.
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_with_control_characters_is_not_repeated() {
+    use std::os::unix::{ffi::OsStrExt as _, process::CommandExt as _};
+
+    let output = bin()
+        .arg0("a\n\u{1b}[31mb")
+        .arg("new")
+        .arg(std::ffi::OsStr::from_bytes(b"x\x1b[31m\n\xff"))
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 2);
+    assert_eq!(
+        stderr(&output),
+        "error: invalid UTF-8 was detected in one or more arguments; see --help\n"
+    );
+}
+
+/// How messages show a path does not change what is redacted elsewhere: a
+/// credential with a line break is not its escaped spelling.
+#[test]
+fn json_and_saved_reports_keep_text_that_only_resembles_a_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let credential = "a\"\nb";
+    let similar = r#"a"\nb"#.repeat(205);
+    let report = std::fs::read_to_string(fixture("reports/unattributed-interval.json")).unwrap();
+    let mut report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    report["collection"]["notes"] = serde_json::json!([similar, format!("x {credential} y")]);
+    let input = write(dir.path(), "report.json", &report.to_string());
+    let saved = dir.path().join("saved.json");
+    let output = bin()
+        .args(["diagnose", "--format=json", "--input", &input])
+        .arg("--write-report")
+        .arg(&saved)
+        .env("FERRUM_ALLOY_EDGE_DIAGNOSTICS_TOKEN", credential)
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let saved = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    for report in [&json_document(&output)["report"], &saved] {
+        let notes = &report["collection"]["notes"];
+        assert_eq!(notes[0], similar.as_str());
+        assert_eq!(notes[1], "x [REDACTED] y");
+    }
+}
+
 /// The one JSON document on stdout, whatever the exit status.
 fn json_document(output: &Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout)

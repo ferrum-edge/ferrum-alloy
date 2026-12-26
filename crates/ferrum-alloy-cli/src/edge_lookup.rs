@@ -11,6 +11,7 @@ use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 
 use crate::error::CliError;
+use crate::output::one_line;
 
 const TOKEN_ENV: &str = ferrum_alloy::config::EDGE_DIAGNOSTICS_TOKEN_ENV;
 const SERVICE_TOKEN_ENV: &str = ferrum_alloy::config::DIAGNOSTICS_TOKEN_ENV;
@@ -130,6 +131,16 @@ impl CredentialRedactor {
         String::new()
     }
 
+    /// Scrub a message for people, which shows the line breaks of a path
+    /// escaped. JSON output and saved reports never do, so [`Self::redact`]
+    /// does not look for that spelling.
+    fn redact_message(&self, text: &str) -> String {
+        let escaped = self.credentials.iter().map(|token| one_line(token));
+        let mut credentials: Vec<String> = escaped.chain(self.credentials.clone()).collect();
+        credentials.sort_by_key(|token| std::cmp::Reverse(token.len()));
+        Self { credentials }.redact(text)
+    }
+
     /// Scrub credentials from a warning that carries a structured path-free
     /// fallback. When neither redaction marker can safely remove every
     /// registered credential from `text`, returns `fallback` if it is non-empty
@@ -161,8 +172,16 @@ impl CredentialRedactor {
             CliError::Io(text) => CliError::Io(self.redact(&text)),
             CliError::Invalid(text) => CliError::Invalid(self.redact(&text)),
             CliError::Drift(text) => CliError::Drift(self.redact(&text)),
+            // JSON output gives the reason, so the text is only for people.
             CliError::Because { error, reason } => {
-                self.redact_error(*error).because(self.redact(&reason))
+                let text = self.redact_message(&error.to_string());
+                let error = match *error {
+                    CliError::Io(_) => CliError::Io(text),
+                    CliError::Drift(_) => CliError::Drift(text),
+                    CliError::Invalid(_) => CliError::Invalid(text),
+                    nested @ CliError::Because { .. } => self.redact_error(nested),
+                };
+                error.because(self.redact(&reason))
             }
         }
     }
@@ -325,6 +344,18 @@ mod tests {
     use super::*;
 
     const REF: &str = "fd1_3f9c2a7e5b1d4c8a9e0f6b2d7c4a1e5f";
+
+    #[test]
+    fn redaction_covers_a_path_shown_on_one_line() {
+        let credential = "pri\"\nvate";
+        let redactor = CredentialRedactor::new(credential);
+        let shown = crate::output::shown(std::path::Path::new(credential));
+        let error = CliError::Io(format!("{shown}: gone")).because(&shown);
+        let error = redactor.redact_error(error);
+        assert_eq!(error.to_string(), "[REDACTED]: gone");
+        // JSON output is not escaped this way, so this text is another value.
+        assert_eq!(error.json_reason(), shown);
+    }
 
     #[test]
     fn redaction_preserves_safe_keys_and_does_not_recreate_credentials() {

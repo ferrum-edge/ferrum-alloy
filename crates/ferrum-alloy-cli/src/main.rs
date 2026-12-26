@@ -102,7 +102,7 @@ pub(crate) fn eprint(text: &str) {
 /// runs under: POSIX single quotes off Windows, `CommandLineToArgvW`
 /// double quotes on Windows (what Command Prompt and PowerShell pass
 /// to the command being run).
-pub(crate) fn shell_quote(path: &std::path::Path) -> String {
+fn shell_quote(path: &std::path::Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
         quote_windows(&text)
@@ -110,6 +110,17 @@ pub(crate) fn shell_quote(path: &std::path::Path) -> String {
         quote_posix(&text)
     }
 }
+
+/// [`shell_quote`] for a command to copy, or `None` when the path has
+/// characters that messages replace: the command would name another path.
+pub(crate) fn copyable(path: &std::path::Path) -> Option<String> {
+    let text = path.to_str()?;
+    let unchanged = output::printable(&output::one_line(text)) == text;
+    unchanged.then(|| shell_quote(path))
+}
+
+/// Why a message leaves out the command that [`copyable`] refused.
+pub(crate) const NOT_COPYABLE: &str = "the path has control or other unprintable characters";
 
 fn quote_posix(text: &str) -> String {
     let plain = !text.is_empty()
@@ -267,22 +278,51 @@ fn usage_reason(error: &clap::Error) -> String {
     reason
 }
 
+/// Prints `error` with clap's own formatting, but without the control and
+/// format characters of the arguments it repeats. Clap's formatting is
+/// escape sequences too, so the finished text cannot be filtered: clap
+/// reports the printable form of the same arguments instead.
+fn print_usage_error(error: &clap::Error, args: &[OsString]) {
+    let mut changed = false;
+    let safe: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            let typed = arg.to_string_lossy();
+            let safe = output::printable(&output::one_line(&typed));
+            changed |= safe != typed;
+            safe
+        })
+        .collect();
+    if !changed {
+        let _ = error.print();
+        return;
+    }
+    match Cli::try_parse_from(safe) {
+        Err(safe) if safe.kind() == error.kind() => {
+            let _ = safe.print();
+        }
+        // The printable form fails differently, for example because it is
+        // valid UTF-8: name the original problem without any typed text.
+        _ => eprint(&format!("error: {}\n", usage_reason(error))),
+    }
+}
+
 /// Reports arguments clap rejected, or prints the help or version it was
-/// asked for, exactly as `clap::Error::exit` does, plus the JSON document.
-fn usage_error(error: &clap::Error, json: bool) -> ExitCode {
+/// asked for, as `clap::Error::exit` does, plus the JSON document.
+fn usage_error(error: &clap::Error, args: &[OsString], json: bool) -> ExitCode {
     if json && error.use_stderr() {
         print_json_error(&usage_reason(error));
     }
-    let _ = error.print();
+    print_usage_error(error, args);
     ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2))
 }
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     let json = wants_json(&args);
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
-        Err(error) => return usage_error(&error, json),
+        Err(error) => return usage_error(&error, &args, json),
     };
     match run(cli) {
         Ok(code) => code,

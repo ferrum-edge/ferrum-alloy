@@ -677,8 +677,7 @@ mod tests {
                 _ => panic!("{case}: exactly one of canonical and rejection"),
             }
         }
-        // Every reason a request target can reach is covered, except
-        // `literal_backslash`, which the unit tests above check.
+        // Every reason a request target can reach is covered.
         let covered: Vec<&str> = reasons.into_iter().collect();
         assert_eq!(
             covered,
@@ -690,6 +689,7 @@ mod tests {
                 "encoded_control",
                 "encoded_separator",
                 "invalid_escape",
+                "literal_backslash",
                 "literal_dot_segment",
                 "unrepresentable_escape",
             ]

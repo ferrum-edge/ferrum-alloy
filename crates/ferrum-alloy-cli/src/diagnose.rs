@@ -32,7 +32,7 @@ use crate::Format;
 use crate::edge_lookup::CredentialRedactor;
 use crate::error::CliError;
 use crate::input::{invalid, read_regular_file_bounded};
-use crate::output::printable;
+use crate::output::{one_line, printable, shown};
 
 /// Arguments for `diagnose`.
 #[derive(Debug, Args)]
@@ -165,7 +165,7 @@ pub(crate) fn run(args: DiagnoseArgs) -> Result<ExitCode, CliError> {
     if let Some(warning) = warning {
         let message = redactor.redact_with_fallback(&warning.with_path, &warning.without_path);
         if !message.is_empty() {
-            crate::eprint(&format!("warning: {message}\n"));
+            crate::eprint(&format!("warning: {}\n", one_line(&message)));
         }
     }
     run_redacted(args, &redactor, service_token).map_err(|error| redactor.redact_error(error))
@@ -194,7 +194,7 @@ fn run_redacted(
     let (mut report, warnings, claimed, fetched_note) = if let Some(path) = &args.input {
         let bytes = read("--input", path, limits.max_bytes)?;
         let parsed = parse_offline(&bytes, &limits).map_err(|e| {
-            CliError::Invalid(format!("{}: {e}", path.display()))
+            CliError::Invalid(format!("{}: {e}", shown(path)))
                 .because(e)
                 .option("--input")
         })?;
@@ -208,7 +208,7 @@ fn run_redacted(
         let import_limits = ImportLimits::default();
         let bytes = read("--otlp", path, import_limits.max_bytes)?;
         let text = String::from_utf8(bytes).map_err(|_| {
-            CliError::Invalid(format!("{} is not UTF-8", path.display()))
+            CliError::Invalid(format!("{} is not UTF-8", shown(path)))
                 .because("not UTF-8")
                 .option("--otlp")
         })?;
@@ -303,7 +303,7 @@ fn run_redacted(
         if let Err(e) = parse_offline(&json, &limits) {
             let reason = format!("`diagnose --input` would reject the report: {e}");
             return Err(
-                CliError::Invalid(format!("not writing {}: {reason}", path.display()))
+                CliError::Invalid(format!("not writing {}: {reason}", shown(path)))
                     .because(format!("not writing: {reason}"))
                     .option("--write-report"),
             );
