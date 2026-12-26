@@ -123,17 +123,32 @@ For Alloy `v1.3.0`, the repository adopted signed
 [`contracts-edge-1.3.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.3.0)
 at `33e9ca2d530faca2a30895f0fa1908b16701b23b` (SSH-signed tag object `f82b8ba1b1c327681c0698e83913bcee80da48f8`)
 paired with Ferrum Edge `v1.3.0` (`31b54427a73511f4702121b35bbc8f4b194f2718`,
-baseline) and `v1.2.1` (previous), as recorded in
-[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+baseline) and `v1.2.1` (previous)
 (the same 35 pinned files). Relative to `contracts-edge-1.2.1`, only the three
-vocabularies change. `gateway-errors.json` widens the meanings of the
+vocabularies changed. `gateway-errors.json` widened the meanings of the
 `ErrorClass` values `protocol_error` and `connection_pool_error` (Edge #8244) and
-extends its notes; all three move their Edge provenance and `edge_release`, and
+extended its notes; all three moved their Edge provenance and `edge_release`, and
 the two gateway vocabularies their `main_branch_delta`. No `X-Gateway-Error`
 token, token meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or
-gateway header entry changed; every vendored schema and fixture is
-byte-identical, and the local report `x-contract`
-`contracts_tag`/`contracts_commit` name the new pin.
+gateway header entry changed; every vendored schema and fixture was
+byte-identical.
+
+For Alloy `v1.4.0`, the repository adopts signed
+[`contracts-edge-1.4.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.4.0)
+at `8f10c57c3293cae0a578bc73a908a60deaeea2f6` (SSH-signed tag object `b6e67a087d2f40431769cd0d589a84854f7feecd`)
+paired with Ferrum Edge `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`,
+baseline) and `v1.3.0` (previous), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(the same 35 pinned files). Relative to `contracts-edge-1.3.0`, only the three
+vocabularies change. `gateway-errors.json` updates the meanings of the
+`ErrorClass` values `protocol_error`, `connection_pool_error` and
+`connection_closed` (Edge #8252, #8258), its notes and the names of its sources;
+all three move their Edge provenance and `edge_release`, and the two gateway
+vocabularies their `main_branch_delta`. No `X-Gateway-Error` token, token
+meaning, `ErrorClass` value, `x-ferrum-mcp` admission constant, or gateway
+header entry changed; every vendored schema and fixture is byte-identical, and
+the local report `x-contract` `contracts_tag`/`contracts_commit` name the new
+pin.
 
 ## v0.9.12 adoption (2026-10-05, historical)
 

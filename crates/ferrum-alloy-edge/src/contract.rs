@@ -7,9 +7,9 @@
 //! id, attempt number, or diagnostics header to backends.
 
 /// The Ferrum Edge release these contracts were verified against.
-pub const EDGE_RELEASE: &str = "v1.3.0";
+pub const EDGE_RELEASE: &str = "v1.4.0";
 /// Source commit of [`EDGE_RELEASE`].
-pub const EDGE_SOURCE_COMMIT: &str = "31b54427a73511f4702121b35bbc8f4b194f2718";
+pub const EDGE_SOURCE_COMMIT: &str = "51db83be5d135b3d0351914a5555d52622a98865";
 
 /// Authenticated consumer username injected by Edge after authentication.
 /// Edge strips client-supplied copies at admission: v0.9.9 drops the whole

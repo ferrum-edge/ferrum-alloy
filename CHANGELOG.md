@@ -6,7 +6,24 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.4.0` and on crates.io (the five library and CLI crates). Release
+notes: [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.4.0` supports Ferrum Edge `v1.4.0`
+  (`51db83be5d135b3d0351914a5555d52622a98865`, the new contract baseline) and
+  `v1.3.0` (`31b54427a73511f4702121b35bbc8f4b194f2718`, the previous release),
+  with the `contracts-edge-1.4.0` pin. `v1.2.1` leaves the window, and Ferrum
+  Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI option, configuration
+  key or wire contract is removed or deprecated in this release.
+
 ### Upgrade notes
+
+`1.4.0` refuses these settings and documents, which `1.3.0` accepted. There are
+no new settings.
 
 - **Health and OpenAPI paths that no request can match are refused.** `health.liveness_path`, `health.readiness_path` and
   `openapi.path` may not contain `?`, `#` or another character that a request path cannot carry, such as `<` or a control
@@ -16,6 +33,8 @@ under the [stability policy](docs/release.md#stability-policy).
 - **Diagnostic reports with a major version not spelled `1`, or with attempt 0, are refused.** Write the major of
   `schema_version` as `1`, not `01`. `scope.attempt` starts at 1; leave it out when unknown. (#436)
 - **A service manifest `schema_version` with a sign, such as `+1.0`, is refused.** Write `1.0`. (#431)
+- **Ferrum Edge `v1.2.1` is outside the support window.** Upgrade the gateway to `v1.4.0` or `v1.3.0`. Generated Edge
+  configuration names `v1.4.0` in its header comment; the generated resources are unchanged.
 
 ### Added
 
@@ -24,9 +43,17 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ### Changed
 
+- Moved the Ferrum Edge support window to `v1.4.0` and `v1.3.0` (above). The demo stack, the generated configuration
+  headers and `contract::EDGE_RELEASE` follow the new baseline. A static re-audit of `v1.3.0..v1.4.0` found no change to
+  any `X-Gateway-Error` token or meaning, gateway header, span attribute, request-ID grammar, rejection phase or exported
+  field ([inventory](docs/edge-contract-inventory.md#revisions-inspected)). Edge `v1.4.0` reports three kinds of failure
+  under another existing error class; Alloy's explanations hold for both supported releases.
+- Adopted `contracts-edge-1.4.0` across the same 35 pinned files. Only the three Edge vocabularies changed: the meanings
+  of three error classes, notes, Edge provenance and version numbers.
 - With `--format json`, `check`, `diagnose` and `version` print one JSON document on stdout for every failure too. A
-  failure without a result prints `{"errors": [...]}`. That document names the option or kind of problem, the reason
-  and any valid choices, never the rejected text or the path or URL given. Exit codes are unchanged. (#434)
+  failure without a result prints `{"errors": [...]}`. For rejected arguments, that document names the option or kind of
+  problem, the reason and any valid choices, never the rejected text or the path or URL given. Exit codes are
+  unchanged. (#434)
 - `/metrics` formats large registries in steps that yield to other requests, and renders at most two scrapes at once;
   further ones wait. (#438)
 - Requests past the metric series cap, and route templates past the interner cap, no longer take a global write lock.
