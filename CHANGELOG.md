@@ -6,6 +6,16 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI messages and control characters.** Usage errors, and the human-readable output of `check`,
+  `openapi export --check`, and `new`, no longer repeat control and Unicode format characters of an
+  argument or path; they show `?` instead, and usage errors keep their colors. A line break in an
+  argument or path is written as `\n` or `\r` in the CLI's messages on stdout and stderr. `new`,
+  `edge export`, and `openapi export` leave out a command to copy when its path has such characters,
+  because the shown form would name another path. Exit codes, JSON output, and printed documents are
+  unchanged.
+
 ## [1.4.0] - 2026-12-26
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
