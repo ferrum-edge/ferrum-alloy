@@ -267,22 +267,51 @@ fn usage_reason(error: &clap::Error) -> String {
     reason
 }
 
+/// Prints `error` with clap's own formatting, but without the control and
+/// format characters of the arguments it repeats. Clap's formatting is
+/// escape sequences too, so the finished text cannot be filtered: clap
+/// reports the printable form of the same arguments instead.
+fn print_usage_error(error: &clap::Error, args: &[OsString]) {
+    let mut changed = false;
+    let safe: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            let typed = arg.to_string_lossy();
+            let safe = output::printable(&output::one_line(&typed));
+            changed |= safe != typed;
+            safe
+        })
+        .collect();
+    if !changed {
+        let _ = error.print();
+        return;
+    }
+    match Cli::try_parse_from(safe) {
+        Err(safe) if safe.kind() == error.kind() => {
+            let _ = safe.print();
+        }
+        // The printable form fails differently, for example because it is
+        // valid UTF-8: report the original problem without colors.
+        _ => eprint(&error.render().to_string()),
+    }
+}
+
 /// Reports arguments clap rejected, or prints the help or version it was
-/// asked for, exactly as `clap::Error::exit` does, plus the JSON document.
-fn usage_error(error: &clap::Error, json: bool) -> ExitCode {
+/// asked for, as `clap::Error::exit` does, plus the JSON document.
+fn usage_error(error: &clap::Error, args: &[OsString], json: bool) -> ExitCode {
     if json && error.use_stderr() {
         print_json_error(&usage_reason(error));
     }
-    let _ = error.print();
+    print_usage_error(error, args);
     ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2))
 }
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     let json = wants_json(&args);
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
-        Err(error) => return usage_error(&error, json),
+        Err(error) => return usage_error(&error, &args, json),
     };
     match run(cli) {
         Ok(code) => code,

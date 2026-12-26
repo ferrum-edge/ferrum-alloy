@@ -145,6 +145,108 @@ fn usage_errors_exit_2() {
     assert_eq!(code(&run(&["diagnose"])), 2, "a source is required");
 }
 
+/// Text in an argument that would drive a terminal, reorder text, or add a
+/// line of its own.
+const HOSTILE: &str = "x\u{1b}[31m\u{1b}]0;t\u{7}\r\u{9b}2J\u{202E}\nerror: forged";
+/// What stderr shows for [`HOSTILE`].
+const HOSTILE_SHOWN: &str = "x?[31m?]0;t?\\r?2J?\\nerror: forged";
+
+/// Usage errors repeat what was typed without its control characters, and
+/// keep clap's own colors, text, and exit code.
+#[test]
+fn usage_errors_do_not_repeat_control_characters() {
+    // As on a terminal: clap and its writer strip escapes from a pipe.
+    let run = |args: &[&str], color: bool| {
+        let (set, removed) = if color {
+            ("CLICOLOR_FORCE", "NO_COLOR")
+        } else {
+            ("NO_COLOR", "CLICOLOR_FORCE")
+        };
+        bin()
+            .args(args)
+            .env(set, "1")
+            .env_remove(removed)
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap()
+    };
+    let option = format!("--{HOSTILE}");
+    let assigned = format!("--timeout-ms={HOSTILE}");
+    for args in [
+        vec![HOSTILE],
+        vec!["edge", HOSTILE],
+        vec!["version", HOSTILE],
+        vec!["version", &option],
+        vec!["version", "--format", HOSTILE],
+        vec!["new", "demo", "--with", HOSTILE],
+        vec!["diagnose", "--input", "report.json", &assigned],
+    ] {
+        // The same arguments, already printable, are the expected report.
+        let shown: Vec<String> = args
+            .iter()
+            .map(|arg| arg.replace(HOSTILE, HOSTILE_SHOWN))
+            .collect();
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        for color in [true, false] {
+            let output = run(&args, color);
+            let text = stderr(&output);
+            assert_eq!(code(&output), 2, "{args:?}: {text:?}");
+            assert_eq!(stdout(&output), "", "{args:?}");
+            assert_eq!(text, stderr(&run(&shown, color)), "{args:?}");
+            assert!(text.contains(HOSTILE_SHOWN), "{args:?}: {text:?}");
+            assert_eq!(text.contains('\u{1b}'), color, "{args:?}: {text:?}");
+        }
+    }
+
+    // JSON output never held the typed text, and still says the same.
+    let hostile = run(&["version", "--format=json", &option], true);
+    let plain = run(&["version", "--format=json", "--x"], true);
+    assert_eq!(code(&hostile), 2);
+    assert_eq!(stdout(&hostile), stdout(&plain));
+}
+
+/// Alloy's own messages show a typed path on one line, without its control
+/// characters, and keep their exit codes.
+#[cfg(unix)]
+#[test]
+fn messages_do_not_repeat_control_characters_of_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join(HOSTILE);
+    let absent = absent.to_str().unwrap();
+    let below = format!("{absent}/out.json");
+    let document = write(
+        dir.path(),
+        "openapi.json",
+        r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}"#,
+    );
+    let report = fixture("reports/unattributed-interval.json");
+    let export = ["openapi", "export", "--input", &document, "--output"];
+    for (args, exit) in [
+        (vec!["check", "--no-env", "--config", absent], 3),
+        (vec!["diagnose", "--input", absent], 3),
+        (
+            vec!["diagnose", "--input", &report, "--write-report", &below],
+            1,
+        ),
+        (vec!["edge", "export", "--manifest", absent], 3),
+        (vec!["openapi", "export", "--project", absent], 3),
+        ([&export[..], &[&below]].concat(), 1),
+        ([&export[..], &[absent, "--check"]].concat(), 4),
+        (vec!["new", "demo", "--alloy-path", absent], 3),
+        (vec!["new", "demo", "--path", &below], 1),
+        // Written, and named in the confirmation. Last: it creates the file.
+        ([&export[..], &[absent]].concat(), 0),
+    ] {
+        let output = run(&args);
+        let text = stderr(&output);
+        assert_eq!(code(&output), exit, "{args:?}: {text:?}");
+        assert!(text.contains(HOSTILE_SHOWN), "{args:?}: {text:?}");
+        assert_eq!(text.lines().count(), 1, "{args:?}: {text:?}");
+        let raw = |c: char| c.is_control() && c != '\n' || c == '\u{202E}';
+        assert!(!text.contains(raw), "{args:?}: {text:?}");
+    }
+}
+
 /// The one JSON document on stdout, whatever the exit status.
 fn json_document(output: &Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout)

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, ValueEnum};
 
 use crate::error::CliError;
+use crate::output::shown;
 
 /// Optional integrations for a new project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
@@ -456,7 +457,7 @@ pub(crate) fn render(args: &NewArgs) -> Result<Vec<(String, String)>, CliError> 
             if !path.join("Cargo.toml").is_file() {
                 return Err(CliError::Invalid(format!(
                     "--alloy-path {} does not contain a Cargo.toml (point it at crates/ferrum-alloy)",
-                    path.display()
+                    shown(&path)
                 )));
             }
             format!(
@@ -672,7 +673,7 @@ pub(crate) fn run(args: NewArgs) -> Result<(), CliError> {
             .map_err(|error| {
                 CliError::Io(format!(
                     "{error}; a partial project tree may remain at {}; remove it before re-running",
-                    target.display()
+                    shown(&target)
                 ))
             })?;
     }

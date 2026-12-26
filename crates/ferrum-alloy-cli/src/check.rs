@@ -11,6 +11,7 @@ use ferrum_alloy::config::{AlloyConfig, ClientAuth, ConfigError, EdgeMode, Overr
 
 use crate::Format;
 use crate::error::{CliError, INVALID};
+use crate::output::shown;
 
 /// Arguments for `check`.
 #[derive(Debug, Args)]
@@ -169,7 +170,15 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, CliError> {
                     crate::print(&format!("{value:#}\n"))?;
                     Ok(ExitCode::from(INVALID))
                 }
-                Format::Human => Err(CliError::Invalid(error.to_string())),
+                Format::Human => {
+                    let mut text = error.to_string();
+                    if let ConfigError::Read { path, .. } | ConfigError::Syntax { path, .. } =
+                        &error
+                    {
+                        text = text.replace(&path.display().to_string(), &shown(path));
+                    }
+                    Err(CliError::Invalid(text))
+                }
             };
         }
     };

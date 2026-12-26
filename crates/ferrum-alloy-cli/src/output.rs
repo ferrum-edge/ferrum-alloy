@@ -1,4 +1,5 @@
 use std::ops::RangeInclusive;
+use std::path::Path;
 
 /// Unicode format characters (general category `Cf`), and the line and
 /// paragraph separators. They can reorder, hide, or join terminal text.
@@ -38,6 +39,17 @@ pub(crate) fn printable(text: &str) -> String {
         .collect()
 }
 
+/// `text` with line breaks escaped, so text the caller typed cannot add
+/// lines to a message. [`printable`] keeps newlines, which messages use.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace('\r', "\\r").replace('\n', "\\n")
+}
+
+/// `path` as messages on stderr name it.
+pub(crate) fn shown(path: &Path) -> String {
+    one_line(&path.display().to_string())
+}
+
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
@@ -47,7 +59,13 @@ mod tests {
     use ferrum_alloy_diagnostics::parse::Issue;
     use ferrum_alloy_diagnostics::render::render_text;
 
-    use super::printable;
+    use super::{one_line, printable};
+
+    #[test]
+    fn typed_text_stays_on_one_line() {
+        assert_eq!(one_line("a\nb\r\nc.toml"), "a\\nb\\r\\nc.toml");
+        assert_eq!(one_line("plain.toml"), "plain.toml");
+    }
 
     #[test]
     fn printable_replaces_control_and_format_characters() {

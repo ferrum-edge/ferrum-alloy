@@ -34,6 +34,7 @@ use serde_json::Value;
 
 use crate::error::CliError;
 use crate::input::{ReadError, describe, invalid, read_regular_file_bounded};
+use crate::output::shown;
 
 /// `openapi` subcommands.
 #[derive(Debug, Subcommand)]
@@ -88,13 +89,13 @@ fn load(args: &ExportArgs) -> Result<Vec<u8>, CliError> {
     if !manifest_path.is_file() {
         return Err(CliError::Invalid(format!(
             "{} not found",
-            manifest_path.display()
+            shown(&manifest_path)
         )));
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     crate::eprint(&format!(
         "running: cargo run --quiet --manifest-path {} --bin {}\n",
-        manifest_path.display(),
+        shown(&manifest_path),
         args.bin
     ));
     let mut child = Command::new(cargo)
@@ -674,17 +675,17 @@ pub(crate) fn run(command: OpenapiCommand) -> Result<ExitCode, CliError> {
             Err(ReadError::Io(e)) => {
                 return Err(CliError::Drift(format!(
                     "{}: {e}; run without --check to create it",
-                    args.output.display()
+                    shown(&args.output)
                 )));
             }
             Err(e) => return Err(CliError::Drift(describe(&args.output, e))),
         };
         let existing: Value = serde_json::from_slice(&existing)
-            .map_err(|e| CliError::Drift(format!("{} is not JSON: {e}", args.output.display())))?;
+            .map_err(|e| CliError::Drift(format!("{} is not JSON: {e}", shown(&args.output))))?;
         if existing != document {
             return Err(CliError::Drift(format!(
                 "{} is out of date with the code; run `ferrum-alloy openapi export` and commit the result",
-                args.output.display()
+                shown(&args.output)
             )));
         }
         crate::print(&format!("{} is up to date\n", args.output.display()))?;
@@ -692,7 +693,7 @@ pub(crate) fn run(command: OpenapiCommand) -> Result<ExitCode, CliError> {
     }
     let rendered = render(&document, MAX_OUTPUT_BYTES)?;
     crate::fsout::write_atomically(&args.output, &rendered, crate::fsout::NewFileMode::Umask)?;
-    crate::eprint(&format!("wrote {}\n", args.output.display()));
+    crate::eprint(&format!("wrote {}\n", shown(&args.output)));
     Ok(ExitCode::SUCCESS)
 }
 

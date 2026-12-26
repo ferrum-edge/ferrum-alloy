@@ -11,6 +11,7 @@ use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 
 use crate::error::CliError;
+use crate::output::one_line;
 
 const TOKEN_ENV: &str = ferrum_alloy::config::EDGE_DIAGNOSTICS_TOKEN_ENV;
 const SERVICE_TOKEN_ENV: &str = ferrum_alloy::config::DIAGNOSTICS_TOKEN_ENV;
@@ -77,6 +78,8 @@ impl CredentialRedactor {
         for token in [raw, raw.trim()] {
             if !token.is_empty() {
                 self.credentials.push(token.to_owned());
+                // Messages escape the line breaks of a path that repeats it.
+                self.credentials.push(one_line(token));
                 // Parser errors may Debug-format even an invalid credential.
                 let quoted = format!("{token:?}");
                 self.credentials
@@ -325,6 +328,17 @@ mod tests {
     use super::*;
 
     const REF: &str = "fd1_3f9c2a7e5b1d4c8a9e0f6b2d7c4a1e5f";
+
+    #[test]
+    fn redaction_covers_a_path_shown_on_one_line() {
+        let credential = "pri\"\nvate";
+        let redactor = CredentialRedactor::new(credential);
+        let shown = crate::output::shown(std::path::Path::new(credential));
+        assert_eq!(
+            redactor.redact(&format!("{shown}: gone")),
+            "[REDACTED]: gone"
+        );
+    }
 
     #[test]
     fn redaction_preserves_safe_keys_and_does_not_recreate_credentials() {
