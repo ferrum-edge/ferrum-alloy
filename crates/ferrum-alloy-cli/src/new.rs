@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, ValueEnum};
 
 use crate::error::CliError;
-use crate::output::shown;
+use crate::output::{one_line, printable, shown};
 
 /// Optional integrations for a new project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
@@ -677,12 +677,12 @@ pub(crate) fn run(args: NewArgs) -> Result<(), CliError> {
                 ))
             })?;
     }
-    crate::print(&format!(
+    crate::print(&printable(&format!(
         "Created {} in {}\n\nNext:\n  cd {}\n  cargo test\n  cargo run\n",
         args.name,
-        target.display(),
-        crate::shell_quote(&target)
-    ))
+        shown(&target),
+        one_line(&crate::shell_quote(&target))
+    )))
 }
 
 #[cfg(test)]

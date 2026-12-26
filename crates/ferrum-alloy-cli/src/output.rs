@@ -45,7 +45,7 @@ pub(crate) fn one_line(text: &str) -> String {
     text.replace('\r', "\\r").replace('\n', "\\n")
 }
 
-/// `path` as messages on stderr name it.
+/// `path` as human-readable messages name it.
 pub(crate) fn shown(path: &Path) -> String {
     one_line(&path.display().to_string())
 }

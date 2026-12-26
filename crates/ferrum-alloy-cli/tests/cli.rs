@@ -247,6 +247,66 @@ fn messages_do_not_repeat_control_characters_of_a_path() {
     }
 }
 
+/// Human-readable stdout shows a path given as an argument or read from a
+/// file the same way; JSON output keeps it as it is.
+#[cfg(unix)]
+#[test]
+fn stdout_does_not_repeat_control_characters_of_a_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    // The output has `lines` lines, `shown` of which name the path.
+    let assert_shown = |output: &Output, shown: usize, lines: usize| {
+        let text = stdout(output);
+        assert_eq!(code(output), 0, "{text:?} {}", stderr(output));
+        assert_eq!(text.matches(HOSTILE_SHOWN).count(), shown, "{text:?}");
+        assert_eq!(text.lines().count(), lines, "{text:?}");
+        let raw = |c: char| c.is_control() && c != '\n' || c == '\u{202E}';
+        assert!(!text.contains(raw), "{text:?}");
+    };
+
+    // `check` names the file, and a key file that the file names, which the
+    // warning quotes with its own escapes.
+    let key = path(&format!("key-{HOSTILE}"));
+    std::fs::write(&key, "").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let config = |key: &str| {
+        let key = toml::Value::String(key.to_owned());
+        format!("[server.tls]\ncert_path = \"cert.pem\"\nkey_path = {key}\n")
+    };
+    let hostile = write(dir.path(), HOSTILE, &config(&key));
+    let plain_key = path("key-plain");
+    std::fs::copy(&key, &plain_key).unwrap();
+    let plain = write(dir.path(), "plain.toml", &config(&plain_key));
+    let check = |config: &str| run(&["check", "--no-env", "--config", config]);
+    let lines = stdout(&check(&plain)).lines().count();
+    let checked = check(&hostile);
+    assert_shown(&checked, 1, lines);
+    let quoted = r"key-x\u{1b}[31m";
+    assert!(stdout(&checked).contains(quoted), "{}", stdout(&checked));
+    let json = run(&["check", "--no-env", "--format=json", "--config", &hostile]);
+    let json = json_document(&json);
+    assert_eq!(json["sources"]["file"], hostile.as_str());
+    let warning = json["warnings"][0].as_str().unwrap();
+    assert!(warning.contains(quoted), "{json}");
+
+    // `openapi export --check` names the document it compared.
+    let document = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{}}"#;
+    let input = write(dir.path(), "openapi.json", document);
+    let output = path(&format!("out-{HOSTILE}"));
+    let export = ["openapi", "export", "--input", &input, "--output", &output];
+    assert_eq!(code(&run(&export)), 0);
+    assert_shown(&run(&[&export[..], &["--check"]].concat()), 1, 1);
+
+    // `new` names the project directory, and again in the `cd` command.
+    let alloy = repo().join("crates/ferrum-alloy");
+    let alloy = alloy.to_str().unwrap();
+    let target = path(&format!("new-{HOSTILE}"));
+    let new = ["new", "demo", "--alloy-path", alloy, "--path", &target];
+    assert_shown(&run(&new), 2, 6);
+}
+
 /// The one JSON document on stdout, whatever the exit status.
 fn json_document(output: &Output) -> serde_json::Value {
     serde_json::from_slice(&output.stdout)

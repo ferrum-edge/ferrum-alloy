@@ -34,7 +34,7 @@ use serde_json::Value;
 
 use crate::error::CliError;
 use crate::input::{ReadError, describe, invalid, read_regular_file_bounded};
-use crate::output::shown;
+use crate::output::{printable, shown};
 
 /// `openapi` subcommands.
 #[derive(Debug, Subcommand)]
@@ -688,7 +688,10 @@ pub(crate) fn run(command: OpenapiCommand) -> Result<ExitCode, CliError> {
                 shown(&args.output)
             )));
         }
-        crate::print(&format!("{} is up to date\n", args.output.display()))?;
+        crate::print(&printable(&format!(
+            "{} is up to date\n",
+            shown(&args.output)
+        )))?;
         return Ok(ExitCode::SUCCESS);
     }
     let rendered = render(&document, MAX_OUTPUT_BYTES)?;
