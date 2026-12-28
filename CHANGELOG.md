@@ -16,6 +16,11 @@ under the [stability policy](docs/release.md#stability-policy).
   because the shown form would name another path. Exit codes, JSON output, and printed documents are
   unchanged.
 
+### Security
+
+- `libsqlite3-sys` in `Cargo.lock` moves from `0.37.0` to `0.40.0` (RUSTSEC-2026-0459). It is an entry
+  of sqlx's unused SQLite driver: no Alloy feature compiles it, so no build was affected.
+
 ## [1.4.0] - 2026-12-26
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
