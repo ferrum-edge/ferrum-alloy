@@ -83,10 +83,10 @@ This is `examples/minimal`. With no configuration it provides:
 |---|---|
 | Application listener | `127.0.0.1:8080`. Bind `0.0.0.0:8080` explicitly in containers (`FERRUM_ALLOY_BIND`). |
 | `/livez`, `/readyz` on the application listener | Status only |
-| Management listener | `127.0.0.1:9090`: `/livez`, `/readyz`, `/health`, `/metrics` |
+| Management listener | `127.0.0.1:9090`: `/livez` and `/readyz` are open. `/health` and `/metrics` answer `401`, also on loopback, until you set `management.token`, for example through `FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE` (see [security](security.md#management-surface)). |
 | Errors | RFC 9457 Problem Details for unmatched routes, 405, oversized bodies, timeouts, overload, and panics |
 | Limits | 2 MiB bodies, 100 headers / 64 KiB request head, 10 s head read, 30 s to response headers, 10 000 connections |
-| Telemetry | JSON logs with request ids and trace ids; one access event per request; Prometheus metrics |
+| Telemetry | JSON logs with request ids and trace ids; one access event per request; Prometheus metrics (behind `management.token`) |
 | Shutdown | SIGTERM/SIGINT: readiness reports `draining`, accepting stops, in-flight requests and streams get 30 s, then telemetry flushes |
 | Off | CORS, compression, public OpenAPI, the OpenAPI documentation UI, OTLP export, TLS, gateway trust |
 
