@@ -39,7 +39,7 @@ new settings.
   any `X-Gateway-Error` token or meaning, error class, gateway header, span attribute, request-ID grammar, rejection
   phase or exported field ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
 - Adopted `contracts-edge-1.5.0` across the same 35 pinned files. Only the three Edge vocabularies changed, in their Edge
-  provenance and version numbers.
+  provenance and version numbers, and the two gateway vocabularies in their `main_branch_delta`.
 
 ### Fixed
 
