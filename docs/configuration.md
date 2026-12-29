@@ -317,7 +317,7 @@ Every metric on `/metrics`, with its labels and their values. The `_bucket` samp
 | `ferrum_alloy_rejected_connections_total` | counter | `listener`: `app`, `management` | Connections closed at the connection limit. |
 | `ferrum_alloy_first_request_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed without a request head within `server.header_read_timeout_ms`. |
 | `ferrum_alloy_idle_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed with no request in flight for `server.idle_timeout_ms`. |
-| `ferrum_alloy_write_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because the client took no response data for `server.write_stall_timeout_ms`. |
+| `ferrum_alloy_write_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because no response data was written for `server.write_stall_timeout_ms` while some was waiting or a transport write was blocked. |
 | `ferrum_alloy_body_read_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because they delivered no request-body data for `server.body_read_stall_timeout_ms` while at least one handler was waiting to read it. |
 | `ferrum_alloy_force_closed_connections_total` | counter | `listener`: `app`, `management` | Connections still open when `shutdown.drain_timeout_ms` ran out. |
 | `ferrum_alloy_force_closed_streams_total` | counter | `listener`: `app`, `management` | HTTP/2 stream tasks cancelled at that point. |
