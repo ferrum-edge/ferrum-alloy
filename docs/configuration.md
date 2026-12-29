@@ -421,6 +421,25 @@ Disabled unless `enabled = true`, and nothing is allowed unless listed.
 | `ui` | `false` | Serve the documentation UI (feature `openapi-ui`) wherever the document is served: on the management listener always requiring a configured `management.token`, and on the application listener, unauthenticated, only with `public = true`. Needs a registered document and `serve = true`. |
 | `ui_path` | `/docs` | Path of the UI page; its assets are served beneath it. Segments of letters, digits, `-`, `.`, `_`, and `~`, with no trailing `/`. It must not be or contain another served path, and must be outside `/diagnostics`. See the note on your routes below. |
 
+These settings only control how a document is served. The application registers the document with `AlloyApp::openapi`; without that call, no document and no UI is served:
+
+```rust
+use ferrum_alloy::AlloyApp;
+use utoipa::OpenApi;
+
+#[derive(OpenApi)]
+#[openapi(paths(list_orders))]
+struct ApiDoc;
+
+AlloyApp::new("orders-api")
+    .router(router)
+    .openapi(&ApiDoc::openapi())
+    .run()
+    .await?;
+```
+
+utoipa's macros expand to `utoipa::` paths, so add `utoipa = "6"` to your own dependencies. [`examples/openapi-ui`](../examples/openapi-ui) is a complete service, and `ferrum-alloy new --with openapi` generates one that collects its routes and its document together.
+
 #### Documentation UI (feature `openapi-ui`)
 
 The UI is [Swagger UI](https://github.com/swagger-api/swagger-ui) 5.33.0, compiled into the binary from files vendored in `crates/ferrum-alloy/assets/swagger-ui/` (Apache-2.0; the directory carries its `LICENSE`, `NOTICE`, the bundled dependencies' notices, and the hashes the tests check). It makes no request to another origin: the page loads its script, stylesheet, and the OpenAPI document from the listener that served it. It is read-only; "Try it out" is disabled. The page's assets are `swagger-ui.css`, `swagger-ui-bundle.js`, `swagger-initializer.js`, and `swagger-ui-bundle.js.LICENSE.txt` (the bundle's license notices, which its first line points to, served as `text/plain`), all beneath `ui_path` and under the same access policy.
