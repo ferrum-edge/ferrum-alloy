@@ -6,6 +6,41 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.5.0] - @@RELEASE_DATE@@
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.5.0` and on crates.io (the five library and CLI crates). Release
+notes: [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.5.0` supports Ferrum Edge `v1.5.0`
+  (`@@EDGE_COMMIT@@`, the new contract baseline) and
+  `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`, the previous release),
+  with the `contracts-edge-1.5.0` pin. `v1.3.0` leaves the window, and Ferrum
+  Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI option, configuration
+  key or wire contract is removed or deprecated in this release.
+
+### Upgrade notes
+
+`1.5.0` accepts every setting and document that `1.4.0` accepted. There are no
+new settings.
+
+- **Ferrum Edge `v1.3.0` is outside the support window.** Upgrade the gateway to `v1.5.0` or `v1.4.0`. Generated Edge
+  configuration names `v1.5.0` in its header comment; the generated resources are unchanged.
+- **Ferrum Edge `v1.5.0` changes its database.** If your gateway uses one, back it up before you upgrade the gateway:
+  `v1.4.0` refuses to start on the migrated database
+  ([Edge upgrade guide](https://github.com/ferrum-edge/ferrum-edge/blob/v1.5.0/docs/upgrade_guide.md#upgrading-to-150)).
+  Gateways in `file` mode have no database.
+
+### Changed
+
+- Moved the Ferrum Edge support window to `v1.5.0` and `v1.4.0` (above). The demo stack, the generated configuration
+  headers and `contract::EDGE_RELEASE` follow the new baseline. A static re-audit of `v1.4.0..v1.5.0` found no change to
+  any `X-Gateway-Error` token or meaning, error class, gateway header, span attribute, request-ID grammar, rejection
+  phase or exported field ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Adopted `contracts-edge-1.5.0` across the same 35 pinned files. Only the three Edge vocabularies changed, in their Edge
+  provenance and version numbers.
+
 ### Fixed
 
 - **CLI messages and control characters.** Usage errors, and the human-readable output of `check`,
