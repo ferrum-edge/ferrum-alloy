@@ -12,8 +12,8 @@
     "availability": "released",
     "released_in": "v0.1.0",
     "released_commit": "c949978d7e90be33bac6a16e23744bcdd4ee3924",
-    "contracts_tag": "contracts-edge-1.4.0",
-    "contracts_commit": "8f10c57c3293cae0a578bc73a908a60deaeea2f6",
+    "contracts_tag": "contracts-edge-1.5.0",
+    "contracts_commit": "80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1",
     "qualified_owner_commit": "81cbb410d34ff5fba1f3d54cfd2e7ebccaed397e"
   },
   "type": "object",
