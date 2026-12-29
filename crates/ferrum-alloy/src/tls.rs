@@ -271,7 +271,8 @@ enum Outcome {
     /// way as at the last failure, so a writer still replacing them may
     /// explain it. Not counted; the next attempt retries.
     Unconfirmed(String),
-    /// The files failed the same way as at the last failure. Counted.
+    /// The files failed the same way as at the last failure, or the reload
+    /// did not finish. Counted.
     Failed(String),
 }
 
