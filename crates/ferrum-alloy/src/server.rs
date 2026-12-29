@@ -111,11 +111,12 @@ pub struct ServerStats {
     /// bundle, or CRLs.
     pub tls_reloads: AtomicU64,
     /// TLS reloads whose files could not be read or failed validation, the
-    /// same way as at the reload before; the previous material kept serving.
+    /// same way as at the last failure, with no swap or unchanged result in
+    /// between, or that did not finish; the previous material kept serving.
     pub tls_reload_failures: AtomicU64,
     /// Streaks of TLS reloads whose files changed between the two reads
-    /// three reloads in a row, with no swap or unchanged result in between,
-    /// counted once per streak; the previous material kept serving.
+    /// three times, with no swap or unchanged result in between, counted
+    /// once per streak; the previous material kept serving.
     pub tls_reload_stalls: AtomicU64,
     /// When the serving TLS certificate and client CRLs stop being valid.
     #[cfg(feature = "tls")]
@@ -137,8 +138,9 @@ pub struct ServerStats {
     /// Connections closed because a response waiting to be written got no
     /// data written for the write stall timeout.
     pub write_stall_timeouts: AtomicU64,
-    /// Connections closed because a handler waiting to read a request body
-    /// got no body data for the body read stall timeout.
+    /// Connections closed because they delivered no request body data for the
+    /// body read stall timeout while at least one handler was waiting to read
+    /// it.
     pub body_read_stall_timeouts: AtomicU64,
 }
 

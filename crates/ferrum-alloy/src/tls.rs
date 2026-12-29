@@ -14,10 +14,11 @@
 //! at startup and swapped in as a whole new server configuration, which new
 //! handshakes use. Established connections keep the session they negotiated.
 //! Material that fails validation is never swapped in: the previous material
-//! keeps serving, and the failure is logged and counted once the same files
-//! fail twice in a row. Files that change between the two reads at three
-//! reloads in a row, with no swap or unchanged result in between, keep their
-//! new material from ever being used; that is warned about and counted once.
+//! keeps serving, and the failure is logged and counted each time it repeats
+//! with no other failure, swap, or unchanged result in between. Files that
+//! change between the two reads at three reloads, with no swap or unchanged
+//! result in between, keep their new material from ever being used; that is
+//! warned about and counted once.
 //! The client authentication policy comes from the settings, which a reload
 //! never changes, so a reload cannot turn client authentication off.
 
@@ -248,9 +249,8 @@ const MAX_SETTLE_DELAY: Duration = Duration::from_secs(1);
 /// warned about again this often.
 const CRL_WARNING_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// Reloads in a row, with no swap or unchanged result in between, whose
-/// files changed between the two reads, after which the reload is reported
-/// as stalled.
+/// Reloads, with no swap or unchanged result in between, whose files changed
+/// between the two reads, after which the reload is reported as stalled.
 const STALLED_AFTER: u32 = 3;
 
 /// What one reload attempt did.
@@ -263,15 +263,16 @@ enum Outcome {
     /// The files changed between the two reads; the next attempt retries.
     Changing,
     /// The files changed between the two reads, for the [`STALLED_AFTER`]th
-    /// reload in a row with no swap or unchanged result in between: a writer
-    /// keeps changing them, so their material is never used. Reported once
-    /// per streak; the next attempt retries.
+    /// time with no swap or unchanged result in between: a writer keeps
+    /// changing them, so their material is never used. Reported once per
+    /// streak; the next attempt retries.
     Stalled,
-    /// The files could not be read or failed validation, but the previous
-    /// attempt did not fail the same way, so a writer still replacing them
-    /// may explain it. Not counted; the next attempt retries.
+    /// The files could not be read or failed validation, but not the same
+    /// way as at the last failure, so a writer still replacing them may
+    /// explain it. Not counted; the next attempt retries.
     Unconfirmed(String),
-    /// The files failed the same way as at the previous attempt. Counted.
+    /// The files failed the same way as at the last failure, or the reload
+    /// did not finish. Counted.
     Failed(String),
 }
 
@@ -289,7 +290,7 @@ struct Reloader {
     tls: TlsServer,
     /// The delay between the two reads of changed files.
     settle: Duration,
-    /// What failed at the previous attempt, if it failed.
+    /// What failed last, since the last swap or unchanged result.
     last_failure: Option<Attempt>,
     /// Attempts since the last swap or unchanged result whose files changed
     /// between the two reads.
@@ -391,8 +392,8 @@ impl Reloader {
         }
     }
 
-    /// A failure is counted only when the previous attempt failed the same
-    /// way, so files caught halfway through a replacement are not counted.
+    /// A failure is counted only when the last one was the same, so files
+    /// caught halfway through a replacement are not counted.
     fn failed(&mut self, attempt: Attempt, error: TlsError) -> Outcome {
         let repeated = self.last_failure.as_ref() == Some(&attempt);
         self.last_failure = Some(attempt);
@@ -439,8 +440,8 @@ pub(crate) async fn reload_until(
 
 /// Counts and logs the outcome of one reload of `tls`. `logged` is the error
 /// last logged at error level: a failure that persists is counted at every
-/// interval, but logged at error level only when it starts or its error
-/// changes.
+/// interval, but logged at error level only when it is first counted or the
+/// counted error changes.
 fn record(outcome: Outcome, tls: &TlsServer, stats: &ServerStats, logged: &mut Option<String>) {
     match outcome {
         Outcome::Swapped => {

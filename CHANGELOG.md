@@ -6,6 +6,20 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Fixed
+
+- Documentation only; nothing changes at runtime. `docs/configuration.md` now
+  has a reference of every metric on `/metrics` with its type, labels and label
+  values, names the clients that use `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
+  and `NO_PROXY`, lists the `OTEL_SPAN_*_COUNT_LIMIT` variables that the
+  OpenTelemetry SDK reads, says which limits refuse zero, and shows how to
+  register an OpenAPI document. `docs/security.md` lists every Problem Details
+  type with its status and cause. The getting-started guide says that `/health`
+  and `/metrics` need `management.token`, and how to regenerate `edge.yaml` and
+  to use `new --path` and `openapi export --project`.
+- The [stability policy](docs/release.md#stability-policy) now names the proxy
+  and span limit variables, because it covers every documented variable.
+
 ## [1.5.0] - 2026-12-29
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated

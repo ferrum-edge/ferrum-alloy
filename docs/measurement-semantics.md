@@ -59,7 +59,7 @@ rules or the catalog:
 | `not_applicable` | The phase did not happen. For example, a reused connection has no TLS handshake. |
 | `not_sampled` | The trace was not sampled. |
 | `export_pending` | Recorded but not yet exported. |
-| `dropped` | Lost before export (queue full, byte budget, export failure). It is also counted in `ferrum_alloy_telemetry_spans_lost_total`. |
+| `dropped` | Lost (queue full, byte budget, export failure). It is also counted in `ferrum_alloy_telemetry_spans_lost_total`. |
 | `unknown` | Nothing is known. |
 
 A missing span is `unknown`. It is never proof that the service was not reached or that a packet was lost.
@@ -208,5 +208,5 @@ Labels are method (the nine standard methods or `_OTHER`), route template, and s
 
 - `__unmatched__`: the router fallback ran.
 - `__not_routed__`: a response was produced before routing.
-- `0`: no response existed.
-- `__overflow__`: the series cap (default 2000) was reached.
+- `0`: no response existed, or the route is `__overflow__`.
+- `__overflow__`, as method and route: the series cap (default 2000) was reached.

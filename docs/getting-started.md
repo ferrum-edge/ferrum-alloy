@@ -55,6 +55,13 @@ The `jwt` starter's `alloy.toml` sets the JWKS lifetime explicitly, using the de
 
 The generated `Cargo.toml` follows the `main` branch by default. Use `--alloy-branch <name>` to select a branch, `--alloy-tag <name>` to select a tag, or `--alloy-rev <commit>` to select a 7–40 character hexadecimal commit ID. These options are mutually exclusive. Pin a commit for reproducible builds. Use `--alloy-path <checkout>/crates/ferrum-alloy` to use a local checkout.
 
+The project goes to `./<name>`. Use `--path` for another directory; the crate keeps its name, and the parent directory must exist:
+
+```bash
+mkdir -p services
+ferrum-alloy new orders-api --with openapi --path services/orders-api
+```
+
 `ferrum-alloy new` refuses non-empty or symlinked targets, validates the name (which cannot be that of a dependency or module the generated code uses, such as `serde-json`, or `auth` with `--with jwt`), never overwrites files, and downloads nothing. Cargo fetches dependencies when you build.
 
 ### By hand
@@ -83,10 +90,10 @@ This is `examples/minimal`. With no configuration it provides:
 |---|---|
 | Application listener | `127.0.0.1:8080`. Bind `0.0.0.0:8080` explicitly in containers (`FERRUM_ALLOY_BIND`). |
 | `/livez`, `/readyz` on the application listener | Status only |
-| Management listener | `127.0.0.1:9090`: `/livez`, `/readyz`, `/health`, `/metrics` |
+| Management listener | `127.0.0.1:9090`: `/livez` and `/readyz` are open. `/health` and `/metrics` answer `401`, also on loopback, until you set `management.token`, for example through `FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE` (see [security](security.md#management-surface)). |
 | Errors | RFC 9457 Problem Details for unmatched routes, 405, oversized bodies, timeouts, overload, and panics |
 | Limits | 2 MiB bodies, 100 headers / 64 KiB request head, 10 s head read, 30 s to response headers, 10 000 connections |
-| Telemetry | JSON logs with request ids and trace ids; one access event per request; Prometheus metrics |
+| Telemetry | JSON logs with request ids and trace ids; one access event per request; Prometheus metrics (behind `management.token`) |
 | Shutdown | SIGTERM/SIGINT: readiness reports `draining`, accepting stops, in-flight requests and streams get 30 s, then telemetry flushes |
 | Off | CORS, compression, public OpenAPI, the OpenAPI documentation UI, OTLP export, TLS, gateway trust |
 
@@ -181,8 +188,17 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
 1. Generate the gateway configuration from a service manifest, and review it:
 
    ```bash
-   ferrum-alloy edge export --manifest ferrum-service.toml --output edge.yaml
-   ferrum-edge validate -m file -c edge.yaml
+   ferrum-alloy edge export --manifest ferrum-service.toml --output edge.yaml &&
+     ferrum-edge validate -m file -c edge.yaml
+   ```
+
+   The export never overwrites an existing `edge.yaml` on its own: it fails (exit 3) and leaves the
+   file unchanged, and `&&` then skips validating that old file. After changing the manifest, replace
+   the file with `--force`:
+
+   ```bash
+   ferrum-alloy edge export --manifest ferrum-service.toml --output edge.yaml --force &&
+     ferrum-edge validate -m file -c edge.yaml
    ```
 
    Edge resource IDs are limited to 254 characters. Manifest validation checks
@@ -200,6 +216,8 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `tracestate` to the service, which trusts Edge's identity.
 
    Or write a GitForgeOps tree with `--format gitforgeops --output DIR`. Nothing is applied to a gateway.
+   `DIR` must be absent or empty, also with `--force`: write a changed manifest's tree to a new directory,
+   or remove the old tree first.
    Each resource is written to `resources/<namespace>/<kind>/<id>.yaml`. When that file name would exceed
    255 bytes (a derived ID such as `<proxy_id>-otel-tracing` can be 254 characters), it is shortened to the
    ID's leading part and a digest of the whole ID; the resource keeps its full ID.
@@ -218,6 +236,16 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `auth.mode = "gateway"` and writes nothing. Use `"service"` when the
    service verifies credentials itself, or `"none"` and configure Edge
    authentication by hand.
+
+   `ferrum-alloy openapi export` runs the `openapi` binary of the project in the current directory.
+   `--project` names another directory and `--bin` another binary; `--input` reads the document from a
+   file and runs nothing. The other paths stay relative to the current directory. Each run replaces the
+   output file without asking, except with `--check`, which only compares it:
+
+   ```bash
+   ferrum-alloy openapi export --project services/orders-api \
+     --manifest services/orders-api/ferrum-service.toml --output services/orders-api/openapi.json
+   ```
 
    When exporting OpenAPI with `--manifest`, the document server URL uses the manifest's
    `api.public_path`, and every operation path is made relative to it. The export removes the
@@ -400,7 +428,7 @@ for the trust assumptions and limits.
 | `tls` | rustls listener, client-certificate identity | rustls (ring), tokio-rustls, x509-parser |
 | `edge` | Ferrum Edge trust modes, consumer identity handoff | ferrum-alloy-edge |
 | `postgres` | SQLx pool, readiness, measured acquisition, migrations | sqlx 0.9 (postgres, rustls/ring) |
-| `openapi` | Serve a registered utoipa document; re-exports utoipa and utoipa-axum | utoipa 6, utoipa-axum 0.3 |
+| `openapi` | Serve the utoipa document registered with `AlloyApp::openapi` ([example](configuration.md#openapi-feature-openapi)); re-exports utoipa and utoipa-axum | utoipa 6, utoipa-axum 0.3 |
 | `openapi-ui` | A documentation UI for that document, under the same access policy (implies `openapi`; off until `openapi.ui = true`) | Swagger UI 5.33.0, embedded (Apache-2.0) |
 | `jwt` | JWT/JWKS verification and an authorization hook (implies `http-client`) | jsonwebtoken 12 (rust_crypto), ring |
 | `http-client` | Instrumented outbound client | reqwest 0.13 (rustls/ring), rustls-platform-verifier |

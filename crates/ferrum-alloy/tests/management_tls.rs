@@ -241,6 +241,138 @@ async fn retrieval_is_served_off_loopback_over_the_loaded_management_tls() {
     let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
 }
 
+/// Label names, each with its values.
+#[cfg(feature = "diagnostics")]
+type Labels = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+
+/// The labels of the samples of `family` in `text`. Labels taken from
+/// requests (`http_*`) have no fixed values, so theirs are left out. The `le`
+/// bound is left out too, once checked to be on the `_bucket` samples only.
+#[cfg(feature = "diagnostics")]
+fn rendered_labels(text: &str, family: &str) -> Labels {
+    let mut labels = Labels::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('{') else {
+            continue;
+        };
+        let suffix = name.strip_prefix(family);
+        if !matches!(suffix, Some("" | "_bucket" | "_sum" | "_count")) {
+            continue;
+        }
+        let (pairs, _) = rest.split_once('}').unwrap();
+        let mut le = false;
+        for pair in pairs.split(',') {
+            let (label, value) = pair.split_once('=').unwrap();
+            if label == "le" {
+                le = true;
+                continue;
+            }
+            let values = labels.entry(label.to_owned()).or_default();
+            if !label.starts_with("http_") {
+                values.insert(value.trim_matches('"').to_owned());
+            }
+        }
+        assert_eq!(le, suffix == Some("_bucket"), "{line}");
+    }
+    labels
+}
+
+/// The labels in a cell of the metrics reference: `none`, names alone, or
+/// names each followed by a colon and its values, separated by semicolons.
+#[cfg(feature = "diagnostics")]
+fn documented_labels(cell: &str) -> Labels {
+    // Every second piece between backticks is a name or a value.
+    let quoted = |text: &str| -> Vec<String> {
+        let pieces = text.split('`').skip(1).step_by(2);
+        pieces.map(str::to_owned).collect()
+    };
+    let mut labels = Labels::new();
+    for part in cell.split("; ") {
+        let (names, values) = part.split_once(": ").unwrap_or((part, ""));
+        for name in quoted(names) {
+            labels.insert(name, quoted(values).into_iter().collect());
+        }
+    }
+    labels
+}
+
+/// The metric names and labels are a stable surface, so the reference table
+/// in `docs/configuration.md` lists exactly what a service with every
+/// optional family (TLS and CRLs on both listeners, rate limits, diagnostic
+/// retrieval) serves.
+#[cfg(feature = "diagnostics")]
+#[tokio::test]
+async fn the_metrics_reference_lists_every_family_with_its_labels() {
+    use std::collections::BTreeMap;
+
+    use ferrum_alloy::config::ClientAuth;
+    use ferrum_alloy::diagnostics::{DiagnosticsAccess, DiagnosticsRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ca = Ca::new("metrics-reference-ca");
+    let leaf = ca.server();
+    let mut tls = TlsSettings::new(
+        pki::write(dir.path(), "server.pem", &leaf.cert_pem),
+        pki::write(dir.path(), "server.key", &leaf.key_pem),
+    );
+    tls.client_auth = ClientAuth::Optional;
+    tls.client_ca_path = Some(pki::write(dir.path(), "ca.pem", &ca.cert_pem));
+    tls.client_crl_paths = vec![pki::write(dir.path(), "ca.crl", ca.crl(&[]).pem().unwrap())];
+    let mut cfg = config();
+    cfg.server.tls = Some(tls.clone());
+    cfg.management.tls = Some(tls);
+    // Room for the metrics poll below.
+    cfg.management.rate_limit.burst = 200;
+    cfg.management.rate_limit.global_burst = 200;
+    let app = AlloyApp::new("metrics-reference")
+        .router(Router::new().route("/hello", get(|| async { "hello" })))
+        .diagnostics_authorizer(|_: DiagnosticsRequest| async { DiagnosticsAccess::Deny });
+    let server = start(app, cfg).await;
+    let client = pki::client_config(&ca, None);
+    let (status, _) = tls_get(server.addr, Arc::clone(&client), "/hello", None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The reload tasks publish the expiry gauges once they start.
+    let expiry = "ferrum_alloy_tls_client_crl_next_update_timestamp_seconds";
+    let listeners = ["app", "management"].map(|l| format!("{expiry}{{listener=\"{l}\"}}"));
+    let mut metrics = String::new();
+    for _ in 0..100 {
+        let client = Arc::clone(&client);
+        let (status, body) = tls_get(server.management, client, "/metrics", Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        metrics = body;
+        if listeners.iter().all(|gauge| metrics.contains(gauge)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    server.lifecycle.trigger_shutdown();
+    let served: BTreeMap<String, (String, Labels)> = metrics
+        .lines()
+        .filter_map(|line| line.strip_prefix("# TYPE ")?.split_once(' '))
+        .map(|(name, kind)| {
+            let labels = rendered_labels(&metrics, name);
+            (name.to_owned(), (kind.to_owned(), labels))
+        })
+        .collect();
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/configuration.md");
+    let docs = std::fs::read_to_string(path).unwrap();
+    let (_, section) = docs.split_once("\n#### Metrics reference\n").unwrap();
+    let section = section.split("\n### ").next().unwrap();
+    let documented: BTreeMap<String, (String, Labels)> = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .map(|line| {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            let name = cells[0].trim_start_matches("| ").trim_matches('`');
+            let labels = documented_labels(cells[2]);
+            (name.to_owned(), (cells[1].to_owned(), labels))
+        })
+        .collect();
+    assert_eq!(documented, served);
+}
+
 /// The TLS load at startup warns about a private key others could replace,
 /// from the key file it read, for each listener; a key only its owner can
 /// write is not reported.

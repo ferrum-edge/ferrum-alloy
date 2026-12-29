@@ -155,8 +155,27 @@ Alloy passes its own OTLP settings to the OpenTelemetry SDK programmatically, so
 | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION`, `OTEL_EXPORTER_OTLP_COMPRESSION` | Checked by Alloy when it builds its own OTLP pipeline (`otlp.enabled` with Alloy-managed telemetry, or `OtelPipeline::otlp`); an OpenTelemetry subscriber the application installed and Alloy reuses is not checked. The first one set to a non-empty value decides, the traces variable first. `none` (any case) exports uncompressed. `gzip` or `zstd` (any case) compresses exports only when the exporter's codec is compiled in: Alloy does not enable it, but an application can, through the `opentelemetry-otlp` feature `gzip-http` or `zstd-http`; without the codec, startup fails with an error that names the variable. Any other value fails startup without echoing it. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Added to the resource by the SDK. Alloy's `service.name`, `service.version`, `service.instance.id`, and `deployment.environment.name` take precedence. |
 | `OTEL_SERVICE_NAME` | Overridden by Alloy's service name. |
+| `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`, `OTEL_SPAN_EVENT_COUNT_LIMIT`, `OTEL_SPAN_LINK_COUNT_LIMIT` | Read by the SDK; Alloy has no setting for them. The most attributes, events, and links each exported span keeps, `128` of each by default. The SDK drops what is added beyond a limit, so a low value can also remove Alloy's own `alloy.*` attributes. It ignores a value that is not a whole number and keeps the default. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_TIMEOUT` (and `_TRACES_` variants) | No effect. Alloy always exports OTLP/HTTP protobuf with `otlp.timeout_ms`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SDK_DISABLED`, `OTEL_BSP_*` | No effect. Use `otlp.sampling_ratio`, `otlp.enabled`, and the `otlp.max_*` limits. |
+
+### Proxy variables
+
+Some of Alloy's outbound HTTP clients use the proxy that the environment names. `reqwest` reads these variables, also in lowercase when the uppercase name is not set:
+
+| Variable | Behavior |
+|---|---|
+| `HTTP_PROXY` | Proxy for `http` URLs. The proxy sees the whole request, headers included. |
+| `HTTPS_PROXY` | Proxy for `https` URLs, which stay encrypted from Alloy to the server. |
+| `ALL_PROXY` | Proxy for either scheme when its own variable is not set. |
+| `NO_PROXY` | Comma-separated destinations reached directly: a domain with its subdomains, an IP address, a network such as `10.0.0.0/8`, or `*` for all. Loopback destinations are not exempt unless they are listed. |
+
+| Client | Uses the proxy variables |
+|---|---|
+| OTLP export ([`[otlp]`](#otlp-feature-otel)) | Yes. With `HTTP_PROXY` or `ALL_PROXY` set, that includes a collector on the same host, such as the exporter default `http://localhost:4318/v1/traces`. Set `NO_PROXY=localhost,127.0.0.1` to reach it directly. |
+| `AlloyClient` ([`[http_client]`](#http_client-feature-http-client)) | Yes. |
+| JWKS fetches ([`[auth.jwt]`](#authjwt-feature-jwt)) | Only for an `https` JWKS URL. An `http` one is always fetched directly (see [security](security.md#jwt--jwks-feature-jwt)). |
+| `ferrum-alloy diagnose --url` and `--edge-admin-url` | No. |
 
 ## Reference
 
@@ -175,11 +194,11 @@ Each section below shows a key, its default, and its meaning.
 | Key | Default | Meaning |
 |---|---|---|
 | `bind` | `127.0.0.1:8080` | Application listener. Loopback by default; bind `0.0.0.0:8080` explicitly in containers. |
-| `request_body_limit_bytes` | `2097152` | Maximum request body. A declared `Content-Length` over the limit gets `413` before the handler runs; chunked bodies are capped while streaming. At most 1073741824. |
-| `max_header_count` | `100` | Maximum request headers (HTTP/1.1). Exceeding it returns `431`. At most 10000. |
+| `request_body_limit_bytes` | `2097152` | Maximum request body. A declared `Content-Length` over the limit gets `413` before the handler runs; chunked bodies are capped while streaming. Must be greater than zero and at most 1073741824. |
+| `max_header_count` | `100` | Maximum request headers (HTTP/1.1). Exceeding it returns `431`. Must be greater than zero and at most 10000. |
 | `max_header_bytes` | `65536` | Request-head buffer (HTTP/1.1) and header list size (HTTP/2). Minimum 8192, maximum 16777216. |
-| `max_connections` | `10000` | Further connections are closed immediately. An upgraded (WebSocket) connection keeps its slot after the `101` response until the application drops it, so upgraded sessions count against this limit and in `ferrum_alloy_active_connections`; size it for long-lived sessions as well as requests. This setting does not apply to the management listener, which has a fixed limit of 64 connections. The connection counters on `/metrics` carry a `listener` label: `app` for the application listener and `management` for the management listener (for example `ferrum_alloy_rejected_connections_total{listener="management"}` counts connections refused at that limit). Without `management.tls`, the management listener's TLS counters stay at zero and it has no TLS expiry gauges; with it, its handshake and reload counters and its certificate and CRL expiry gauges carry `listener="management"`. |
-| `http2_max_concurrent_streams` | `256` | Per-connection HTTP/2 stream limit. At most 16384. |
+| `max_connections` | `10000` | Further connections are closed immediately. Must be greater than zero. An upgraded (WebSocket) connection keeps its slot after the `101` response until the application drops it, so upgraded sessions count against this limit and in `ferrum_alloy_active_connections`; size it for long-lived sessions as well as requests. This setting does not apply to the management listener, which has a fixed limit of 64 connections. The connection counters on `/metrics` carry a `listener` label: `app` for the application listener and `management` for the management listener (for example `ferrum_alloy_rejected_connections_total{listener="management"}` counts connections refused at that limit). Without `management.tls`, the management listener's TLS counters stay at zero and it has no TLS expiry gauges; with it, its handshake and reload counters and its certificate and CRL expiry gauges carry `listener="management"`. |
+| `http2_max_concurrent_streams` | `256` | Per-connection HTTP/2 stream limit. Must be greater than zero and at most 16384. |
 | `header_read_timeout_ms` | `10000` | Time to receive a request head (slow-header protection). It also bounds the time from a ready connection (accepted, and past the TLS handshake if any) to its first complete request head, whatever the protocol: a connection that sends nothing, stops inside the HTTP/2 preface, or opens HTTP/2 without sending a request is closed and frees its `max_connections` slot. An established HTTP/2 connection is sent `GOAWAY` first and dropped after a grace period of at most one second. These closes are counted in `ferrum_alloy_first_request_timeouts_total`, per listener. On HTTP/1.1 keep-alive connections it also bounds the wait for the next request. The management listener uses the same value. Must be greater than zero and at most 86400000. |
 | `idle_timeout_ms` | `60000` | After a connection's first request: how long it may stay open with no request in flight and no response data written. Closes are counted in `ferrum_alloy_idle_timeouts_total`. The management listener uses the same value. Must be greater than zero and at most 86400000. See [connection timeouts](#connection-timeouts). |
 | `write_stall_timeout_ms` | `60000` | How long a connection may go without writing any response data while response data waits to be written (the peer takes none of it). Not a minimum transfer rate. Usually detected about one to one and a half times this value after progress stops; a connection still open a grace period of up to one second later is dropped. Stall detections are counted in `ferrum_alloy_write_stall_timeouts_total`. The management listener uses the same value. Must be greater than zero and at most 86400000. See [connection timeouts](#connection-timeouts). |
@@ -209,18 +228,18 @@ Each section below shows a key, its default, and its meaning.
 | `client_crl_depth` | `chain` | Which certificates are checked: `chain` checks the leaf and every intermediate the client presents, `end_entity` only the leaf. Trust anchors from `client_ca_path` are never checked, so an intermediate placed in `client_ca_path` is never checked either. With `chain`, supply a CRL from each issuing CA, including the root's CRL for its intermediates. |
 | `client_crl_unknown_status` | `deny` | A certificate whose issuer has no CRL in `client_crl_paths` has an unknown status. `deny` fails the handshake; `allow` accepts the certificate, and `ferrum-alloy check` warns about it. |
 | `client_crl_expiration` | `enforce` | A CRL is expired once its `nextUpdate` time has passed. `enforce` fails startup on an expired CRL, refuses a reload that would load one, and fails handshakes once a loaded CRL expires, until a fresh CRL is loaded: the next reload loads a fresh CRL published in its place, without a restart; `ignore` keeps using the stale CRL, and `ferrum-alloy check` warns about it. |
-| `reload_interval_ms` | `60000` | How often `cert_path`, `key_path`, `client_ca_path`, and `client_crl_paths` are read again. Changed material is validated as at startup before it is swapped in; material that fails validation is never used, and the previous material keeps serving. Swaps, failures and stalls are counted in `ferrum_alloy_tls_reloads_total`, `ferrum_alloy_tls_reload_failures_total` and `ferrum_alloy_tls_reload_stalls_total`. `0` disables reloading; otherwise 100 to 86400000 (one day). See [TLS reload](#tls-reload). |
+| `reload_interval_ms` | `60000` | How often `cert_path`, `key_path`, `client_ca_path`, and `client_crl_paths` are read again. Changed material is validated as at startup before it is swapped in; material that fails validation is never used, and the previous material keeps serving. Swaps, repeated failures and stalls are counted in `ferrum_alloy_tls_reloads_total`, `ferrum_alloy_tls_reload_failures_total` and `ferrum_alloy_tls_reload_stalls_total`. `0` disables reloading; otherwise 100 to 86400000 (one day). See [TLS reload](#tls-reload). |
 
 #### TLS reload
 
-**`reload_interval_ms`.** How often `cert_path`, `key_path`, `client_ca_path`, and `client_crl_paths` are read again. When any file's bytes changed, they are read once more after a settle delay (the interval, at most one second); only when both reads match is the new material validated exactly as at startup (every certificate of the chain parses, the key matches the certificate, the CA bundle parses, and the CRL checks above pass) and then swapped in, all together, for new handshakes. Files still changing between the two reads are left for the next interval, so a file caught halfway through being written is never used. Established connections keep the session they negotiated; sessions cannot be resumed across a reload (nor at all with client authentication, see `client_auth`), so every handshake after it is verified against the new material. Material that fails validation is never used: the previous material keeps serving, and the error is logged without quoting any file. A failure is counted in `ferrum_alloy_tls_reload_failures_total` (labelled with `listener="app"` or `listener="management"`) once the same files fail twice in a row, and then at every interval until the files are fixed; it is logged at error level when it starts and whenever the error changes, and at debug level otherwise. Files whose bytes change between the two reads at three reloads in a row, with no swap or unchanged reload in between (a writer that rewrites them continuously), are never used: this is logged once as a warning and counted once in `ferrum_alloy_tls_reload_stalls_total`, and the previous material keeps serving; a later swap or unchanged reload ends the streak, so the next one is reported again. Successful swaps are counted in `ferrum_alloy_tls_reloads_total`. The gauges `ferrum_alloy_tls_server_cert_not_after_timestamp_seconds` and `ferrum_alloy_tls_client_crl_next_update_timestamp_seconds` give the `notAfter` time of the serving certificate and the earliest `nextUpdate` time of the serving CRLs, in Unix seconds, and are left out when unknown (the CRL gauge without CRLs, or when no CRL has a `nextUpdate` time). While a serving CRL expires within 24 hours or has expired, the warning is repeated about once an hour. A reload never changes `client_auth` or any other setting, so it can never turn client authentication off. The files must stay readable after startup (a reload that cannot read them fails and is counted), or set `reload_interval_ms = 0`. A file replaced by one that is not a regular file, or that exceeds its limit (see `cert_path` and `client_crl_paths`), fails the reload the same way, and the previous material keeps serving. Replace files atomically where possible (write a new file and rename it over the old one, as Kubernetes secret volumes do). `0` disables reloading; otherwise 100 to 86400000 (one day).
+**`reload_interval_ms`.** How often `cert_path`, `key_path`, `client_ca_path`, and `client_crl_paths` are read again. When any file's bytes changed, they are read once more after a settle delay (the interval, at most one second); only when both reads match is the new material validated exactly as at startup (every certificate of the chain parses, the key matches the certificate, the CA bundle parses, and the CRL checks above pass) and then swapped in, all together, for new handshakes. Files still changing between the two reads are left for the next interval, so a file caught halfway through being written is never used. Established connections keep the session they negotiated; sessions cannot be resumed across a reload (nor at all with client authentication, see `client_auth`), so every handshake after it is verified against the new material. Material that fails validation is never used: the previous material keeps serving, and the error is logged without quoting any file. A read or validation failure is counted in `ferrum_alloy_tls_reload_failures_total` (labelled with `listener="app"` or `listener="management"`) each time it repeats with no other such failure, swap, or unchanged reload in between, and a reload that did not finish is counted at once; a failure is logged at error level when it is first counted and when the counted error changes, and at debug level otherwise. Files whose bytes change between the two reads at three reloads, with no swap or unchanged reload in between (a writer that rewrites them continuously), are never used: this is logged once as a warning and counted once in `ferrum_alloy_tls_reload_stalls_total`, and the previous material keeps serving; a later swap or unchanged reload ends the streak, so the next one is reported again. Successful swaps are counted in `ferrum_alloy_tls_reloads_total`. The gauges `ferrum_alloy_tls_server_cert_not_after_timestamp_seconds` and `ferrum_alloy_tls_client_crl_next_update_timestamp_seconds` give the `notAfter` time of the serving certificate and the earliest `nextUpdate` time of the serving CRLs, in Unix seconds, and are left out when unknown (the CRL gauge without CRLs, or when no CRL has a `nextUpdate` time). While a serving CRL expires within 24 hours or has expired, the warning is repeated about once an hour. A reload never changes `client_auth` or any other setting, so it can never turn client authentication off. The files must stay readable after startup (a reload that cannot read them fails), or set `reload_interval_ms = 0`. A file replaced by one that is not a regular file, or that exceeds its limit (see `cert_path` and `client_crl_paths`), fails the reload the same way, and the previous material keeps serving. Replace files atomically where possible (write a new file and rename it over the old one, as Kubernetes secret volumes do). `0` disables reloading; otherwise 100 to 86400000 (one day).
 
 ### `[shutdown]`
 
 | Key | Default | Meaning |
 |---|---|---|
 | `readiness_grace_ms` | `0` | After SIGTERM, keep accepting while readiness reports `draining`, so load balancers stop routing first. A second signal skips the grace. |
-| `drain_timeout_ms` | `30000` | After accepting stops: budget for requests, response streams, and upgrades. At the budget, all remaining accepted TCP connections are shut down through owned handles, including TLS and upgrades the application never polls; connection/HTTP2 tasks end before return. An additional wait of at most one second lets applications drop upgrades. Their permits/counts and handles remain until drop, even after TCP shutdown. At most 86400000. |
+| `drain_timeout_ms` | `30000` | After accepting stops: budget for requests, response streams, and upgrades. At the budget, all remaining accepted TCP connections are shut down through owned handles, including TLS and upgrades the application never polls; connection/HTTP2 tasks end before return. An additional wait of at most one second lets applications drop upgrades. Their permits/counts and handles remain until drop, even after TCP shutdown. Must be greater than zero and at most 86400000. |
 | `telemetry_flush_timeout_ms` | `5000` | One budget for the end of shutdown, in order: the final span flush, then the final lifecycle events (`shutdown complete`) are logged, then the non-blocking log queue (`logging.non_blocking_queue_lines`) drains with whatever time the flush left. When it runs out, lines still queued stay pending: the writer thread still writes them if stdout recovers before the process exits, and lines it never writes are counted by `ferrum_alloy_telemetry::json::dropped_log_lines` when discarded. |
 
 ### `[management]`
@@ -277,6 +296,49 @@ scrape_configs:
 
 The credentials file holds the token and nothing else; point it at the same file the service reads through `FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE` (Alloy ignores a trailing CR/LF) and keep it readable only by the Prometheus service account. Without `management.tls` the management listener speaks plain HTTP, so scrape it over loopback or a trusted network, or configure `management.tls` and scrape over HTTPS; a non-loopback `management.bind` already requires the token. A scrape with no token, or a wrong one, gets `401` and counts against the endpoint rate-limit budget before any metrics handler runs. At most two scrapes are rendered at once; further ones wait. Each scrape reads all of its values first and then formats the request metrics in small steps, so a large registry does not hold up other requests.
 
+#### Metrics reference
+
+Every metric on `/metrics`, with its labels and their values. The `_bucket` samples of a histogram also carry `le`. The metrics about requests and responses cover the application listener only. The `ferrum_alloy_management_rate_limit*` metrics are left out when `management.rate_limit.enabled` is `false`, and the `ferrum_alloy_diagnostics_*` metrics when the application installs no `DiagnosticsAuthorizer`.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `http_server_request_duration_seconds` | histogram | `http_request_method`, `http_route`, `http_response_status_code` | From Alloy's telemetry layer receiving the request until its response body was finalized. See [bucket bounds and label values](measurement-semantics.md#metric-bucket-bounds). |
+| `ferrum_alloy_server_time_to_headers_seconds` | histogram | `http_request_method`, `http_route`, `http_response_status_code` | From the same start until the response headers were produced. |
+| `http_server_active_requests` | gauge | none | Requests whose response is not finalized yet, streaming bodies included. |
+| `ferrum_alloy_metric_series` | gauge | none | Method, route, and status combinations the two histograms hold. At most 2000; further ones are counted together with method and route `__overflow__` and status `0`. |
+| `ferrum_alloy_response_body_outcomes_total` | counter | `outcome`: `completed`, `error`, `cancelled`, `not_sent`, `upgraded`, `cancelled_before_headers`, `service_error` | How responses ended. See [body outcomes](measurement-semantics.md#body-outcomes). |
+| `ferrum_alloy_trace_context_decisions_total` | counter | `decision`: `accepted_remote`, `root`, `rerooted_untrusted`, `rerooted_invalid`, `ignored_by_policy` | What happened to the incoming `traceparent`: continued; absent; replaced because the peer is not trusted; replaced because it is invalid; ignored because `telemetry.trace_context.accept_incoming` is `never`. |
+| `ferrum_alloy_request_id_decisions_total` | counter | `decision`: `accepted`, `generated`, `replaced_invalid`, `replaced_untrusted` | What happened to the incoming request id: kept; absent, so generated; replaced because it is invalid or repeated; replaced because `telemetry.request_id.accept_incoming` does not keep this peer's. |
+| `ferrum_alloy_response_header_suppressions_total` | counter | `reason`: `shared_cacheable` | Responses sent without the request id echo or `Server-Timing` because a shared cache may store them (see [security](security.md#response-headers-and-caches)). |
+| `ferrum_alloy_telemetry_spans_exported_total` | counter | none | Spans whose export the OTLP exporter reported as successful. |
+| `ferrum_alloy_telemetry_spans_lost_total` | counter | `reason`: `queue_full`, `byte_budget`, `export_failed`, `shutdown` | Spans lost because the queue was full (`queue_full`, `byte_budget`), the exporter reported a failure (`export_failed`; the collector can still have received them), or the export worker stopped (`shutdown`). See [`[otlp]`](#otlp-feature-otel). |
+| `ferrum_alloy_duplicate_instrumentation_total` | counter | none | Requests that met a second telemetry layer, which passed them through uncounted. Anything above zero means the layer is installed twice. |
+| `ferrum_alloy_active_connections` | gauge | `listener`: `app`, `management` | Connection slots in use. An upgraded connection keeps its slot until the application drops it. |
+| `ferrum_alloy_rejected_connections_total` | counter | `listener`: `app`, `management` | Connections closed at the connection limit. |
+| `ferrum_alloy_first_request_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed without a request head within `server.header_read_timeout_ms`. |
+| `ferrum_alloy_idle_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed with no request in flight for `server.idle_timeout_ms`. |
+| `ferrum_alloy_write_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because no response data was written for `server.write_stall_timeout_ms` while some was waiting or a transport write was blocked. |
+| `ferrum_alloy_body_read_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because they delivered no request-body data for `server.body_read_stall_timeout_ms` while at least one handler was waiting to read it. |
+| `ferrum_alloy_force_closed_connections_total` | counter | `listener`: `app`, `management` | Connections still open when `shutdown.drain_timeout_ms` ran out. |
+| `ferrum_alloy_force_closed_streams_total` | counter | `listener`: `app`, `management` | HTTP/2 stream tasks cancelled at that point. |
+| `ferrum_alloy_tls_handshake_failures_total` | counter | `listener`: `app`, `management` | TLS handshakes that failed or timed out. |
+| `ferrum_alloy_tls_reloads_total` | counter | `listener`: `app`, `management` | TLS reloads that put changed files into use. |
+| `ferrum_alloy_tls_reload_failures_total` | counter | `listener`: `app`, `management` | [TLS reloads](#tls-reload) that repeated a read or validation failure, with no other such failure, swap, or unchanged reload in between, or that did not finish. The previous material keeps serving. |
+| `ferrum_alloy_tls_reload_stalls_total` | counter | `listener`: `app`, `management` | Streaks of [TLS reloads](#tls-reload) whose files changed between the two reads three times, with no swap or unchanged reload in between. Counted once per streak. |
+| `ferrum_alloy_tls_server_cert_not_after_timestamp_seconds` | gauge | `listener`: `app`, `management` | Expiry of the certificate in use, in Unix seconds. Only for a listener with TLS. |
+| `ferrum_alloy_tls_client_crl_next_update_timestamp_seconds` | gauge | `listener`: `app`, `management` | Earliest `nextUpdate` of the client CRLs in use, in Unix seconds. Only for a listener with CRLs that have one. |
+| `ferrum_alloy_management_rate_limited_total` | counter | `budget`: `probes`, `endpoints`; `scope`: `client`, `shared`, `global` | Management requests rejected by a [rate limit](#managementrate_limit). `global` occurs only with `endpoints`. |
+| `ferrum_alloy_management_rate_limit_clients` | gauge | `budget`: `probes`, `endpoints` | Clients tracked individually. |
+| `ferrum_alloy_management_rate_limit_untracked_probes_total` | counter | none | Probes served untracked because the probe client table was full. |
+| `ferrum_alloy_diagnostics_records` | gauge | none | Evidence records retained. |
+| `ferrum_alloy_diagnostics_bytes` | gauge | none | Their estimated size in bytes. |
+| `ferrum_alloy_diagnostics_stored_total` | counter | none | Records stored. |
+| `ferrum_alloy_diagnostics_evicted_total` | counter | `reason`: `count`, `bytes`, `request_id_limit`, `age` | Records evicted to stay within a bound. |
+| `ferrum_alloy_diagnostics_skipped_total` | counter | `reason`: `untagged`, `too_large`, `request_id_conflict`, `fair_share` | Finished requests whose evidence was not stored. |
+| `ferrum_alloy_diagnostics_resets_total` | counter | none | Times the store was emptied after a panic while it was locked. |
+| `ferrum_alloy_diagnostics_retrievals_total` | counter | `outcome`: `served`, `not_found` | Retrieval requests; denied ones count as `not_found`. |
+| `ferrum_alloy_diagnostics_authorizer_failures_total` | counter | `reason`: `timeout`, `panic` | Retrievals denied because the authorizer timed out or panicked. |
+
 ### `[health]`
 
 | Key | Default | Meaning |
@@ -284,8 +346,8 @@ The credentials file holds the token and nothing else; point it at the same file
 | `app_endpoints` | `true` | Also serve liveness and readiness on the application listener, for gateway checks. These take precedence over app routes, so startup fails if an app route matches either path (see [route conflicts](#route-conflicts-on-the-application-listener)). Liveness there is not subject to `server.max_in_flight_requests`; readiness is. |
 | `liveness_path` | `/livez` | Literal path: it starts with `/` and has no `{`, `}`, `*`, `?`, `#`, space, or segment starting with `:`, nor another character that a request path cannot carry, such as `<` or a control character. It is compared with the request path as sent, so write a percent-encoded path in its encoded form (`/caf%C3%A9`). |
 | `readiness_path` | `/readyz` | Literal path, like `liveness_path`. Must differ from it. |
-| `cache_ttl_ms` | `5000` | Readiness results are reused for this long, with single-flight refresh. |
-| `check_timeout_ms` | `2000` | Per-check timeout |
+| `cache_ttl_ms` | `5000` | Readiness results are reused for this long, with single-flight refresh. Must be greater than zero. |
+| `check_timeout_ms` | `2000` | Per-check timeout. Must be greater than zero. |
 
 #### Route conflicts on the application listener
 
@@ -341,7 +403,7 @@ This is the layout tracing-subscriber's JSON formatter produces with flattened e
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Export traces over OTLP/HTTP protobuf. |
-| `endpoint` | see `OTEL_*` | Full traces URL. Must be `http(s)`, at most 2048 bytes, with no credentials in the URL. |
+| `endpoint` | see `OTEL_*` | Full traces URL. Must be `http(s)`, at most 2048 bytes, with no credentials in the URL. Reached through a proxy when the [proxy variables](#proxy-variables) name one, also on loopback. |
 | `timeout_ms` | `10000` | Per-request export timeout. Retries only start (and back off) within this budget, but an in-flight retry is not cancelled when the budget ends, so one export can take up to roughly twice as long; it is not a hard whole-export maximum. |
 | `max_export_retries` | `2` | Retries for retryable failures (exponential backoff). |
 | `sampling_ratio` | `1.0` | Root trace sampling. Accepted remote parents keep their own decision. |
@@ -402,6 +464,25 @@ Disabled unless `enabled = true`, and nothing is allowed unless listed.
 | `ui` | `false` | Serve the documentation UI (feature `openapi-ui`) wherever the document is served: on the management listener always requiring a configured `management.token`, and on the application listener, unauthenticated, only with `public = true`. Needs a registered document and `serve = true`. |
 | `ui_path` | `/docs` | Path of the UI page; its assets are served beneath it. Segments of letters, digits, `-`, `.`, `_`, and `~`, with no trailing `/`. It must not be or contain another served path, and must be outside `/diagnostics`. See the note on your routes below. |
 
+These settings only control how a document is served. The application registers the document with `AlloyApp::openapi`; without that call, no document and no UI is served:
+
+```rust
+use ferrum_alloy::AlloyApp;
+use utoipa::OpenApi;
+
+#[derive(OpenApi)]
+#[openapi(paths(list_orders))]
+struct ApiDoc;
+
+AlloyApp::new("orders-api")
+    .router(router)
+    .openapi(&ApiDoc::openapi())
+    .run()
+    .await?;
+```
+
+utoipa's macros expand to `utoipa::` paths, so add `utoipa = "6"` to your own dependencies. [`examples/openapi-ui`](../examples/openapi-ui) is a complete service, and `ferrum-alloy new --with openapi` generates one that collects its routes and its document together.
+
 #### Documentation UI (feature `openapi-ui`)
 
 The UI is [Swagger UI](https://github.com/swagger-api/swagger-ui) 5.33.0, compiled into the binary from files vendored in `crates/ferrum-alloy/assets/swagger-ui/` (Apache-2.0; the directory carries its `LICENSE`, `NOTICE`, the bundled dependencies' notices, and the hashes the tests check). It makes no request to another origin: the page loads its script, stylesheet, and the OpenAPI document from the listener that served it. It is read-only; "Try it out" is disabled. The page's assets are `swagger-ui.css`, `swagger-ui-bundle.js`, `swagger-initializer.js`, and `swagger-ui-bundle.js.LICENSE.txt` (the bundle's license notices, which its first line points to, served as `text/plain`), all beneath `ui_path` and under the same access policy.
@@ -419,7 +500,7 @@ The management UI, its assets, and the document require `Authorization: Bearer <
 | Key | Default | Meaning |
 |---|---|---|
 | `url` | none | Secret connection URL. For a host that is not local (a Unix socket or a literal loopback address such as `127.0.0.1` or `[::1]`; DNS names, `localhost` included, are not), an unset `sslmode` or `sslmode=prefer` (which would fall back to plaintext) is raised to `require`. Prefer `sslmode=verify-full` (with `sslrootcert` for a private CA) so the server is authenticated as well. Plaintext to a remote host needs an explicit `sslmode=disable` or `allow` and logs a warning when the pool is built. A local server without TLS is therefore reached as `127.0.0.1`, not `localhost`. SQLx connects over TCP to the last `hostaddr` in the URL or, without one, to the address in `PGHOSTADDR`, instead of the host, so a server then counts as local only if that address and the host are both loopback. A malformed `hostaddr` in the URL fails at startup; SQLx ignores a `PGHOSTADDR` that is not one IP address, a comma-separated list included. A Unix socket that the URL or `PGHOST` names ignores both and is always local. Without any host, SQLx uses a socket it finds in the usual directories, unless an address is set. Query parameters SQLx does not recognize (for example libpq's `sslpassword`, or a typo such as `sslmod`) are rejected at startup, naming the parameter and never its value. |
-| `max_connections` / `min_connections` | `10` / `0` | Pool size |
+| `max_connections` / `min_connections` | `10` / `0` | Pool size. `max_connections` must be greater than zero and at least `min_connections`. |
 | `acquire_timeout_ms` | `5000` | Pool wait bound (measured as `alloy.db.pool_wait_ms`). Must be greater than zero. |
 | `idle_timeout_ms` / `max_lifetime_ms` | `600000` / `1800000` | Connection recycling |
 | `ping_after_idle_ms` | `0` | Ping an idle connection before handing it out only when the pool reports it idle for at least this long. `0` pings on every acquire. At most 86400000. `1000` is recommended for busy services; see below. |
@@ -491,6 +572,8 @@ An RSA JWK without `alg` verifies every `RS*` and `PS*` algorithm in `algorithms
 | `request_timeout_ms` | `10000` | Whole-request timeout. Must be greater than zero. |
 | `max_redirects` | `0` | Same-origin redirects only. Cross-origin redirects are never followed. |
 | `propagate_trace_context_to` | `[]` | Hosts (exact, or `.suffix`) that receive `traceparent` and the accepted `tracestate`. Caller-supplied trace headers are replaced, never forwarded. Credentials, cookies, and baggage are never forwarded automatically. |
+
+The client also uses the [proxy variables](#proxy-variables).
 
 ### `[diagnostics]` (feature `diagnostics`)
 

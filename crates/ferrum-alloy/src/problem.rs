@@ -300,3 +300,64 @@ pub(crate) fn sanitize_detail(text: &str) -> String {
     }
     format!("{}…", &cleaned[..end])
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::ProblemKind;
+
+    /// The variant declared after `kind`. The match has no wildcard, so a new
+    /// variant does not compile until it takes its place here.
+    fn next(kind: ProblemKind) -> Option<ProblemKind> {
+        use ProblemKind as K;
+        match kind {
+            K::MalformedJson => Some(K::InvalidBody),
+            K::InvalidBody => Some(K::UnsupportedMediaType),
+            K::UnsupportedMediaType => Some(K::PayloadTooLarge),
+            K::PayloadTooLarge => Some(K::InvalidPathParameters),
+            K::InvalidPathParameters => Some(K::InvalidQuery),
+            K::InvalidQuery => Some(K::ValidationFailed),
+            K::ValidationFailed => Some(K::RouteNotFound),
+            K::RouteNotFound => Some(K::MethodNotAllowed),
+            K::MethodNotAllowed => Some(K::Unauthorized),
+            K::Unauthorized => Some(K::Forbidden),
+            K::Forbidden => Some(K::AuthUnavailable),
+            K::AuthUnavailable => Some(K::Overloaded),
+            K::Overloaded => Some(K::RateLimited),
+            K::RateLimited => Some(K::RequestTimeout),
+            K::RequestTimeout => Some(K::Draining),
+            K::Draining => Some(K::GatewayRequired),
+            K::GatewayRequired => Some(K::Internal),
+            K::Internal => None,
+        }
+    }
+
+    /// Clients match on the documented types and statuses, so the table in
+    /// `docs/security.md` lists exactly the kinds, each with its status.
+    #[test]
+    fn every_problem_type_is_documented_with_its_status() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/security.md");
+        let docs = std::fs::read_to_string(path).unwrap();
+        let (_, section) = docs.split_once("\n### Problem types\n").unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        assert!(section.contains(super::TYPE_PREFIX));
+        let documented: BTreeSet<(&str, &str)> = section
+            .lines()
+            .filter_map(|line| {
+                let (slug, rest) = line.strip_prefix("| `")?.split_once("` | ")?;
+                Some((slug, rest.split_once(" |")?.0))
+            })
+            .collect();
+        let kinds: Vec<(&str, String)> =
+            std::iter::successors(Some(ProblemKind::MalformedJson), |kind| next(*kind))
+                .map(|kind| (kind.slug(), kind.status().as_str().to_owned()))
+                .collect();
+        let expected: BTreeSet<(&str, &str)> = kinds
+            .iter()
+            .map(|(slug, status)| (*slug, status.as_str()))
+            .collect();
+        assert_eq!(documented, expected);
+    }
+}

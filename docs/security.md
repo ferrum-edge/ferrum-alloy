@@ -107,10 +107,35 @@ The `openapi-ui` feature and `openapi.ui = true` serve Swagger UI at `openapi.ui
 
 ## Errors
 
-- Framework errors are RFC 9457 problems with stable `tag:` type URIs. `detail` is fixed text or parser output from the client's own input (control characters replaced with spaces, truncated to 256 bytes).
+- Framework errors are RFC 9457 problems with stable `tag:` type URIs, listed [below](#problem-types). `detail` is fixed text or parser output from the client's own input (control characters replaced with spaces, truncated to 256 bytes).
 - Panics become `500 internal`; the panic message goes to server logs only.
 - Database and JWKS errors are never returned to clients.
 - Application response bodies are never rewritten. Empty axum 404 responses and method-not-allowed responses from user and built-in routes become Problem Details; 405 responses retain Axum's `Allow` header.
+
+### Problem types
+
+The `type` of a framework error is `tag:ferrumedge.com,2026:alloy/problem/` followed by one of these names. It is an identifier, not a link. Match on `type` or the status; `title` and `detail` are for people. An application can return the same types through `ProblemKind`, or its own through `Problem::custom`.
+
+| Type | Status | Returned when |
+|---|---|---|
+| `malformed-json` | 400 | `Json` or `ValidJson`: the body is not valid JSON or could not be read. |
+| `invalid-path-parameters` | 400 | `Path`: a path parameter does not parse as its type. |
+| `invalid-query` | 400 | `Query`: the query string does not fit the type. |
+| `unauthorized` | 401 | JWT layer or management listener: the bearer token is missing or not valid, or there are several `Authorization` headers. Carries `WWW-Authenticate`. |
+| `forbidden` | 403 | JWT layer: the application's authorization hook refused a valid token. |
+| `gateway-required` | 403 | `edge.mode = "gateway_required"`: the request has no verified gateway identity and its path is not an [exempt health path](#ferrum-edge-deployment-modes-feature-edge). |
+| `route-not-found` | 404 | No route matches the path, or a [diagnostic retrieval](#diagnostic-retrieval) was denied or found nothing. |
+| `method-not-allowed` | 405 | The route does not support the method. Carries `Allow`. |
+| `payload-too-large` | 413 | The body exceeds `server.request_body_limit_bytes`. When its declared length does, the member `limit_bytes` holds the limit. |
+| `unsupported-media-type` | 415 | `Json` or `ValidJson`: the `Content-Type` is not JSON. |
+| `invalid-body` | 422 | `Json` or `ValidJson`: the body is valid JSON but does not fit the type. |
+| `validation-failed` | 422 | `ValidJson`: the value's `Validate` refused it. The member `errors` lists up to 64 failures, each with `field` and `message`. |
+| `rate-limited` | 429 | Management listener: a [rate limit](configuration.md#managementrate_limit) was exceeded. Carries `Retry-After`. |
+| `internal` | 500 | A handler panicked, a `Path` type does not match its route, or Alloy itself failed. |
+| `overloaded` | 503 | No slot under `server.max_in_flight_requests` became free in time. |
+| `request-timeout` | 503 | No response headers within `server.request_timeout_ms`. |
+| `auth-unavailable` | 503 | JWT layer: the signing keys could not be retrieved. |
+| `draining` | 503 | Reserved; Alloy does not return it. While draining, readiness answers `503` with `{"status":"draining"}`, which is not a problem. |
 
 ## Configuration and secrets
 
@@ -162,7 +187,7 @@ A missing, unreadable, or unparsable CRL file fails startup, and fails a reload;
 
 Every `server.tls.reload_interval_ms` (a minute by default), Alloy reads the certificate chain, private key, client CA bundle, and CRLs again, so short-lived SVIDs, CA bundle changes, and new CRLs take effect without a restart. Nothing changes unless a file's bytes changed. Changed files are read a second time after a settle delay (the interval, at most one second), and are used only when both reads match: a CA bundle or multi-CRL file truncated at a PEM boundary can still parse, with trust anchors or CRLs missing, and a certificate can be read before its new key. Changed material is validated as a whole, with the startup checks (the chain parses, the key matches the certificate, the CA bundle parses, one CRL per issuer, and CRL expiry when enforced), and only then replaces the server configuration that new handshakes use. The certificate, key, and client verifier are replaced together, never one without the others.
 
-- Invalid material is never used. The previous material keeps serving, and the error is logged without quoting any file. Once the same files fail twice in a row, `ferrum_alloy_tls_reload_failures_total` counts the failure at every interval until the files are fixed; the error is logged at error level when it starts or changes. Files that change between the two reads at three reloads in a row are never used either; that is logged once as a warning and counted in `ferrum_alloy_tls_reload_stalls_total`. Alert on both counters: a certificate that cannot be replaced eventually expires.
+- Invalid material is never used. The previous material keeps serving, and the error is logged without quoting any file. `ferrum_alloy_tls_reload_failures_total` counts a read or validation failure each time it repeats with no other such failure, swap, or unchanged reload in between, and a reload that did not finish at once; the error is logged at error level when it is first counted and when the counted error changes. Files that change between the two reads at three reloads, with no swap or unchanged reload in between, are never used either; that is logged once as a warning and counted in `ferrum_alloy_tls_reload_stalls_total`. Alert on both counters: a certificate that cannot be replaced eventually expires.
 - `ferrum_alloy_tls_server_cert_not_after_timestamp_seconds` and `ferrum_alloy_tls_client_crl_next_update_timestamp_seconds` give the `notAfter` time of the serving certificate and the earliest `nextUpdate` time of the serving CRLs. Alert when either is near: with `client_crl_expiration = "enforce"`, an expired CRL fails every handshake it covers. While a serving CRL expires within 24 hours, the warning log is repeated about once an hour.
 - A reload cannot weaken client authentication. The policy (`client_auth` and the `client_crl_*` settings) comes from the configuration, which a reload never re-reads, so an empty or missing CA bundle or CRL fails the reload instead of turning verification off.
 - Connections established before a reload keep their negotiated session and the identity verified then, until they close. A client whose certificate is revoked or whose CA is removed keeps any connection it already has: `server.idle_timeout_ms` closes it once it goes idle, but a connection kept busy stays open. Sessions cannot be resumed across a reload, and with client authentication they are never resumed (see [Session resumption](#session-resumption)), so every new handshake is verified against the new material.
