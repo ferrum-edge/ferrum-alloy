@@ -159,6 +159,24 @@ Alloy passes its own OTLP settings to the OpenTelemetry SDK programmatically, so
 | `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_TIMEOUT` (and `_TRACES_` variants) | No effect. Alloy always exports OTLP/HTTP protobuf with `otlp.timeout_ms`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SDK_DISABLED`, `OTEL_BSP_*` | No effect. Use `otlp.sampling_ratio`, `otlp.enabled`, and the `otlp.max_*` limits. |
 
+### Proxy variables
+
+Some of Alloy's outbound HTTP clients use the proxy that the environment names. `reqwest` reads these variables, also in lowercase when the uppercase name is not set:
+
+| Variable | Behavior |
+|---|---|
+| `HTTP_PROXY` | Proxy for `http` URLs. The proxy sees the whole request, headers included. |
+| `HTTPS_PROXY` | Proxy for `https` URLs, which stay encrypted from Alloy to the server. |
+| `ALL_PROXY` | Proxy for either scheme when its own variable is not set. |
+| `NO_PROXY` | Comma-separated destinations reached directly: a domain with its subdomains, an IP address, a network such as `10.0.0.0/8`, or `*` for all. Loopback destinations are not exempt unless they are listed. |
+
+| Client | Uses the proxy variables |
+|---|---|
+| OTLP export ([`[otlp]`](#otlp-feature-otel)) | Yes. With `HTTP_PROXY` or `ALL_PROXY` set, that includes a collector on the same host, such as the exporter default `http://localhost:4318/v1/traces`. Set `NO_PROXY=localhost,127.0.0.1` to reach it directly. |
+| `AlloyClient` ([`[http_client]`](#http_client-feature-http-client)) | Yes. |
+| JWKS fetches ([`[auth.jwt]`](#authjwt-feature-jwt)) | Only for an `https` JWKS URL. An `http` one is always fetched directly (see [security](security.md#jwt--jwks-feature-jwt)). |
+| `ferrum-alloy diagnose --url` and `--edge-admin-url` | No. |
+
 ## Reference
 
 Each section below shows a key, its default, and its meaning.
@@ -342,7 +360,7 @@ This is the layout tracing-subscriber's JSON formatter produces with flattened e
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Export traces over OTLP/HTTP protobuf. |
-| `endpoint` | see `OTEL_*` | Full traces URL. Must be `http(s)`, at most 2048 bytes, with no credentials in the URL. |
+| `endpoint` | see `OTEL_*` | Full traces URL. Must be `http(s)`, at most 2048 bytes, with no credentials in the URL. Reached through a proxy when the [proxy variables](#proxy-variables) name one, also on loopback. |
 | `timeout_ms` | `10000` | Per-request export timeout. Retries only start (and back off) within this budget, but an in-flight retry is not cancelled when the budget ends, so one export can take up to roughly twice as long; it is not a hard whole-export maximum. |
 | `max_export_retries` | `2` | Retries for retryable failures (exponential backoff). |
 | `sampling_ratio` | `1.0` | Root trace sampling. Accepted remote parents keep their own decision. |
@@ -492,6 +510,8 @@ An RSA JWK without `alg` verifies every `RS*` and `PS*` algorithm in `algorithms
 | `request_timeout_ms` | `10000` | Whole-request timeout. Must be greater than zero. |
 | `max_redirects` | `0` | Same-origin redirects only. Cross-origin redirects are never followed. |
 | `propagate_trace_context_to` | `[]` | Hosts (exact, or `.suffix`) that receive `traceparent` and the accepted `tracestate`. Caller-supplied trace headers are replaced, never forwarded. Credentials, cookies, and baggage are never forwarded automatically. |
+
+The client also uses the [proxy variables](#proxy-variables).
 
 ### `[diagnostics]` (feature `diagnostics`)
 
