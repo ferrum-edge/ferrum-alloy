@@ -296,6 +296,49 @@ scrape_configs:
 
 The credentials file holds the token and nothing else; point it at the same file the service reads through `FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE` (Alloy ignores a trailing CR/LF) and keep it readable only by the Prometheus service account. Without `management.tls` the management listener speaks plain HTTP, so scrape it over loopback or a trusted network, or configure `management.tls` and scrape over HTTPS; a non-loopback `management.bind` already requires the token. A scrape with no token, or a wrong one, gets `401` and counts against the endpoint rate-limit budget before any metrics handler runs. At most two scrapes are rendered at once; further ones wait. Each scrape reads all of its values first and then formats the request metrics in small steps, so a large registry does not hold up other requests.
 
+#### Metrics reference
+
+Every metric on `/metrics`, with its labels and their values. Those about requests and responses cover the application listener only. The `ferrum_alloy_management_rate_limit*` metrics are left out when `management.rate_limit.enabled` is `false`, and the `ferrum_alloy_diagnostics_*` metrics when the application installs no `DiagnosticsAuthorizer`.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `http_server_request_duration_seconds` | histogram | `http_request_method`, `http_route`, `http_response_status_code` | From Alloy's telemetry layer receiving the request until its response body was finalized. See [bucket bounds and label values](measurement-semantics.md#metric-bucket-bounds). |
+| `ferrum_alloy_server_time_to_headers_seconds` | histogram | `http_request_method`, `http_route`, `http_response_status_code` | From the same start until the response headers were produced. |
+| `http_server_active_requests` | gauge | none | Requests whose response is not finalized yet, streaming bodies included. |
+| `ferrum_alloy_metric_series` | gauge | none | Method, route, and status combinations the two histograms hold. At most 2000; further ones are counted together under the label value `__overflow__`. |
+| `ferrum_alloy_response_body_outcomes_total` | counter | `outcome`: `completed`, `error`, `cancelled`, `not_sent`, `upgraded`, `cancelled_before_headers`, `service_error` | How responses ended. See [body outcomes](measurement-semantics.md#body-outcomes). |
+| `ferrum_alloy_trace_context_decisions_total` | counter | `decision`: `accepted_remote`, `root`, `rerooted_untrusted`, `rerooted_invalid`, `ignored_by_policy` | What happened to the incoming `traceparent`: continued; absent; replaced because the peer is not trusted; replaced because it is invalid; ignored because `trace_context.accept_incoming` is `never`. |
+| `ferrum_alloy_request_id_decisions_total` | counter | `decision`: `accepted`, `generated`, `replaced_invalid`, `replaced_untrusted` | What happened to the incoming request id: kept; absent, so generated; replaced because it is invalid or repeated; replaced because `request_id.accept_incoming` does not keep this peer's. |
+| `ferrum_alloy_response_header_suppressions_total` | counter | `reason`: `shared_cacheable` | Responses sent without the request id echo or `Server-Timing` because a shared cache may store them (see [security](security.md#response-headers-and-caches)). |
+| `ferrum_alloy_telemetry_spans_exported_total` | counter | none | Spans the OTLP exporter delivered. |
+| `ferrum_alloy_telemetry_spans_lost_total` | counter | `reason`: `queue_full`, `byte_budget`, `export_failed`, `shutdown` | Spans lost before export (see [`[otlp]`](#otlp-feature-otel)). |
+| `ferrum_alloy_duplicate_instrumentation_total` | counter | none | Requests that met a second telemetry layer, which passed them through uncounted. Anything above zero means the layer is installed twice. |
+| `ferrum_alloy_active_connections` | gauge | `listener`: `app`, `management` | Connection slots in use. An upgraded connection keeps its slot until the application drops it. |
+| `ferrum_alloy_rejected_connections_total` | counter | `listener`: `app`, `management` | Connections closed at the connection limit. |
+| `ferrum_alloy_first_request_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed without a request head within `server.header_read_timeout_ms`. |
+| `ferrum_alloy_idle_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed with no request in flight for `server.idle_timeout_ms`. |
+| `ferrum_alloy_write_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because the client took no response data for `server.write_stall_timeout_ms`. |
+| `ferrum_alloy_body_read_stall_timeouts_total` | counter | `listener`: `app`, `management` | Connections closed because a request body made no progress for `server.body_read_stall_timeout_ms`. |
+| `ferrum_alloy_force_closed_connections_total` | counter | `listener`: `app`, `management` | Connections still open when `shutdown.drain_timeout_ms` ran out. |
+| `ferrum_alloy_force_closed_streams_total` | counter | `listener`: `app`, `management` | HTTP/2 stream tasks cancelled at that point. |
+| `ferrum_alloy_tls_handshake_failures_total` | counter | `listener`: `app`, `management` | TLS handshakes that failed or timed out. |
+| `ferrum_alloy_tls_reloads_total` | counter | `listener`: `app`, `management` | TLS reloads that put changed files into use. |
+| `ferrum_alloy_tls_reload_failures_total` | counter | `listener`: `app`, `management` | [TLS reloads](#tls-reload) that failed, counted once the same files fail twice in a row. The previous material keeps serving. |
+| `ferrum_alloy_tls_reload_stalls_total` | counter | `listener`: `app`, `management` | Times that the TLS files were still changing at three reloads in a row, so their new material was not used. |
+| `ferrum_alloy_tls_server_cert_not_after_timestamp_seconds` | gauge | `listener`: `app`, `management` | Expiry of the certificate in use, in Unix seconds. Only for a listener with TLS. |
+| `ferrum_alloy_tls_client_crl_next_update_timestamp_seconds` | gauge | `listener`: `app`, `management` | Earliest `nextUpdate` of the client CRLs in use, in Unix seconds. Only for a listener with CRLs that have one. |
+| `ferrum_alloy_management_rate_limited_total` | counter | `budget`: `probes`, `endpoints`; `scope`: `client`, `shared`, `global` | Management requests rejected by a [rate limit](#managementrate_limit). `global` occurs only with `endpoints`. |
+| `ferrum_alloy_management_rate_limit_clients` | gauge | `budget`: `probes`, `endpoints` | Clients tracked individually. |
+| `ferrum_alloy_management_rate_limit_untracked_probes_total` | counter | none | Probes served untracked because the probe client table was full. |
+| `ferrum_alloy_diagnostics_records` | gauge | none | Evidence records retained. |
+| `ferrum_alloy_diagnostics_bytes` | gauge | none | Their estimated size in bytes. |
+| `ferrum_alloy_diagnostics_stored_total` | counter | none | Records stored. |
+| `ferrum_alloy_diagnostics_evicted_total` | counter | `reason`: `count`, `bytes`, `request_id_limit`, `age` | Records evicted to stay within a bound. |
+| `ferrum_alloy_diagnostics_skipped_total` | counter | `reason`: `untagged`, `too_large`, `request_id_conflict`, `fair_share` | Finished requests whose evidence was not stored. |
+| `ferrum_alloy_diagnostics_resets_total` | counter | none | Times the store was emptied after a panic while it was locked. |
+| `ferrum_alloy_diagnostics_retrievals_total` | counter | `outcome`: `served`, `not_found` | Retrieval requests; denied ones count as `not_found`. |
+| `ferrum_alloy_diagnostics_authorizer_failures_total` | counter | `reason`: `timeout`, `panic` | Retrievals denied because the authorizer timed out or panicked. |
+
 ### `[health]`
 
 | Key | Default | Meaning |
