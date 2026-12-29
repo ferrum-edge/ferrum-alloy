@@ -138,8 +138,9 @@ pub struct ServerStats {
     /// Connections closed because a response waiting to be written got no
     /// data written for the write stall timeout.
     pub write_stall_timeouts: AtomicU64,
-    /// Connections closed because a handler waiting to read a request body
-    /// got no body data for the body read stall timeout.
+    /// Connections closed because they delivered no request body data for the
+    /// body read stall timeout while at least one handler was waiting to read
+    /// it.
     pub body_read_stall_timeouts: AtomicU64,
 }
 
