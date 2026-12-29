@@ -19,6 +19,9 @@ under the [stability policy](docs/release.md#stability-policy).
   to use `new --path` and `openapi export --project`.
 - The [stability policy](docs/release.md#stability-policy) now names the proxy
   and span limit variables, because it covers every documented variable.
+- The `# HELP` text of `ferrum_alloy_telemetry_spans_lost_total` no longer says
+  that every span was lost before export: a failed export and a stopped export
+  worker count too.
 
 ## [1.5.0] - 2026-12-29
 
