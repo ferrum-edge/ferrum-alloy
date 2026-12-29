@@ -59,7 +59,7 @@ rules or the catalog:
 | `not_applicable` | The phase did not happen. For example, a reused connection has no TLS handshake. |
 | `not_sampled` | The trace was not sampled. |
 | `export_pending` | Recorded but not yet exported. |
-| `dropped` | Lost (queue full, byte budget, export failure). It is also counted in `ferrum_alloy_telemetry_spans_lost_total`. |
+| `dropped` | The span was lost. Alloy counts its lost spans in `ferrum_alloy_telemetry_spans_lost_total` by `reason`: `queue_full`, `byte_budget`, `export_failed`, or `shutdown`. |
 | `unknown` | Nothing is known. |
 
 A missing span is `unknown`. It is never proof that the service was not reached or that a packet was lost.

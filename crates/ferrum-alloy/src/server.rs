@@ -135,8 +135,8 @@ pub struct ServerStats {
     /// HTTP/2 stream tasks (a request's handler and response body) still
     /// running at the end of the drain budget, then cancelled.
     pub force_closed_streams: AtomicU64,
-    /// Connections closed because a response waiting to be written got no
-    /// data written for the write stall timeout.
+    /// Connections closed because no response data was written for the write
+    /// stall timeout while some was waiting or a transport write was blocked.
     pub write_stall_timeouts: AtomicU64,
     /// Connections closed because they delivered no request body data for the
     /// body read stall timeout while at least one handler was waiting to read
