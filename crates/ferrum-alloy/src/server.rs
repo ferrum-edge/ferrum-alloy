@@ -112,7 +112,7 @@ pub struct ServerStats {
     pub tls_reloads: AtomicU64,
     /// TLS reloads whose files could not be read or failed validation, the
     /// same way as at the last failure, with no swap or unchanged result in
-    /// between; the previous material kept serving.
+    /// between, or that did not finish; the previous material kept serving.
     pub tls_reload_failures: AtomicU64,
     /// Streaks of TLS reloads whose files changed between the two reads
     /// three times, with no swap or unchanged result in between, counted
