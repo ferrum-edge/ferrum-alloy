@@ -123,8 +123,8 @@ The `type` of a framework error is `tag:ferrumedge.com,2026:alloy/problem/` foll
 | `invalid-query` | 400 | `Query`: the query string does not fit the type. |
 | `unauthorized` | 401 | JWT layer or management listener: the bearer token is missing or not valid, or there are several `Authorization` headers. Carries `WWW-Authenticate`. |
 | `forbidden` | 403 | JWT layer: the application's authorization hook refused a valid token. |
-| `gateway-required` | 403 | `edge.mode = "gateway_required"`: the request did not come from a trusted gateway. |
-| `route-not-found` | 404 | No route matches the path. Also every refused [diagnostic retrieval](#diagnostic-retrieval). |
+| `gateway-required` | 403 | `edge.mode = "gateway_required"`: the request has no verified gateway identity and its path is not an [exempt health path](#ferrum-edge-deployment-modes-feature-edge). |
+| `route-not-found` | 404 | No route matches the path, or a [diagnostic retrieval](#diagnostic-retrieval) was denied or found nothing. |
 | `method-not-allowed` | 405 | The route does not support the method. Carries `Allow`. |
 | `payload-too-large` | 413 | The body exceeds `server.request_body_limit_bytes`. When its declared length does, the member `limit_bytes` holds the limit. |
 | `unsupported-media-type` | 415 | `Json` or `ValidJson`: the `Content-Type` is not JSON. |
