@@ -241,26 +241,56 @@ async fn retrieval_is_served_off_loopback_over_the_loaded_management_tls() {
     let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
 }
 
-/// The label names and values of the samples of `family` in `text`. A
-/// histogram's `le` bounds and the labels taken from requests (`http_*`)
-/// count by name only.
+/// Label names, each with its values.
 #[cfg(feature = "diagnostics")]
-fn rendered_labels(text: &str, family: &str) -> std::collections::BTreeSet<String> {
-    let mut labels = std::collections::BTreeSet::new();
+type Labels = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+
+/// The labels of the samples of `family` in `text`. Labels taken from
+/// requests (`http_*`) have no fixed values, so theirs are left out. The `le`
+/// bound is left out too, once checked to be on the `_bucket` samples only.
+#[cfg(feature = "diagnostics")]
+fn rendered_labels(text: &str, family: &str) -> Labels {
+    let mut labels = Labels::new();
     for line in text.lines() {
         let Some((name, rest)) = line.split_once('{') else {
             continue;
         };
-        if name != family && name.strip_suffix("_count") != Some(family) {
+        let suffix = name.strip_prefix(family);
+        if !matches!(suffix, Some("" | "_bucket" | "_sum" | "_count")) {
             continue;
         }
         let (pairs, _) = rest.split_once('}').unwrap();
+        let mut le = false;
         for pair in pairs.split(',') {
             let (label, value) = pair.split_once('=').unwrap();
-            labels.insert(label.to_owned());
-            if !label.starts_with("http_") {
-                labels.insert(value.trim_matches('"').to_owned());
+            if label == "le" {
+                le = true;
+                continue;
             }
+            let values = labels.entry(label.to_owned()).or_default();
+            if !label.starts_with("http_") {
+                values.insert(value.trim_matches('"').to_owned());
+            }
+        }
+        assert_eq!(le, suffix == Some("_bucket"), "{line}");
+    }
+    labels
+}
+
+/// The labels in a cell of the metrics reference: `none`, names alone, or
+/// names each followed by a colon and its values, separated by semicolons.
+#[cfg(feature = "diagnostics")]
+fn documented_labels(cell: &str) -> Labels {
+    // Every second piece between backticks is a name or a value.
+    let quoted = |text: &str| -> Vec<String> {
+        let pieces = text.split('`').skip(1).step_by(2);
+        pieces.map(str::to_owned).collect()
+    };
+    let mut labels = Labels::new();
+    for part in cell.split("; ") {
+        let (names, values) = part.split_once(": ").unwrap_or((part, ""));
+        for name in quoted(names) {
+            labels.insert(name, quoted(values).into_iter().collect());
         }
     }
     labels
@@ -273,7 +303,7 @@ fn rendered_labels(text: &str, family: &str) -> std::collections::BTreeSet<Strin
 #[cfg(feature = "diagnostics")]
 #[tokio::test]
 async fn the_metrics_reference_lists_every_family_with_its_labels() {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use ferrum_alloy::config::ClientAuth;
     use ferrum_alloy::diagnostics::{DiagnosticsAccess, DiagnosticsRequest};
@@ -317,7 +347,7 @@ async fn the_metrics_reference_lists_every_family_with_its_labels() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     server.lifecycle.trigger_shutdown();
-    let served: BTreeMap<String, (String, BTreeSet<String>)> = metrics
+    let served: BTreeMap<String, (String, Labels)> = metrics
         .lines()
         .filter_map(|line| line.strip_prefix("# TYPE ")?.split_once(' '))
         .map(|(name, kind)| {
@@ -330,15 +360,13 @@ async fn the_metrics_reference_lists_every_family_with_its_labels() {
     let docs = std::fs::read_to_string(path).unwrap();
     let (_, section) = docs.split_once("\n#### Metrics reference\n").unwrap();
     let section = section.split("\n### ").next().unwrap();
-    let documented: BTreeMap<String, (String, BTreeSet<String>)> = section
+    let documented: BTreeMap<String, (String, Labels)> = section
         .lines()
         .filter(|line| line.starts_with("| `"))
         .map(|line| {
             let cells: Vec<&str> = line.split(" | ").collect();
             let name = cells[0].trim_start_matches("| ").trim_matches('`');
-            // Every second piece between backticks is a label or a value.
-            let labels = cells[2].split('`').skip(1).step_by(2);
-            let labels = labels.map(str::to_owned).collect();
+            let labels = documented_labels(cells[2]);
             (name.to_owned(), (cells[1].to_owned(), labels))
         })
         .collect();

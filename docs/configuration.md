@@ -298,7 +298,7 @@ The credentials file holds the token and nothing else; point it at the same file
 
 #### Metrics reference
 
-Every metric on `/metrics`, with its labels and their values. Those about requests and responses cover the application listener only. The `ferrum_alloy_management_rate_limit*` metrics are left out when `management.rate_limit.enabled` is `false`, and the `ferrum_alloy_diagnostics_*` metrics when the application installs no `DiagnosticsAuthorizer`.
+Every metric on `/metrics`, with its labels and their values. The `_bucket` samples of a histogram also carry `le`. The metrics about requests and responses cover the application listener only. The `ferrum_alloy_management_rate_limit*` metrics are left out when `management.rate_limit.enabled` is `false`, and the `ferrum_alloy_diagnostics_*` metrics when the application installs no `DiagnosticsAuthorizer`.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
