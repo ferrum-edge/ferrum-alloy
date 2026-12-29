@@ -55,6 +55,12 @@ The `jwt` starter's `alloy.toml` sets the JWKS lifetime explicitly, using the de
 
 The generated `Cargo.toml` follows the `main` branch by default. Use `--alloy-branch <name>` to select a branch, `--alloy-tag <name>` to select a tag, or `--alloy-rev <commit>` to select a 7–40 character hexadecimal commit ID. These options are mutually exclusive. Pin a commit for reproducible builds. Use `--alloy-path <checkout>/crates/ferrum-alloy` to use a local checkout.
 
+The project goes to `./<name>`. Use `--path` for another directory; the crate keeps its name, and the parent directory must exist:
+
+```bash
+ferrum-alloy new orders-api --path services/orders-api
+```
+
 `ferrum-alloy new` refuses non-empty or symlinked targets, validates the name (which cannot be that of a dependency or module the generated code uses, such as `serde-json`, or `auth` with `--with jwt`), never overwrites files, and downloads nothing. Cargo fetches dependencies when you build.
 
 ### By hand
@@ -181,8 +187,17 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
 1. Generate the gateway configuration from a service manifest, and review it:
 
    ```bash
-   ferrum-alloy edge export --manifest ferrum-service.toml --output edge.yaml
-   ferrum-edge validate -m file -c edge.yaml
+   ferrum-alloy edge export --manifest ferrum-service.toml --output edge.yaml &&
+     ferrum-edge validate -m file -c edge.yaml
+   ```
+
+   The export never overwrites an existing `edge.yaml` on its own: it fails (exit 3) and leaves the
+   file unchanged, and `&&` then skips validating that old file. After changing the manifest, replace
+   the file with `--force`:
+
+   ```bash
+   ferrum-alloy edge export --manifest ferrum-service.toml --output edge.yaml --force &&
+     ferrum-edge validate -m file -c edge.yaml
    ```
 
    Edge resource IDs are limited to 254 characters. Manifest validation checks
@@ -200,6 +215,8 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `tracestate` to the service, which trusts Edge's identity.
 
    Or write a GitForgeOps tree with `--format gitforgeops --output DIR`. Nothing is applied to a gateway.
+   `DIR` must be absent or empty, also with `--force`: write a changed manifest's tree to a new directory,
+   or remove the old tree first.
    Each resource is written to `resources/<namespace>/<kind>/<id>.yaml`. When that file name would exceed
    255 bytes (a derived ID such as `<proxy_id>-otel-tracing` can be 254 characters), it is shortened to the
    ID's leading part and a digest of the whole ID; the resource keeps its full ID.
@@ -218,6 +235,15 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    `auth.mode = "gateway"` and writes nothing. Use `"service"` when the
    service verifies credentials itself, or `"none"` and configure Edge
    authentication by hand.
+
+   `ferrum-alloy openapi export` runs the `openapi` binary of the project in the current directory, or
+   in the directory `--project` names. The other paths stay relative to the current directory. Each run
+   replaces the output file without asking, except with `--check`, which only compares it:
+
+   ```bash
+   ferrum-alloy openapi export --project services/orders-api \
+     --manifest services/orders-api/ferrum-service.toml --output services/orders-api/openapi.json
+   ```
 
    When exporting OpenAPI with `--manifest`, the document server URL uses the manifest's
    `api.public_path`, and every operation path is made relative to it. The export removes the
