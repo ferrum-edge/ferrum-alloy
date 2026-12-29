@@ -58,7 +58,8 @@ The generated `Cargo.toml` follows the `main` branch by default. Use `--alloy-br
 The project goes to `./<name>`. Use `--path` for another directory; the crate keeps its name, and the parent directory must exist:
 
 ```bash
-ferrum-alloy new orders-api --path services/orders-api
+mkdir -p services
+ferrum-alloy new orders-api --with openapi --path services/orders-api
 ```
 
 `ferrum-alloy new` refuses non-empty or symlinked targets, validates the name (which cannot be that of a dependency or module the generated code uses, such as `serde-json`, or `auth` with `--with jwt`), never overwrites files, and downloads nothing. Cargo fetches dependencies when you build.
@@ -236,9 +237,10 @@ If you terminate TLS yourself, insert `PeerInfo` with `TlsPeer::from_verified_le
    service verifies credentials itself, or `"none"` and configure Edge
    authentication by hand.
 
-   `ferrum-alloy openapi export` runs the `openapi` binary of the project in the current directory, or
-   in the directory `--project` names. The other paths stay relative to the current directory. Each run
-   replaces the output file without asking, except with `--check`, which only compares it:
+   `ferrum-alloy openapi export` runs the `openapi` binary of the project in the current directory.
+   `--project` names another directory and `--bin` another binary; `--input` reads the document from a
+   file and runs nothing. The other paths stay relative to the current directory. Each run replaces the
+   output file without asking, except with `--check`, which only compares it:
 
    ```bash
    ferrum-alloy openapi export --project services/orders-api \
