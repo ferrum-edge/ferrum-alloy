@@ -8,7 +8,7 @@ The [implementation ledger](implementation-status.md#release-candidate-tracker) 
 
 **Decision (owner, 2026-12-05): publish to crates.io.** This supersedes the Git-only decision below for every release after `v1.0.0`:
 
-- `ferrum-alloy-diagnostics`, `ferrum-alloy-telemetry`, `ferrum-alloy-edge`, `ferrum-alloy`, and `ferrum-alloy-cli` set `publish = true`; the examples keep the workspace's `publish = false`. A new member has that value only if it sets `publish.workspace = true`.
+- `ferrum-alloy-diagnostics`, `ferrum-alloy-telemetry`, `ferrum-alloy-edge`, `ferrum-alloy`, and `ferrum-alloy-cli` set `publish = true`; the examples keep the workspace's `publish = false`. A new member needs `publish.workspace = true` or its own `publish = false` to stay private; with no `publish` setting, Cargo allows publishing it.
 - Pushing a `vX.Y.Z` tag publishes them after the GitHub Release, from the `crates-io` job of `.github/workflows/release.yml` (see [step 7](#automated-github-release-workflow)), authenticated with the organization secret `CARGO_REGISTRY_TOKEN`. `v1.0.0` itself stays Git-only.
 - Git tags remain a supported way to depend on Alloy, and `ferrum-alloy new` still writes a git dependency by default.
 - Settled by this decision from the [deferred registry decisions](#deferred-registry-decisions): the registry (crates.io), the crate names (crates.io returned 404 for all five on 2026-12-05), the `ferrum-alloy` license expression, the `cargo deny` license exceptions, the package job flags, and the publisher. Still open: the trademark search and the product homepage; the owner chose to publish before settling them.
