@@ -208,5 +208,5 @@ Labels are method (the nine standard methods or `_OTHER`), route template, and s
 
 - `__unmatched__`: the router fallback ran.
 - `__not_routed__`: a response was produced before routing.
-- `0`: no response existed.
-- `__overflow__`: the series cap (default 2000) was reached.
+- `0`: no response existed, or the route is `__overflow__`.
+- `__overflow__`, as method and route: the series cap (default 2000) was reached.
