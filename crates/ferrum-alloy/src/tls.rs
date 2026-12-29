@@ -439,8 +439,8 @@ pub(crate) async fn reload_until(
 
 /// Counts and logs the outcome of one reload of `tls`. `logged` is the error
 /// last logged at error level: a failure that persists is counted at every
-/// interval, but logged at error level only when it starts or its error
-/// changes.
+/// interval, but logged at error level only when it is first counted or the
+/// counted error changes.
 fn record(outcome: Outcome, tls: &TlsServer, stats: &ServerStats, logged: &mut Option<String>) {
     match outcome {
         Outcome::Swapped => {
