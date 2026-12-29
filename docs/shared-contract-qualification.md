@@ -149,8 +149,8 @@ header entry changed; every vendored schema and fixture was byte-identical.
 
 For Alloy `v1.5.0`, the repository adopts signed
 [`contracts-edge-1.5.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.5.0)
-at `@@CONTRACTS_COMMIT@@` (SSH-signed tag object `@@CONTRACTS_TAG_OBJECT@@`)
-paired with Ferrum Edge `v1.5.0` (`@@EDGE_COMMIT@@`,
+at `80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1` (SSH-signed tag object `ae1ac3b3fc966cf6ee340bbf110e5a8ca898f1da`)
+paired with Ferrum Edge `v1.5.0` (`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`,
 baseline) and `v1.4.0` (previous), as recorded in
 [compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
 (the same 35 pinned files). Relative to `contracts-edge-1.4.0`, only the three

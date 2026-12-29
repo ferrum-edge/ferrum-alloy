@@ -10,8 +10,8 @@
   },
   "edge": {
     "release": "v1.5.0",
-    "source_commit": "@@EDGE_COMMIT@@",
-    "image": "ferrumedge/ferrum-edge@sha256:@@EDGE_IMAGE_DIGEST@@",
+    "source_commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
+    "image": "ferrumedge/ferrum-edge@sha256:12751507a8188894a3362439aa1eb3333bc90abddc6d4d5337608fe0fe34aa12",
     "mode": "file"
   },
   "edge_support": {
@@ -19,8 +19,8 @@
     "tested": [
       {
         "release": "v1.5.0",
-        "source_commit": "@@EDGE_COMMIT@@",
-        "image": "ferrumedge/ferrum-edge@sha256:@@EDGE_IMAGE_DIGEST@@"
+        "source_commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
+        "image": "ferrumedge/ferrum-edge@sha256:12751507a8188894a3362439aa1eb3333bc90abddc6d4d5337608fe0fe34aa12"
       },
       {
         "release": "v1.4.0",

@@ -473,7 +473,7 @@ fn ferrum_contracts_pin_matches_the_vendored_files() {
     let root = repo_root();
     let pin = pin();
     assert_eq!(pin.tag, "contracts-edge-1.5.0");
-    assert_eq!(pin.commit, "@@CONTRACTS_COMMIT@@");
+    assert_eq!(pin.commit, "80d0953bc4bc35a27a6a1c84fd8b2db7ae4cdce1");
     // The Edge release this pin targets is the contract baseline.
     assert_eq!(
         pin.edge_version.as_deref(),

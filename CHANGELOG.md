@@ -6,14 +6,14 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
-## [1.5.0] - @@RELEASE_DATE@@
+## [1.5.0] - 2026-12-29
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
 Git tag `v1.5.0` and on crates.io (the five library and CLI crates). Release
 notes: [docs/releases/v1.5.0.md](docs/releases/v1.5.0.md).
 
 - **Ferrum Edge support window.** Alloy `1.5.0` supports Ferrum Edge `v1.5.0`
-  (`@@EDGE_COMMIT@@`, the new contract baseline) and
+  (`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`, the new contract baseline) and
   `v1.4.0` (`51db83be5d135b3d0351914a5555d52622a98865`, the previous release),
   with the `contracts-edge-1.5.0` pin. `v1.3.0` leaves the window, and Ferrum
   Edge `0.x` stays unsupported.

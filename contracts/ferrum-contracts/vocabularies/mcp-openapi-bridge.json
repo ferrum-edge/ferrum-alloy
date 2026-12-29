@@ -8,7 +8,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/admin/api_specs/extractor.rs",
       "symbols": [
         "X_FERRUM_MCP_KEYS",
@@ -25,7 +25,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/plugins/mcp_openapi_bridge.rs",
       "symbols": [
         "MAX_BRIDGE_OPERATIONS",
@@ -46,7 +46,7 @@
     {
       "repo": "ferrum-edge/ferrum-edge",
       "ref": "v1.5.0",
-      "commit": "@@EDGE_COMMIT@@",
+      "commit": "bb0ac8d7ef7b4730503da236ac2ec4ede0a83366",
       "path": "src/proxy/headers.rs",
       "symbols": [
         "is_backend_request_strip_header",
