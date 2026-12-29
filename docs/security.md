@@ -107,10 +107,35 @@ The `openapi-ui` feature and `openapi.ui = true` serve Swagger UI at `openapi.ui
 
 ## Errors
 
-- Framework errors are RFC 9457 problems with stable `tag:` type URIs. `detail` is fixed text or parser output from the client's own input (control characters replaced with spaces, truncated to 256 bytes).
+- Framework errors are RFC 9457 problems with stable `tag:` type URIs, listed [below](#problem-types). `detail` is fixed text or parser output from the client's own input (control characters replaced with spaces, truncated to 256 bytes).
 - Panics become `500 internal`; the panic message goes to server logs only.
 - Database and JWKS errors are never returned to clients.
 - Application response bodies are never rewritten. Empty axum 404 responses and method-not-allowed responses from user and built-in routes become Problem Details; 405 responses retain Axum's `Allow` header.
+
+### Problem types
+
+The `type` of a framework error is `tag:ferrumedge.com,2026:alloy/problem/` followed by one of these names. It is an identifier, not a link. Match on `type` or the status; `title` and `detail` are for people. An application can return the same types through `ProblemKind`, or its own through `Problem::custom`.
+
+| Type | Status | Returned when |
+|---|---|---|
+| `malformed-json` | 400 | `Json` or `ValidJson`: the body is not valid JSON or could not be read. |
+| `invalid-path-parameters` | 400 | `Path`: a path parameter does not parse as its type. |
+| `invalid-query` | 400 | `Query`: the query string does not fit the type. |
+| `unauthorized` | 401 | JWT layer or management listener: the bearer token is missing or not valid, or there are several `Authorization` headers. Carries `WWW-Authenticate`. |
+| `forbidden` | 403 | JWT layer: the application's authorization hook refused a valid token. |
+| `gateway-required` | 403 | `edge.mode = "gateway_required"`: the request did not come from a trusted gateway. |
+| `route-not-found` | 404 | No route matches the path. Also every refused [diagnostic retrieval](#diagnostic-retrieval). |
+| `method-not-allowed` | 405 | The route does not support the method. Carries `Allow`. |
+| `payload-too-large` | 413 | The body exceeds `server.request_body_limit_bytes`. When its declared length does, the member `limit_bytes` holds the limit. |
+| `unsupported-media-type` | 415 | `Json` or `ValidJson`: the `Content-Type` is not JSON. |
+| `invalid-body` | 422 | `Json` or `ValidJson`: the body is valid JSON but does not fit the type. |
+| `validation-failed` | 422 | `ValidJson`: the value's `Validate` refused it. The member `errors` lists up to 64 failures, each with `field` and `message`. |
+| `rate-limited` | 429 | Management listener: a [rate limit](configuration.md#managementrate_limit) was exceeded. Carries `Retry-After`. |
+| `internal` | 500 | A handler panicked, a `Path` type does not match its route, or Alloy itself failed. |
+| `overloaded` | 503 | No slot under `server.max_in_flight_requests` became free in time. |
+| `request-timeout` | 503 | No response headers within `server.request_timeout_ms`. |
+| `auth-unavailable` | 503 | JWT layer: the signing keys could not be retrieved. |
+| `draining` | 503 | Reserved; Alloy does not return it. While draining, readiness answers `503` with `{"status":"draining"}`, which is not a problem. |
 
 ## Configuration and secrets
 
