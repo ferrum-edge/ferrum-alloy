@@ -231,8 +231,8 @@ pub struct Metrics {
     pub header_suppressions: LabeledCounter,
     /// Requests that passed through a second, duplicate telemetry layer.
     pub duplicate_instrumentation: AtomicU64,
-    /// Spans lost to a full queue, a failed export, or a stopped export
-    /// worker, by reason (OpenTelemetry export only).
+    /// Spans lost to a full queue, the byte budget, a failed export, or a
+    /// stopped export worker, by reason (OpenTelemetry export only).
     pub telemetry_spans_lost: LabeledCounter,
     /// Spans successfully exported.
     pub telemetry_spans_exported: AtomicU64,
@@ -427,7 +427,7 @@ impl Metrics {
             ),
             (
                 "ferrum_alloy_telemetry_spans_lost_total",
-                "Spans lost to a full queue, a failed export, or a stopped export worker, by reason.",
+                "Spans lost to a full queue, the byte budget, a failed export, or a stopped export worker, by reason.",
                 &self.telemetry_spans_lost,
                 "reason",
             ),
