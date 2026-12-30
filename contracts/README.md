@@ -34,8 +34,8 @@ plain text with `tag`, `commit` and `edge_version` lines, then one
 directory). The pairing test parses it strictly by line position and runs every
 required check (strict parse, headers, sorted unique rows, tree equality with
 no symbolic links, content hashes). The pin is `contracts-edge-1.6.0` at
-`@@CONTRACTS_COMMIT@@` (SSH-signed tag object
-`@@CONTRACTS_TAG_OBJECT@@`, 35 pinned files). Both shared v1
+`844e283df52724a5ca98255224d44b702e5bc9ac` (SSH-signed tag object
+`93ada44d275bd689083e06132b649b6a29be878a`, 35 pinned files). Both shared v1
 contracts are EXISTING/implemented; both the canonical provenance and Alloy's
 own copy (`diagnostics/diagnostic-report.v1.schema.json`) record
 `availability: released` (`v0.1.0`, `c949978d7e90be33bac6a16e23744bcdd4ee3924`)
@@ -77,7 +77,7 @@ capability. Never rewrite canonical-owned bytes or weaken full schema parity
 outside `$id`/`x-contract`. This adoption updates the pin and local metadata
 together. The current
 [contracts-edge-1.6.0 release](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.6.0)
-pins Ferrum Edge `v1.6.0` (`@@EDGE_COMMIT@@`) across 35
+pins Ferrum Edge `v1.6.0` (`2c97e5870c91b6bef1e553496b6722a6fdb5f832`) across 35
 vendored files: the two gateway vocabularies, the `mcp-openapi-bridge`
 vocabulary with its schema and four fixtures, the `diagnostic-ref`,
 `diagnostic-report`, and `service-manifest` v1 schemas, and the 24 shared
