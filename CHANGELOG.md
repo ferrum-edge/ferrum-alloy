@@ -6,11 +6,52 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.6.0] - @@RELEASE_DATE@@
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.6.0` and on crates.io (the five library and CLI crates). Release
+notes: [docs/releases/v1.6.0.md](docs/releases/v1.6.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.6.0` supports Ferrum Edge `v1.6.0`
+  (`@@EDGE_COMMIT@@`, the new contract baseline) and
+  `v1.5.0` (`bb0ac8d7ef7b4730503da236ac2ec4ede0a83366`, the previous release),
+  with the `contracts-edge-1.6.0` pin. `v1.4.0` leaves the window, and Ferrum
+  Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI option, configuration
+  key or wire contract is removed or deprecated in this release.
+
+### Upgrade notes
+
+`1.6.0` accepts every setting and document that `1.5.0` accepted. There are no
+new settings.
+
+- **Ferrum Edge `v1.4.0` is outside the support window.** Upgrade the gateway to `v1.6.0` or `v1.5.0`. Generated Edge
+  configuration names `v1.6.0` in its header comment; the generated resources are unchanged.
+- **Ferrum Edge `v1.6.0` refuses configuration that `v1.5.0` accepted.** This covers some mesh policies, Istio resources,
+  HTTPRoutes, FIPS settings and AI plugins. What `ferrum-alloy edge export` writes is not affected. If your gateway also
+  has other configuration, check it before you upgrade the gateway
+  ([Edge upgrade guide](https://github.com/ferrum-edge/ferrum-edge/blob/v1.6.0/docs/upgrade_guide.md#upgrading-to-160)).
+- **Request trailers behind Ferrum Edge `v1.6.0`.** Edge removes every request trailer whose name starts with
+  `x-forwarded-`; `v1.5.0` removed only three of these names. Alloy reads no request trailer. Rename such a trailer if
+  one of your handlers reads it. Request headers are not affected.
+- **From Ferrum Edge `v1.4.0`, back up the gateway's database first.** The upgrade runs the migration of `v1.5.0`, and
+  `v1.4.0` refuses to start on the migrated database. `v1.6.0` has no migration of its own, and gateways in `file` mode
+  have no database.
+
+### Changed
+
+- Moved the Ferrum Edge support window to `v1.6.0` and `v1.5.0` (above). The demo stack, the generated configuration
+  headers and `contract::EDGE_RELEASE` follow the new baseline. A static re-audit of `v1.5.0..v1.6.0` found no change to
+  any `X-Gateway-Error` token or meaning, error class, gateway header name, span attribute, request-ID grammar,
+  rejection phase or exported field ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Adopted `contracts-edge-1.6.0` across the same 35 pinned files. Only the three Edge vocabularies changed, in their Edge
+  provenance and version numbers, and the two gateway vocabularies in their `main_branch_delta` and one note each: on
+  request trailers (above), and that the error values are unchanged.
+
 ### Fixed
 
-- Documentation only; nothing changes at runtime. `docs/configuration.md` now
-  has a reference of every metric on `/metrics` with its type, labels and label
-  values, names the clients that use `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
+- Documentation. `docs/configuration.md` now has a reference of every metric on
+  `/metrics` with its type, labels and label values, names the clients that use `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
   and `NO_PROXY`, lists the `OTEL_SPAN_*_COUNT_LIMIT` variables that the
   OpenTelemetry SDK reads, says which limits refuse zero, and shows how to
   register an OpenAPI document. `docs/security.md` lists every Problem Details
@@ -21,7 +62,7 @@ under the [stability policy](docs/release.md#stability-policy).
   and span limit variables, because it covers every documented variable.
 - The `# HELP` text of `ferrum_alloy_telemetry_spans_lost_total` no longer says
   that every span was lost before export: a failed export and a stopped export
-  worker count too.
+  worker count too. The metric itself is unchanged.
 
 ## [1.5.0] - 2026-12-29
 
