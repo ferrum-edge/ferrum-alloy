@@ -32,8 +32,10 @@ new settings.
   has other configuration, check it before you upgrade the gateway
   ([Edge upgrade guide](https://github.com/ferrum-edge/ferrum-edge/blob/v1.6.0/docs/upgrade_guide.md#upgrading-to-160)).
 - **Request trailers behind Ferrum Edge `v1.6.0`.** Edge removes every request trailer whose name starts with
-  `x-forwarded-`; `v1.5.0` removed only three of these names. Alloy reads no request trailer. Rename such a trailer if
-  one of your handlers reads it. Request headers are not affected.
+  `x-forwarded-`, in any case and also with `_` instead of `-`; `v1.5.0` removed only three of these names. A gRPC-Web
+  request that Edge's `grpc_web` plugin translates is refused if it has such a trailer, and does not reach your service.
+  Alloy reads no request trailer. Rename such a trailer before you upgrade the gateway if a handler reads it or a
+  gRPC-Web client sends it. Request headers are not affected.
 - **From Ferrum Edge `v1.4.0`, back up the gateway's database first.** The upgrade runs the migration of `v1.5.0`, and
   `v1.4.0` refuses to start on the migrated database. `v1.6.0` has no migration of its own, and gateways in `file` mode
   have no database.
