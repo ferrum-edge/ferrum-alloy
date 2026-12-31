@@ -61,10 +61,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::iter::{Peekable, Rev};
 use std::net::SocketAddr;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::task::{Poll, ready};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::rejection::PathRejection;
@@ -1242,25 +1243,28 @@ async fn ask(authorizer: &dyn DiagnosticsAuthorizer, request: DiagnosticsRequest
     // Before the call, whose own work counts too.
     let deadline = tokio::time::Instant::now() + AUTHORIZER_TIMEOUT;
     let in_time = || tokio::time::Instant::now() <= deadline;
-    let answer = AssertUnwindSafe(async {
-        let mut future = authorizer.authorize(request);
-        // A timeout polls its future first, even after the deadline, and that
-        // poll could start new work.
+    let Ok(mut future) = catch_unwind(AssertUnwindSafe(|| authorizer.authorize(request))) else {
+        return Answer::Failed(AuthorizerFailure::Panic);
+    };
+    // Nothing can interrupt an authorizer that blocks the thread, and a timeout
+    // polls its future first, however late it is. So each poll checks the time
+    // before, since it could start new work, and right after the answer.
+    let polled = std::future::poll_fn(|cx| {
         if !in_time() {
-            return None;
+            return Poll::Ready(None);
         }
-        // By reference: the future is dropped after the time is taken, and
-        // still where a panic of its destructor is caught.
-        let access = tokio::time::timeout_at(deadline, &mut future).await.ok()?;
-        // Nothing can interrupt an authorizer that blocks the thread, and an
-        // answer given in the poll that overran the deadline is not refused by
-        // the timer.
-        in_time().then_some(access)
+        let access = ready!(future.as_mut().poll(cx));
+        Poll::Ready(in_time().then_some(access))
     });
-    match answer.catch_unwind().await {
-        Ok(Some(access)) => Answer::Access(access),
-        Ok(None) => Answer::Failed(AuthorizerFailure::Timeout),
-        Err(_) => Answer::Failed(AuthorizerFailure::Panic),
+    let polled = AssertUnwindSafe(polled).catch_unwind();
+    let answer = tokio::time::timeout_at(deadline, polled).await;
+    // On its own: a destructor that panics while a panic of the poll unwinds
+    // would abort the process.
+    let dropped = catch_unwind(AssertUnwindSafe(|| drop(future)));
+    match (answer, dropped) {
+        (Ok(Err(_)), _) | (_, Err(_)) => Answer::Failed(AuthorizerFailure::Panic),
+        (Ok(Ok(Some(access))), Ok(())) => Answer::Access(access),
+        (Ok(Ok(None)) | Err(_), Ok(())) => Answer::Failed(AuthorizerFailure::Timeout),
     }
 }
 
@@ -1678,8 +1682,6 @@ fn operation_observations(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use std::panic::catch_unwind;
-
     use ferrum_alloy_diagnostics::model::Confidence;
     use ferrum_alloy_diagnostics::parse::{Limits, parse_offline};
     use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
@@ -1766,7 +1768,7 @@ mod tests {
         fn poll(
             mut self: Pin<&mut Self>,
             cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<DiagnosticsAccess> {
+        ) -> Poll<DiagnosticsAccess> {
             self.0.as_mut().poll(cx)
         }
     }
@@ -1777,8 +1779,8 @@ mod tests {
         }
     }
 
-    /// A future returned after the deadline is not polled at all, since that
-    /// could start work that outlives the refusal. The time a destructor takes
+    /// An authorizer is not polled after the deadline, not even the first time,
+    /// since that could start work that outlives the refusal. The time a destructor takes
     /// is not the authorizer's answer time, and its panic is a counted failure
     /// like any other, not a `500`.
     #[tokio::test(start_paused = true)]
@@ -1806,6 +1808,30 @@ mod tests {
         };
         let answer = ask(&panicking_drop, request()).await;
         assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Panic)));
+
+        // Dropped during the unwinding of the first panic, this would abort.
+        let panicking_twice = |_: DiagnosticsRequest| {
+            WithDrop(Box::pin(async { panic!("polled") }), || panic!("dropped"))
+        };
+        let answer = ask(&panicking_twice, request()).await;
+        assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Panic)));
+
+        // Woken only after the deadline, an authorizer does not go on.
+        let resumed = |_: DiagnosticsRequest| {
+            let mut polled = false;
+            std::future::poll_fn(move |_| {
+                assert!(!polled, "polled again after the deadline");
+                polled = true;
+                Poll::Pending
+            })
+        };
+        let mut asked = Box::pin(ask(&resumed, request()));
+        assert!(futures_util::poll!(&mut asked).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(matches!(
+            asked.await,
+            Answer::Failed(AuthorizerFailure::Timeout)
+        ));
     }
 
     fn settings(max_records: usize, max_bytes: usize) -> DiagnosticsSettings {
