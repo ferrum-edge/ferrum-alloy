@@ -6,6 +6,51 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-31
+
+Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated
+Git tag `v1.7.0` and on crates.io (the five library and CLI crates). Release
+notes: [docs/releases/v1.7.0.md](docs/releases/v1.7.0.md).
+
+- **Ferrum Edge support window.** Alloy `1.7.0` supports Ferrum Edge `v1.7.0`
+  (`4b510626b22ca87b3625f7d3db5a550a617899a8`, the new contract baseline) and
+  `v1.6.0` (`2c97e5870c91b6bef1e553496b6722a6fdb5f832`, the previous release),
+  with the `contracts-edge-1.7.0` pin. `v1.5.0` leaves the window, and Ferrum
+  Edge `0.x` stays unsupported.
+- **MSRV** is unchanged at Rust 1.94. No public API, CLI option, configuration
+  key or wire contract is removed or deprecated in this release.
+
+### Upgrade notes
+
+`1.7.0` accepts every setting and document that `1.6.0` accepted. There are no
+new settings. The first two notes are for services, the others for gateways.
+
+- **A `DiagnosticsAuthorizer` that blocks its thread.** If it needs more than 5 seconds from the call to its answer, the
+  diagnostics request is now refused with `404`, also when the answer is a grant. Move blocking work to
+  `tokio::task::spawn_blocking`. Services without the `diagnostics` feature are not affected.
+- **Clients that compare cut problem text.** A `detail`, or a `field` or `message` of a validation error, that Alloy cuts
+  is now a few bytes shorter. Compare the `type`, which is stable, instead of the text.
+- **Ferrum Edge `v1.5.0` is outside the support window.** Upgrade the gateway to `v1.7.0` or `v1.6.0`. Generated Edge
+  configuration names `v1.7.0` in its header comment; the generated resources are unchanged.
+- **Ferrum Edge `v1.7.0` fixes a vulnerability.** In `v1.6.0` and earlier, one AI request can use up the memory of a
+  gateway that has a route with `ai_semantic_cache`, or with `ai_semantic_firewall` and request inspection
+  ([GHSA-7qw3-mh9h-85g8](https://github.com/ferrum-edge/ferrum-edge/security/advisories/GHSA-7qw3-mh9h-85g8)). Upgrade
+  such a gateway to `v1.7.0`. `ferrum-alloy edge export` writes neither plugin.
+- **The AI plugins of Ferrum Edge `v1.7.0` read more text.** They can refuse AI requests and answers that `v1.6.0` let
+  through, and `ai_semantic_firewall` sends more text to its embedding provider. If your gateway uses AI plugins, read the
+  [Edge upgrade guide](https://github.com/ferrum-edge/ferrum-edge/blob/v1.7.0/docs/upgrade_guide.md#upgrading-to-170)
+  before you upgrade it. `edge export` writes no AI plugin.
+- **From Ferrum Edge `v1.5.0` or earlier**, the gateway notes of [Alloy `1.6.0`](#160---2026-12-30) apply too: refused
+  configuration, removed request trailers and, from `v1.4.0` or earlier, a database migration.
+
+### Changed
+
+- Moved the Ferrum Edge support window to `v1.7.0` and `v1.6.0` (above). The demo stack, the generated configuration
+  headers and `contract::EDGE_RELEASE` follow the new baseline. A static re-audit of `v1.6.0..v1.7.0` found that only AI
+  plugins changed, and nothing that Alloy relies on ([inventory](docs/edge-contract-inventory.md#revisions-inspected)).
+- Adopted `contracts-edge-1.7.0` across the same 35 pinned files. Only the three Edge vocabularies changed, in their Edge
+  provenance and version numbers, and the two gateway vocabularies in their `main_branch_delta`.
+
 ### Fixed
 
 - **Late answers of a diagnostics authorizer.** A `DiagnosticsAuthorizer` that blocked its thread, in the call or while
@@ -13,7 +58,8 @@ under the [stability policy](docs/release.md#stability-policy).
   The 5 seconds now run from the call to the answer, and a later answer gets the uniform `404` and counts as
   `ferrum_alloy_diagnostics_authorizer_failures_total{reason="timeout"}`. Alloy cannot interrupt an authorizer that
   blocks its thread. If yours does blocking work, move it to `tokio::task::spawn_blocking`
-  ([security](docs/security.md#diagnostic-retrieval)).
+  ([security](docs/security.md#diagnostic-retrieval)). A panic while the authorizer's future is dropped now denies and
+  is counted too, like any other panic of the authorizer.
 - **Length of sanitized problem text.** `detail`, and the `field` and `message` of validation errors, could be up to 259
   bytes when a long text was cut, because the ellipsis was added after the documented 256. They now have at most 256
   bytes, so a cut text keeps slightly less of the input. A client that compares the exact cut text must be updated.
