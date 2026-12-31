@@ -232,7 +232,7 @@ const LOCAL_SCHEMA: &str = "contracts/diagnostics/diagnostic-report.v1.schema.js
 const FINDING_FIXTURES: &str = "contracts/ferrum-contracts/fixtures/diagnostic-finding/valid/";
 
 /// The release-specific `X-Gateway-Error` meanings pinned in
-/// `contracts-edge-1.6.0`. They are
+/// `contracts-edge-1.7.0`. They are
 /// recorded here only to detect drift and are never rendered: rule
 /// `alloy.r007` renders the version-neutral explanations in
 /// `catalog::EDGE_GATEWAY_ERROR_TOKENS`, which must never narrow a token's
@@ -472,8 +472,8 @@ fn finding_fixtures() -> Vec<String> {
 fn ferrum_contracts_pin_matches_the_vendored_files() {
     let root = repo_root();
     let pin = pin();
-    assert_eq!(pin.tag, "contracts-edge-1.6.0");
-    assert_eq!(pin.commit, "844e283df52724a5ca98255224d44b702e5bc9ac");
+    assert_eq!(pin.tag, "contracts-edge-1.7.0");
+    assert_eq!(pin.commit, "bdc4689f733ce70b4fcd4c60344712774216f67e");
     // The Edge release this pin targets is the contract baseline.
     assert_eq!(
         pin.edge_version.as_deref(),

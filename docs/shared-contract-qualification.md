@@ -159,22 +159,34 @@ token meaning, `ErrorClass` value or meaning, `x-ferrum-mcp` admission constant,
 or gateway header entry changed; every vendored schema and fixture was
 byte-identical.
 
-For Alloy `v1.6.0`, the repository adopts signed
+For Alloy `v1.6.0`, the repository adopted signed
 [`contracts-edge-1.6.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.6.0)
 at `844e283df52724a5ca98255224d44b702e5bc9ac` (SSH-signed tag object `93ada44d275bd689083e06132b649b6a29be878a`)
 paired with Ferrum Edge `v1.6.0` (`2c97e5870c91b6bef1e553496b6722a6fdb5f832`,
-baseline) and `v1.5.0` (previous), as recorded in
-[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+baseline) and `v1.5.0` (previous)
 (the same 35 pinned files). Relative to `contracts-edge-1.5.0`, only the three
-vocabularies change, in their Edge provenance and `edge_release`, and the two
+vocabularies changed, in their Edge provenance and `edge_release`, and the two
 gateway vocabularies in their `main_branch_delta` and one provenance note each.
 The note in `gateway-headers.json` says that request trailers now lose the whole
 `x-forwarded-*` namespace; Alloy reads no request trailer, so nothing in it
 follows. The note in `gateway-errors.json` says that its values are unchanged.
 No `X-Gateway-Error` token, token meaning, `ErrorClass` value or meaning,
 `x-ferrum-mcp` admission constant, or gateway header name, role or direction
-changed; every vendored schema and fixture is byte-identical, and the local
-report `x-contract` `contracts_tag`/`contracts_commit` name the new pin.
+changed; every vendored schema and fixture was byte-identical.
+
+For Alloy `v1.7.0`, the repository adopts signed
+[`contracts-edge-1.7.0`](https://github.com/ferrum-edge/ferrum-contracts/releases/tag/contracts-edge-1.7.0)
+at `bdc4689f733ce70b4fcd4c60344712774216f67e` (SSH-signed tag object `f452b5924887682f7b785e323c50ad77a67049a3`)
+paired with Ferrum Edge `v1.7.0` (`4b510626b22ca87b3625f7d3db5a550a617899a8`,
+baseline) and `v1.6.0` (previous), as recorded in
+[compatibility.json](compatibility.json) and `contracts/ferrum-contracts/PIN`
+(the same 35 pinned files). Relative to `contracts-edge-1.6.0`, only the three
+vocabularies change, in their Edge provenance and `edge_release`, and the two
+gateway vocabularies in their `main_branch_delta`. No `X-Gateway-Error` token,
+token meaning, `ErrorClass` value or meaning, `x-ferrum-mcp` admission constant,
+or gateway header name, role or direction changed; every vendored schema and
+fixture is byte-identical, and the local report `x-contract`
+`contracts_tag`/`contracts_commit` name the new pin.
 
 ## v0.9.12 adoption (2026-10-05, historical)
 
