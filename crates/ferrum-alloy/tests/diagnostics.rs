@@ -21,7 +21,7 @@ use axum::extract::Path;
 use axum::routing::get;
 use ferrum_alloy::config::AlloyConfig;
 use ferrum_alloy::diagnostics::{
-    DiagnosticsAccess, DiagnosticsAuthorizer, DiagnosticsRequest, TenantTag,
+    AUTHORIZER_TIMEOUT, DiagnosticsAccess, DiagnosticsAuthorizer, DiagnosticsRequest, TenantTag,
 };
 use ferrum_alloy::telemetry::{AcceptPolicy, PeerInfo, RequestContext};
 use ferrum_alloy::{AlloyApp, AlloyParts, TelemetryInit};
@@ -634,6 +634,37 @@ async fn a_panicking_authorizer_denies_like_any_refusal() {
     assert_eq!(metric(&text, timeouts), 0);
     let not_found = r#"ferrum_alloy_diagnostics_retrievals_total{outcome="not_found"}"#;
     assert_eq!(metric(&text, not_found), 4);
+}
+
+/// An authorizer that never answers is a failed one: the request gets the
+/// uniform `404` at the timeout instead of holding its connection.
+#[tokio::test(start_paused = true)]
+async fn an_authorizer_that_never_answers_denies_at_the_timeout() {
+    let parts = parts_with(
+        |request: DiagnosticsRequest| async move {
+            if request.bearer_token() == Some("hang") {
+                std::future::pending::<()>().await;
+            }
+            authorize(request).await
+        },
+        settings(),
+    );
+    order(&parts, "tenant-a", "req-a-1").await;
+    let denied = retrieve(&parts, "req-a-1", None).await;
+    assert_not_found(&denied);
+
+    let started = tokio::time::Instant::now();
+    let reply = retrieve(&parts, "req-a-1", Some("hang")).await;
+    assert_eq!(started.elapsed().as_secs(), AUTHORIZER_TIMEOUT.as_secs());
+    assert_not_found(&reply);
+    assert_eq!(reply.body, denied.body);
+    assert_eq!(reply.headers, denied.headers);
+
+    let text = metrics(&parts).await;
+    let timeouts = r#"ferrum_alloy_diagnostics_authorizer_failures_total{reason="timeout"}"#;
+    assert_eq!(metric(&text, timeouts), 1);
+    let panics = r#"ferrum_alloy_diagnostics_authorizer_failures_total{reason="panic"}"#;
+    assert_eq!(metric(&text, panics), 0);
 }
 
 #[tokio::test]

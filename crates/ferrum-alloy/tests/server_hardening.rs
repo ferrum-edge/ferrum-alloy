@@ -1854,6 +1854,38 @@ mod tls {
         stalled_handshake_at_shutdown(30_000).await;
     }
 
+    /// A client that never starts its handshake is closed at the handshake
+    /// timeout, counted, and cannot keep the only connection slot.
+    #[tokio::test]
+    async fn a_stalled_handshake_is_closed_at_its_timeout_and_releases_its_slot() {
+        let mut tls = tls_listener(2_000);
+        tls.config.server.max_connections = 1;
+        let settings = tls.config.server.tls.as_mut().unwrap();
+        settings.handshake_timeout_ms = 1_000;
+        let server = support::start(AlloyApp::new("hardening").router(router()), tls.config).await;
+        let mut stalled = TcpStream::connect(server.addr).await.unwrap();
+        assert!(
+            closed_by_server(&mut stalled).await,
+            "a connection that never starts its handshake is closed"
+        );
+        let failures = &server.stats.tls_handshake_failures;
+        counted(failures).await;
+        assert_eq!(failures.load(Ordering::Relaxed), 1);
+        let unsent = &server.stats.first_request_timeouts;
+        assert_eq!(unsent.load(Ordering::Relaxed), 0, "not the header timeout");
+        let client = pki::client_config(&tls.ca, None);
+        let deadline = Instant::now() + WITHIN;
+        loop {
+            if let Some(status) = tls_get(server.addr, &client).await {
+                assert_eq!(status, StatusCode::OK);
+                break;
+            }
+            assert!(Instant::now() < deadline, "the TLS listener serves again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        server.shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn a_tls_connection_without_a_request_is_closed_and_releases_its_slot() {
         let mut tls = tls_listener(2_000);

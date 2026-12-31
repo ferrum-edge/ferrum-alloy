@@ -427,6 +427,22 @@ async fn client_address_repeats_edges_forwarded_for_resolution() {
             Some("203.0.113.7"),
             Some("10.0.0.5"),
         ),
+        // Edge's own hop may be a bracketed IPv6 literal; half a pair of
+        // brackets is malformed and names nobody.
+        (
+            "bracketed v6 peer",
+            &[][..],
+            vec!["203.0.113.7, [2001:db8::5]"],
+            Some("2001:db8::5"),
+            Some("2001:db8::5"),
+        ),
+        (
+            "unclosed bracket",
+            &[][..],
+            vec!["203.0.113.7, [2001:db8::5"],
+            None,
+            None,
+        ),
         // A native IPv4 address never matches an IPv6 rule.
         (
             "v6 rule, v4 lb",

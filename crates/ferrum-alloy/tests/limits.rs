@@ -29,6 +29,7 @@ use http_body_util::BodyExt;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use support::{config, raw, start};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tower::{Layer, Service, ServiceExt, service_fn};
 
 const LIMIT: u64 = 32;
@@ -406,4 +407,83 @@ async fn disabled_limits_pass_requests_through() {
         deadline.oneshot(request()).await.unwrap().status(),
         StatusCode::OK
     );
+}
+
+/// An [`AdmissionLayer`] with one permit around a handler that counts its
+/// calls. `/held` then waits for `release`; `/panic` panics.
+fn admitted(wait: Duration, release: &Arc<Notify>) -> (Admission<Handler>, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (release, counted) = (Arc::clone(release), Arc::clone(&calls));
+    let handler: Handler =
+        tower::util::BoxCloneService::new(service_fn(move |request: Request<Body>| {
+            let (release, counted) = (Arc::clone(&release), Arc::clone(&counted));
+            async move {
+                counted.fetch_add(1, Ordering::Relaxed);
+                match request.uri().path() {
+                    "/held" => release.notified().await,
+                    "/panic" => panic!("handler bug"),
+                    _ => {}
+                }
+                Ok::<_, Infallible>(Response::new(Body::empty()))
+            }
+        }));
+    (AdmissionLayer::new(1, wait).layer(handler), calls)
+}
+
+type Handler = tower::util::BoxCloneService<Request<Body>, Response, Infallible>;
+
+/// A request that finds no permit waits for one up to the wait timeout, and
+/// is refused only then, without its handler running.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_request_is_admitted_when_a_permit_frees_and_refused_when_none_does() {
+    let wait = Duration::from_secs(10);
+    let release = Arc::new(Notify::new());
+    let (mut service, calls) = admitted(wait, &release);
+    let get = |path: &str| Request::get(path).body(Body::empty()).unwrap();
+
+    let mut held = service.call(get("/held"));
+    assert!(futures_util::poll!(&mut held).is_pending());
+    let started = tokio::time::Instant::now();
+    let refused = service.call(get("/")).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = refused.into_body().collect().await.unwrap().to_bytes();
+    let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        problem["type"],
+        "tag:ferrumedge.com,2026:alloy/problem/overloaded"
+    );
+    assert_eq!(started.elapsed().as_secs(), wait.as_secs());
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "only the held request");
+
+    let started = tokio::time::Instant::now();
+    let waiting = tokio::spawn(service.call(get("/")));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!waiting.is_finished(), "no permit yet");
+    release.notify_one();
+    assert_eq!(held.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(waiting.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert_eq!(started.elapsed().as_secs(), 3, "admitted when released");
+}
+
+/// Permits leaked by handlers that panic or whose caller goes away would add
+/// up until every request is refused.
+#[tokio::test]
+async fn a_permit_is_released_by_a_panic_and_by_a_cancelled_request() {
+    let release = Arc::new(Notify::new());
+    let (mut service, calls) = admitted(Duration::ZERO, &release);
+    let get = |path: &str| Request::get(path).body(Body::empty()).unwrap();
+
+    let panicked = tokio::spawn(service.call(get("/panic"))).await;
+    assert!(panicked.unwrap_err().is_panic());
+    let next = service.call(get("/")).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK, "after a panic");
+
+    let mut held = service.call(get("/held"));
+    assert!(futures_util::poll!(&mut held).is_pending());
+    assert_eq!(calls.load(Ordering::Relaxed), 3, "the handler is running");
+    let refused = service.call(get("/")).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(held);
+    let next = service.call(get("/")).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK, "after a cancelled request");
 }

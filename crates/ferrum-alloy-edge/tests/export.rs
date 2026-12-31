@@ -762,6 +762,61 @@ fn invalid_manifests_are_rejected_with_every_problem_listed() {
     );
 }
 
+/// Values the other cases leave out, each refused on its own: exported, Edge
+/// would refuse them or run with another policy than the manifest states.
+#[test]
+fn each_invalid_manifest_value_is_rejected_on_its_own() {
+    type Mutate = fn(&mut ServiceManifest);
+    let rows: [(Mutate, &str); 10] = [
+        (|m| m.schema = "ferrum.other".into(), "schema must be"),
+        (
+            |m| m.gateway.proxy_id = Some("orders/api".into()),
+            "gateway.proxy_id must match",
+        ),
+        (
+            |m| m.gateway.namespace = "../other".into(),
+            "gateway.namespace is invalid",
+        ),
+        (
+            |m| m.health.as_mut().unwrap().path = "readyz".into(),
+            "health.path must be a literal absolute path",
+        ),
+        (
+            |m| m.health.as_mut().unwrap().interval_seconds = 0,
+            "health interval and timeout must be greater than zero",
+        ),
+        (
+            |m| m.timeouts.connect_ms = 0,
+            "timeouts.connect_ms and write_ms must be greater than zero",
+        ),
+        (
+            |m| m.gateway.otel_root_sampling_ratio = Some(1.5),
+            "gateway.otel_root_sampling_ratio must be within",
+        ),
+        (
+            |m| m.gateway.otel_root_sampling_ratio = Some(f64::NAN),
+            "gateway.otel_root_sampling_ratio must be within",
+        ),
+        (
+            |m| m.auth.mode = Some("Service".into()),
+            "auth.mode must be none, gateway, or service",
+        ),
+        (
+            |m| m.auth.mode = Some(String::new()),
+            "auth.mode must be none, gateway, or service",
+        ),
+    ];
+    let valid = manifest();
+    valid.validate().unwrap();
+    for (mutate, expected) in rows {
+        let mut manifest = valid.clone();
+        mutate(&mut manifest);
+        let error = manifest.validate().unwrap_err();
+        assert_eq!(error.0.len(), 1, "{expected}: {error}");
+        assert!(error.0[0].contains(expected), "{error}");
+    }
+}
+
 /// Characters YAML parsers refuse or fold in a double-quoted scalar are
 /// written as `\u` escapes, so Edge loads the document and reads back the
 /// exact string (#319: an accepted `gateway.otel_endpoint` may carry one).

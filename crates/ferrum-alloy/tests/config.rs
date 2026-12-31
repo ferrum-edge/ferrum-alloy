@@ -1237,6 +1237,137 @@ fn unsafe_combinations_fail_validation() {
     );
 }
 
+/// Settings that parse but cannot work, or would switch a protection off
+/// without a word, are refused before anything binds.
+#[test]
+fn settings_that_cannot_take_effect_fail_validation() {
+    let check = |features: &[&str], mutate: &dyn Fn(&mut AlloyConfig), expect: &str| {
+        let mut config = AlloyConfig::default();
+        mutate(&mut config);
+        let error = config.validate(features).unwrap_err().to_string();
+        assert!(error.contains(expect), "expected {expect:?} in {error}");
+    };
+    // Client certificates would never be asked for.
+    check(
+        &["tls"],
+        &|c| {
+            let mut tls = TlsSettings::new("server.pem", "server.key");
+            tls.client_ca_path = Some("clients.pem".into());
+            c.server.tls = Some(tls);
+        },
+        "server.tls.client_ca_path is set but client_auth is none",
+    );
+    check(
+        &["tls"],
+        &|c| {
+            let mut tls = TlsSettings::new("server.pem", "server.key");
+            tls.handshake_timeout_ms = MAX_TIMEOUT_MS + 1;
+            c.server.tls = Some(tls);
+        },
+        "server.tls.handshake_timeout_ms must not exceed 24 hours",
+    );
+    check(
+        &[],
+        &|c| c.server.max_header_bytes = 8_191,
+        "server.max_header_bytes must be at least 8192",
+    );
+    // One path cannot answer both probes.
+    check(
+        &[],
+        &|c| c.health.readiness_path = c.health.liveness_path.clone(),
+        "health.liveness_path and health.readiness_path must differ",
+    );
+    for ratio in [-0.1, 1.1, f64::NAN] {
+        check(
+            &[],
+            &|c| c.otlp.sampling_ratio = ratio,
+            "otlp.sampling_ratio must be within 0.0..=1.0",
+        );
+    }
+    check(
+        &["cors"],
+        &|c| c.cors.enabled = true,
+        "cors.allowed_origins must list origins when CORS is enabled",
+    );
+    check(
+        &[],
+        &|c| c.compression.enabled = true,
+        "the `compression` feature is not enabled",
+    );
+    for (min, max) in [(0, 0), (6, 5)] {
+        check(
+            &[],
+            &|c| {
+                c.database.min_connections = min;
+                c.database.max_connections = max;
+            },
+            "database pool sizes are invalid",
+        );
+    }
+}
+
+/// A JWT policy that names no issuer, audience, algorithm, or key source, or
+/// that names an algorithm anybody could sign with, verifies nothing.
+#[test]
+fn jwt_policies_that_verify_nothing_fail_validation() {
+    let check = |mutate: &dyn Fn(&mut JwtSettings), expect: &str| {
+        let mut jwt = JwtSettings::new("https://issuer.test", vec!["orders-api".into()]);
+        jwt.jwks_url = Some("https://idp.example.com/jwks".into());
+        let mut config = AlloyConfig::default();
+        config.auth.jwt = Some(jwt.clone());
+        config.validate(&["jwt"]).unwrap();
+        mutate(&mut jwt);
+        config.auth.jwt = Some(jwt);
+        let error = config.validate(&["jwt"]).unwrap_err().to_string();
+        assert!(error.contains(expect), "expected {expect:?} in {error}");
+    };
+    let identity = "auth.jwt requires issuer and at least one audience";
+    check(&|jwt| jwt.issuer = String::new(), identity);
+    check(&|jwt| jwt.audiences = Vec::new(), identity);
+    check(
+        &|jwt| jwt.algorithms = Vec::new(),
+        "auth.jwt.algorithms must not be empty",
+    );
+    for algorithm in ["none", "HS256", "es256", ""] {
+        check(
+            &|jwt| jwt.algorithms = vec!["ES256".into(), algorithm.into()],
+            &format!("{algorithm:?}"),
+        );
+    }
+    check(&|jwt| jwt.jwks_url = None, "auth.jwt.jwks_url is required");
+}
+
+/// A value that is not UTF-8 is refused by the name of its variable, never
+/// replaced or quoted.
+#[cfg(unix)]
+#[test]
+fn values_that_are_not_utf8_are_refused_without_being_quoted() {
+    use std::os::unix::ffi::OsStringExt;
+    let secret = || b"sentinel-secret-\xff-0123456789abcdef".to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("token");
+    std::fs::write(&path, secret()).unwrap();
+    for (name, value, expected) in [
+        (
+            "FERRUM_ALLOY_MANAGEMENT_TOKEN",
+            OsString::from_vec(secret()),
+            "value is not valid UTF-8",
+        ),
+        (
+            "FERRUM_ALLOY_MANAGEMENT_TOKEN_FILE",
+            path.into_os_string(),
+            "cannot read secret file: not valid UTF-8",
+        ),
+    ] {
+        let vars = vec![(OsString::from(name), value)];
+        let error = load_from(None, vars, &Overrides::default()).unwrap_err();
+        let text = format!("{error} {error:?}");
+        assert!(text.contains(name), "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("sentinel"), "{text}");
+    }
+}
+
 #[test]
 fn cors_entries_are_checked_as_startup_parses_them() {
     let errors = |mutate: &dyn Fn(&mut AlloyConfig)| -> Vec<String> {

@@ -3,6 +3,7 @@
 #![cfg(feature = "jwt")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1773,4 +1774,91 @@ fn unsafe_jwt_settings_are_rejected() {
     assert!(JwtVerifier::new(&bytes).is_err());
     bytes.jwks_max_bytes = 16 * 1024 * 1024 + 1;
     assert!(JwtVerifier::new(&bytes).is_err());
+}
+
+/// A route that asks for a [`Principal`] but was left without the layer
+/// refuses every request: a token nobody verified identifies nobody.
+#[tokio::test]
+async fn a_principal_without_the_layer_is_refused() {
+    let key = SigningKey::new("k1");
+    let router = Router::new().route(
+        "/me",
+        get(|principal: Principal| async move { principal.subject.unwrap_or_default() }),
+    );
+    for token in [None, Some(key.sign(&claims(), Some("k1")))] {
+        let (status, body, headers) = call(&router, token.as_deref()).await;
+        assert_eq!(status, 401, "{body}");
+        assert_eq!(headers["www-authenticate"], "Bearer");
+        assert!(!body.contains("user-1"), "{body}");
+    }
+}
+
+/// `jwks_max_bytes` also bounds a JWKS sent without a `Content-Length`: it is
+/// counted as it arrives.
+#[tokio::test]
+async fn an_oversized_jwks_of_undeclared_length_is_refused() {
+    const CHUNK: usize = 1_024;
+    const CHUNKS: usize = 16;
+    let key = SigningKey::new("k1");
+    // A valid key set, then whitespace, so only its size is wrong.
+    let set = key_set(&[&key]);
+    let app = Router::new().route(
+        "/jwks",
+        get(move || async move {
+            let padding = std::iter::repeat_n(" ".repeat(CHUNK), CHUNKS);
+            let chunks = std::iter::once(set).chain(padding).map(Ok::<_, Infallible>);
+            Body::from_stream(futures_util::stream::iter(chunks))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let token = key.sign(&claims(), Some("k1"));
+    for (max_bytes, expected) in [
+        (2 * CHUNK * CHUNKS, StatusCode::OK),
+        (CHUNK * CHUNKS, StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let mut settings = settings(addr, 60_000);
+        settings.jwks_max_bytes = max_bytes;
+        let router = protected(&JwtVerifier::new(&settings).unwrap());
+        let (status, body, _) = call(&router, Some(&token)).await;
+        assert_eq!(status, expected, "{max_bytes}: {body}");
+    }
+}
+
+/// A refresh whose runtime shuts down before it finishes leaves no outcome.
+/// The rate limit it started must not then refuse every token until it ends:
+/// the next request fetches again.
+#[test]
+fn an_abandoned_refresh_does_not_hold_the_rate_limit() {
+    let serving = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let key = SigningKey::new("k1");
+    let jwks = serving.block_on(jwks_server(&[&key]));
+    jwks.set_delay(Duration::from_secs(60));
+    let mut settings = settings(jwks.addr, 300_000);
+    settings.jwks_timeout_ms = 60_000;
+    let verifier = JwtVerifier::new(&settings).unwrap();
+    let token = key.sign(&claims(), Some("k1"));
+
+    let abandoned = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    abandoned.block_on(async {
+        tokio::select! {
+            result = verifier.verify(&token) => panic!("answered: {result:?}"),
+            () = jwks.wait_for_fetches(1) => {}
+        }
+    });
+    drop(abandoned);
+
+    jwks.set_delay(Duration::ZERO);
+    let principal = serving.block_on(verifier.verify(&token)).unwrap();
+    assert_eq!(principal.subject.as_deref(), Some("user-1"));
+    assert_eq!(jwks.fetches(), 2);
 }

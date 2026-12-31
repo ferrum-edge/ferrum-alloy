@@ -19,7 +19,7 @@ use bytes::Bytes;
 use ferrum_alloy::extract::{Json, ValidJson, Validate, ValidationErrors};
 use ferrum_alloy::health::{self, CheckError, HealthCheck, Readiness};
 use ferrum_alloy::telemetry::RequestContext;
-use ferrum_alloy::{AlloyApp, Lifecycle};
+use ferrum_alloy::{AlloyApp, AlloyError, Lifecycle};
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use serde::Deserialize;
@@ -1049,6 +1049,41 @@ async fn connections_beyond_the_limit_are_closed() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(fetch(&server.url("/hello")).await.status, 200);
     server.shutdown().await.unwrap();
+}
+
+/// An occupied address is a startup error that names the listener. An
+/// application whose management port is taken must not serve without it.
+#[tokio::test]
+async fn an_occupied_address_fails_startup_naming_the_listener() {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied = (occupied.local_addr().unwrap(), occupied);
+    for name in ["application", "management"] {
+        let mut cfg = config();
+        cfg.server.bind = "127.0.0.1:0".parse().unwrap();
+        cfg.management.bind = "127.0.0.1:0".parse().unwrap();
+        let bind = if name == "management" {
+            &mut cfg.management.bind
+        } else {
+            &mut cfg.server.bind
+        };
+        *bind = occupied.0;
+        let parts = AlloyApp::new("core-test")
+            .router(router())
+            .config(cfg)
+            .telemetry(ferrum_alloy::TelemetryInit::ApplicationOwned)
+            .shutdown_signal(std::future::pending())
+            .into_parts()
+            .unwrap();
+        let served = tokio::time::timeout(Duration::from_secs(5), parts.serve())
+            .await
+            .expect("startup fails at once");
+        match served.unwrap_err() {
+            AlloyError::Bind { listener, addr, .. } => {
+                assert_eq!((listener, addr), (name, occupied.0));
+            }
+            error => panic!("{name}: {error}"),
+        }
+    }
 }
 
 #[tokio::test]

@@ -10,6 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use ferrum_alloy::config::AlloyConfig;
 use ferrum_alloy::telemetry::PeerInfo;
 use ferrum_alloy::{AlloyApp, AlloyParts, TelemetryInit};
@@ -131,6 +132,35 @@ async fn probes_are_served_while_metrics_is_saturated() {
         assert_eq!(fetch(&server.management_url("/readyz")).await.status, 200);
     }
     server.shutdown().await.unwrap();
+}
+
+/// An application that serves the management router itself has no
+/// [`PeerInfo`]. Clients are then told apart by axum's `ConnectInfo`, and
+/// requests without either share one budget, whatever their headers claim.
+#[tokio::test]
+async fn a_self_served_management_router_limits_clients_by_connect_info() {
+    let mut cfg = config();
+    cfg.management.rate_limit.requests_per_second = 1;
+    cfg.management.rate_limit.burst = 2;
+    let parts = parts(cfg);
+    let get = |peer: Option<&str>, forwarded: &str| {
+        let router = parts.management_router.clone().unwrap();
+        let mut request = Request::get("/nope")
+            .header("x-forwarded-for", forwarded)
+            .body(Body::empty())
+            .unwrap();
+        if let Some(peer) = peer {
+            let addr = SocketAddr::new(ip(peer), 40_000);
+            request.extensions_mut().insert(ConnectInfo(addr));
+        }
+        async move { router.oneshot(request).await.unwrap().status() }
+    };
+    for peer in [Some("192.0.2.1"), Some("192.0.2.2"), None] {
+        for forwarded in ["198.51.100.1", "198.51.100.2"] {
+            assert_eq!(get(peer, forwarded).await, 404, "{peer:?}");
+        }
+        assert_eq!(get(peer, "198.51.100.3").await, 429, "{peer:?}");
+    }
 }
 
 #[tokio::test]
