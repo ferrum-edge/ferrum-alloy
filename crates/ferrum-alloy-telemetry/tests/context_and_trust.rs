@@ -209,6 +209,68 @@ async fn wrong_gateway_identity_is_untrusted() {
     assert_eq!(seen.context.peer_trust, PeerTrust::Untrusted);
 }
 
+/// A trusted `dns:<name>` identity is an exact, case-insensitive match on a
+/// DNS SAN of a verified certificate. A name that only contains or extends
+/// it, a wildcard SAN, or the same name as a SPIFFE trust domain is another peer.
+#[tokio::test]
+async fn a_trusted_dns_identity_matches_only_the_exact_verified_san() {
+    let trust = |tls: TlsPeer| async move {
+        let mut config = TrustedPeersConfig::default();
+        config.identities = vec!["dns:Gateway.Internal".into()];
+        let layer = TelemetryLayer::new(TelemetryConfig::default())
+            .unwrap()
+            .with_classifier(Arc::new(TrustedPeers::new(&config).unwrap()));
+        let request = request_from("198.51.100.4:4000", Some(tls), &[("traceparent", INCOMING)]);
+        let (seen, _) = run(layer, request, &[]).await;
+        (seen.context.peer_trust, seen.context.trace_decision)
+    };
+    let with_sans = |verified, names: &[&str]| {
+        let mut tls = TlsPeer::new(verified);
+        tls.dns_names = names.iter().map(|name| (*name).to_owned()).collect();
+        tls
+    };
+
+    for names in [
+        &["gateway.internal"][..],
+        &["GATEWAY.internal"],
+        &["other.internal", "gateway.internal"],
+    ] {
+        assert_eq!(
+            trust(with_sans(true, names)).await,
+            (
+                PeerTrust::VerifiedIdentity("dns:gateway.internal".into()),
+                TraceDecision::AcceptedRemote
+            ),
+            "{names:?}"
+        );
+    }
+
+    let refused = (PeerTrust::Untrusted, TraceDecision::RerootedUntrusted);
+    for name in [
+        "evil.gateway.internal",
+        "gateway.internal.evil.example",
+        "evilgateway.internal",
+        "gateway",
+        "*.internal",
+        "dns:gateway.internal",
+        "",
+    ] {
+        assert_eq!(trust(with_sans(true, &[name])).await, refused, "{name:?}");
+    }
+    assert_eq!(
+        trust(with_sans(false, &["gateway.internal"])).await,
+        refused,
+        "an unverified certificate proves nothing"
+    );
+    let mut spiffe = TlsPeer::new(true);
+    spiffe.spiffe_id = Some("spiffe://gateway.internal/ns/edge/sa/gateway".into());
+    assert_eq!(
+        trust(spiffe).await,
+        refused,
+        "a SPIFFE trust domain is no DNS SAN"
+    );
+}
+
 #[tokio::test]
 async fn forwarded_headers_never_establish_trust() {
     let request = request_from(
@@ -243,6 +305,72 @@ async fn malformed_and_duplicate_trace_context_is_rerooted() {
             "{headers:?}"
         );
     }
+}
+
+/// `tracestate` may span several header lines, which are one list in order.
+/// An invalid or oversized list is dropped whole, never truncated, and does
+/// not cost the request its accepted `traceparent`.
+#[tokio::test]
+async fn tracestate_from_a_trusted_peer_is_combined_or_dropped_whole() {
+    let half = format!("a={}", "x".repeat(254));
+    let other_half = format!("b={}", "y".repeat(253));
+    let full = format!("{half},{other_half}");
+    assert_eq!(full.len(), 512, "exactly the limit");
+    let too_long = format!("b={}", "y".repeat(254));
+    /// Label, header lines, and the accepted list.
+    type Row<'a> = (&'a str, Vec<&'a [u8]>, Option<&'a str>);
+    let rows: [Row<'_>; 8] = [
+        ("absent", vec![], None),
+        ("one line", vec![b"vendor=value"], Some("vendor=value")),
+        ("in order", vec![b"b=2,a=1", b"c=3"], Some("b=2,a=1,c=3")),
+        (
+            "at the limit",
+            vec![half.as_bytes(), other_half.as_bytes()],
+            Some(&full),
+        ),
+        (
+            "one byte over the limit",
+            vec![half.as_bytes(), too_long.as_bytes()],
+            None,
+        ),
+        ("a key repeated on another line", vec![b"a=1", b"a=2"], None),
+        ("an invalid second line", vec![b"a=1", b"NOT VALID"], None),
+        ("a non-ASCII second line", vec![b"a=1", b"b=\xff"], None),
+    ];
+    for (label, lines, expected) in rows {
+        let mut request = request_from("10.1.2.3:4000", None, &[("traceparent", INCOMING)]);
+        for line in lines {
+            let value = http::HeaderValue::from_bytes(line).unwrap();
+            request.headers_mut().append("tracestate", value);
+        }
+        let (seen, _) = run(trusted_layer(TelemetryConfig::default()), request, &[]).await;
+        assert_eq!(
+            seen.context.trace_decision,
+            TraceDecision::AcceptedRemote,
+            "{label}"
+        );
+        let tracestate = seen.context.tracestate.as_ref();
+        assert_eq!(tracestate.map(|state| state.as_str()), expected, "{label}");
+    }
+}
+
+/// `AcceptPolicy::Any` accepts the trace context of a peer nobody trusts, and
+/// accepting it does not make the peer trusted.
+#[tokio::test]
+async fn any_policy_accepts_context_without_trusting_the_peer() {
+    let mut config = TelemetryConfig::default();
+    config.trace_context.accept_incoming = AcceptPolicy::Any;
+    let headers = [("traceparent", INCOMING), ("tracestate", "vendor=value")];
+    let request = request_from("203.0.113.9:4000", None, &headers);
+    let (seen, _) = run(trusted_layer(config.clone()), request, &[]).await;
+    assert_eq!(seen.context.trace_decision, TraceDecision::AcceptedRemote);
+    assert_eq!(seen.context.tracestate.unwrap().as_str(), "vendor=value");
+    assert_eq!(seen.context.peer_trust, PeerTrust::Untrusted);
+
+    // The policy decides who is believed, not what is valid.
+    let request = request_from("203.0.113.9:4000", None, &[("traceparent", "garbage")]);
+    let (seen, _) = run(trusted_layer(config), request, &[]).await;
+    assert_eq!(seen.context.trace_decision, TraceDecision::RerootedInvalid);
 }
 
 #[tokio::test]
@@ -312,6 +440,25 @@ async fn invalid_or_oversized_request_ids_are_replaced() {
             response.headers()["x-request-id"],
             seen.context.request_id.as_str()
         );
+    }
+}
+
+/// Two request ids are ambiguous, so neither is picked, not even when they
+/// agree and come from a trusted peer; the handler sees one generated id.
+#[tokio::test]
+async fn repeated_request_ids_are_replaced_even_from_a_trusted_peer() {
+    for second in ["edge-2", "edge-1"] {
+        let headers = [("x-request-id", "edge-1"), ("x-request-id", second)];
+        let request = request_from("10.0.0.5:1", None, &headers);
+        let (seen, _) = run(trusted_layer(TelemetryConfig::default()), request, &[]).await;
+        assert_eq!(
+            seen.context.request_id_source,
+            ferrum_alloy_telemetry::request_id::RequestIdSource::ReplacedInvalid
+        );
+        let id = seen.context.request_id.as_str();
+        assert!(!id.starts_with("edge-"), "{id}");
+        let forwarded: Vec<_> = seen.headers.get_all("x-request-id").iter().collect();
+        assert_eq!(forwarded, [id]);
     }
 }
 
@@ -658,7 +805,14 @@ async fn a_preclassified_peer_is_reused_only_from_the_layers_classifier() {
 
 #[test]
 fn trusted_peer_configuration_is_validated() {
-    for identity in ["gateway", "spiffe://", "dns:", "http://x"] {
+    for identity in [
+        "gateway",
+        "spiffe://",
+        "dns:",
+        "http://x",
+        "spiffe://ferrum.test/a b",
+        "dns:gateway internal",
+    ] {
         let mut trust = TrustedPeersConfig::default();
         trust.identities = vec![identity.into()];
         assert!(TrustedPeers::new(&trust).is_err(), "{identity}");

@@ -457,6 +457,32 @@ async fn client_address_repeats_edges_forwarded_for_resolution() {
     }
 }
 
+/// Edge writes its peer without brackets, so this is Alloy's own caution and
+/// no part of the parity above: a bracketed last hop still names the peer. As
+/// an entry of the chain it is malformed, trusted list or not, so the client
+/// falls back to that peer, never to a caller-chosen entry further left. Half
+/// a pair of brackets names nobody.
+#[tokio::test]
+async fn a_bracketed_last_hop_names_the_peer_and_never_a_caller_chosen_client() {
+    let v6 = Some("2001:db8::5");
+    let range = &["2001:db8::/32"][..];
+    for (label, trusted, xff, expected) in [
+        ("no list", &[][..], "203.0.113.7, [2001:db8::5]", v6),
+        ("in the list", range, "203.0.113.7, [2001:db8::5]", v6),
+        ("half a pair", range, "203.0.113.7, [2001:db8::5", None),
+    ] {
+        let (_, seen, _) = run(
+            policy_with_trusted_proxies(trusted),
+            request("/x", verified(), &[("x-forwarded-for", xff)]),
+        )
+        .await;
+        let context = seen.unwrap().context.unwrap();
+        let expected = expected.map(|address| address.parse().unwrap());
+        assert_eq!(context.edge_peer_address, expected, "{label}");
+        assert_eq!(context.client_address, expected, "{label}");
+    }
+}
+
 /// Edge's real-IP-header mode keeps a trusted LB's passed-through chain and
 /// seeds the authoritative client only when the chain lacks it, so the chain
 /// alone cannot show which entry Edge chose (sol F1). Alloy cannot repeat

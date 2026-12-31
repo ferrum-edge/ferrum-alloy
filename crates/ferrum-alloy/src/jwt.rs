@@ -1410,6 +1410,31 @@ mod tests {
         }
     }
 
+    /// A panic while the key state was being changed leaves it unknown, so
+    /// nothing is verified from it again, not even a remembered token.
+    #[tokio::test]
+    async fn a_poisoned_key_state_fails_closed() {
+        let key = signing_key();
+        let (verifier, token) = (verifier(&key), sign(&key));
+        remember(&verifier, &token).await;
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let held = verifier.inner.state.write();
+                assert!(held.is_err(), "panics with the lock held");
+            });
+            assert!(holder.join().is_err());
+        });
+        // Signing is deterministic, so another token needs another claim.
+        let mut other = claims();
+        other["sub"] = json!("user-2");
+        let other = sign_claims(&key, &other);
+        assert_ne!(token, other);
+        for token in [&token, &other] {
+            let refused = subject(&verifier, token).await;
+            assert_eq!(refused, Err(AuthError::KeysUnavailable));
+        }
+    }
+
     #[tokio::test]
     async fn a_size_of_zero_remembers_nothing() {
         let key = signing_key();

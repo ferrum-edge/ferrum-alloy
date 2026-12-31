@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::Path;
 use axum::http::HeaderMap;
 use axum::response::Redirect;
 use axum::routing::get;
@@ -32,6 +33,10 @@ async fn server(other: Option<SocketAddr>) -> SocketAddr {
             }),
         )
         .route("/same-origin", get(|| async { Redirect::temporary("/echo") }))
+        .route(
+            "/hop/{n}",
+            get(|Path(n): Path<u32>| async move { Redirect::temporary(&format!("/hop/{}", n + 1)) }),
+        )
         .route(
             "/cross-origin",
             get(move || async move {
@@ -288,6 +293,50 @@ async fn redirects_are_same_origin_only() {
         307,
         "cross-origin redirects are returned, not followed"
     );
+}
+
+/// A redirect loop ends after exactly `max_redirects` hops, and the caller
+/// gets the redirect that was not followed. `AlloyClient` uses the proxy
+/// variables also for loopback addresses, so the requests run in a child test
+/// process that exempts them.
+#[test]
+fn a_redirect_chain_stops_at_the_configured_maximum() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "redirect_chain_child",
+            "--include-ignored",
+            "--test-threads=1",
+        ])
+        .env("ALLOY_REDIRECT_TEST_CHILD", "1")
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child test failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run only by [`a_redirect_chain_stops_at_the_configured_maximum`].
+#[tokio::test]
+#[ignore = "run in a child process by a_redirect_chain_stops_at_the_configured_maximum"]
+async fn redirect_chain_child() {
+    if std::env::var_os("ALLOY_REDIRECT_TEST_CHILD").is_none() {
+        return;
+    }
+    let origin = server(None).await;
+    for max in [1, 3] {
+        let client = client(&[], max);
+        let url = format!("http://127.0.0.1:{}/hop/0", origin.port());
+        let request = client.request(reqwest::Method::GET, url).build().unwrap();
+        let response = client.execute(None, request).await.unwrap();
+        assert_eq!(response.status(), 307);
+        assert_eq!(response.url().path(), format!("/hop/{max}"));
+    }
 }
 
 #[tokio::test]
