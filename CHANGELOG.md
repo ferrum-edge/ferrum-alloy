@@ -6,6 +6,18 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Late answers of a diagnostics authorizer.** A `DiagnosticsAuthorizer` that blocked its thread, in the call or while
+  its future was polled, could take longer than the documented 5 seconds and still grant access to a tenant's evidence.
+  The 5 seconds now run from the call to the answer, and a later answer gets the uniform `404` and counts as
+  `ferrum_alloy_diagnostics_authorizer_failures_total{reason="timeout"}`. Alloy cannot interrupt an authorizer that
+  blocks its thread. If yours does blocking work, move it to `tokio::task::spawn_blocking`
+  ([security](docs/security.md#diagnostic-retrieval)).
+- **Length of sanitized problem text.** `detail`, and the `field` and `message` of validation errors, could be up to 259
+  bytes when a long text was cut, because the ellipsis was added after the documented 256. They now have at most 256
+  bytes, so a cut text keeps slightly less of the input. A client that compares the exact cut text must be updated.
+
 ## [1.6.0] - 2026-12-30
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated

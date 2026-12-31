@@ -284,8 +284,8 @@ impl IntoResponse for Problem {
 }
 
 /// Makes parser output safe to return: control characters removed, length
-/// bounded. Parser messages describe the client's own input, never server
-/// state.
+/// bounded by [`MAX_DETAIL`], with the ellipsis that marks a cut. Parser
+/// messages describe the client's own input, never server state.
 pub(crate) fn sanitize_detail(text: &str) -> String {
     let cleaned: String = text
         .chars()
@@ -294,7 +294,7 @@ pub(crate) fn sanitize_detail(text: &str) -> String {
     if cleaned.len() <= MAX_DETAIL {
         return cleaned;
     }
-    let mut end = MAX_DETAIL;
+    let mut end = MAX_DETAIL - '…'.len_utf8();
     while !cleaned.is_char_boundary(end) {
         end -= 1;
     }
@@ -306,7 +306,7 @@ pub(crate) fn sanitize_detail(text: &str) -> String {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::ProblemKind;
+    use super::{ProblemKind, sanitize_detail};
 
     /// The variant declared after `kind`. The match has no wildcard, so a new
     /// variant does not compile until it takes its place here.
@@ -331,6 +331,29 @@ mod tests {
             K::Draining => Some(K::GatewayRequired),
             K::GatewayRequired => Some(K::Internal),
             K::Internal => None,
+        }
+    }
+
+    /// `docs/security.md` limits text made from client input to 256 bytes, the
+    /// ellipsis included. The cut never splits a character.
+    #[test]
+    fn sanitized_text_is_at_most_256_bytes_with_its_ellipsis() {
+        let whole = "x".repeat(256);
+        assert_eq!(sanitize_detail(&whole), whole, "at the limit");
+        // The second and third text have a character across the cut.
+        for (text, kept) in [
+            ("x".repeat(257), "x".repeat(253)),
+            ("é".repeat(200), "é".repeat(126)),
+            ("€".repeat(200), "€".repeat(84)),
+            (
+                format!("x{}", "é".repeat(200)),
+                format!("x{}", "é".repeat(126)),
+            ),
+            ("\u{1b}".repeat(1_000), " ".repeat(253)),
+        ] {
+            let sanitized = sanitize_detail(&text);
+            assert_eq!(sanitized, format!("{kept}…"));
+            assert!(sanitized.len() <= 256, "{} bytes", sanitized.len());
         }
     }
 

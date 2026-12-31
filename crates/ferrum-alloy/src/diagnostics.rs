@@ -95,7 +95,8 @@ use crate::problem::{Problem, ProblemKind};
 /// Route of the retrieval endpoint on the management listener.
 pub const ROUTE: &str = "/diagnostics/v1/requests/{request_id}";
 
-/// How long the authorizer may take. A slower answer denies.
+/// How long the authorizer may take, from the call to its answer. A slower
+/// answer denies.
 pub const AUTHORIZER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Records kept for one locally owned server request. Cloned evidence can
@@ -247,8 +248,14 @@ pub type AuthorizeFuture = Pin<Box<dyn Future<Output = DiagnosticsAccess> + Send
 /// a tenant proves nothing, and neither does knowing a request id or a trace
 /// id.
 pub trait DiagnosticsAuthorizer: Send + Sync + 'static {
-    /// Authorizes one retrieval request. It has [`AUTHORIZER_TIMEOUT`]. A
-    /// panic, like a timeout, denies (unless panics abort the process).
+    /// Authorizes one retrieval request. It has [`AUTHORIZER_TIMEOUT`],
+    /// counted from this call. A panic, like a timeout, denies (unless panics
+    /// abort the process).
+    ///
+    /// The timeout can only end an authorizer that is waiting in an `.await`.
+    /// One that blocks its thread holds that thread, and the request, until it
+    /// returns, and is denied then if it took too long. Do blocking work in
+    /// `tokio::task::spawn_blocking`.
     fn authorize(&self, request: DiagnosticsRequest) -> AuthorizeFuture;
 }
 
@@ -1232,11 +1239,18 @@ fn peer(request: &Request) -> Option<PeerInfo> {
 /// in the call or in the future it returns, is a failure like a timeout, so
 /// it neither drops the connection nor gets a response of its own.
 async fn ask(authorizer: &dyn DiagnosticsAuthorizer, request: DiagnosticsRequest) -> Answer {
+    // Before the call, whose own work counts too.
+    let started = tokio::time::Instant::now();
     let Ok(future) = catch_unwind(AssertUnwindSafe(|| authorizer.authorize(request))) else {
         return Answer::Failed(AuthorizerFailure::Panic);
     };
     let future = AssertUnwindSafe(future).catch_unwind();
-    match tokio::time::timeout(AUTHORIZER_TIMEOUT, future).await {
+    match tokio::time::timeout_at(started + AUTHORIZER_TIMEOUT, future).await {
+        // Nothing can interrupt an authorizer that blocks the thread, and the
+        // timer yields to an answer given in the same poll, however late.
+        Ok(Ok(_)) if started.elapsed() > AUTHORIZER_TIMEOUT => {
+            Answer::Failed(AuthorizerFailure::Timeout)
+        }
         Ok(Ok(access)) => Answer::Access(access),
         Ok(Err(_)) => Answer::Failed(AuthorizerFailure::Panic),
         Err(_) => Answer::Failed(AuthorizerFailure::Timeout),
@@ -1687,6 +1701,51 @@ mod tests {
         ] {
             let error = check_listener(off, tls, token).unwrap_err();
             assert!(error.contains(missing), "{tls} {token}: {error}");
+        }
+    }
+
+    /// The timeout runs from the call to the answer. Time in which the
+    /// authorizer blocks the thread, before or while its future is polled,
+    /// counts like time spent waiting, so a late grant is never honoured.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_after_the_timeout_denies_however_the_time_was_spent() {
+        const NONE: Duration = Duration::ZERO;
+        let secs = Duration::from_secs;
+        /// Moves the paused clock without yielding, as blocking the thread does.
+        fn block(duration: Duration) {
+            let _ = tokio::time::advance(duration).now_or_never();
+        }
+        // Blocking ends late, but waiting ends at the timeout.
+        for (label, in_call, waiting, in_poll, denied_after) in [
+            ("in time", secs(1), secs(1), secs(1), None),
+            ("blocked in the call", secs(6), NONE, NONE, Some(6)),
+            ("blocked in the future", NONE, NONE, secs(6), Some(6)),
+            ("blocked, then waited", secs(3), secs(60), NONE, Some(5)),
+            ("waited, then blocked", NONE, secs(3), secs(3), Some(6)),
+        ] {
+            let authorizer = move |_: DiagnosticsRequest| {
+                block(in_call);
+                async move {
+                    if !waiting.is_zero() {
+                        tokio::time::sleep(waiting).await;
+                    }
+                    block(in_poll);
+                    DiagnosticsAccess::tenant("tenant-a")
+                }
+            };
+            let request = DiagnosticsRequest::new(None, http::HeaderMap::new());
+            let started = tokio::time::Instant::now();
+            match ask(&authorizer, request).await {
+                Answer::Access(access) => {
+                    assert_eq!(denied_after, None, "{label}");
+                    assert_eq!(access, DiagnosticsAccess::tenant("tenant-a"), "{label}");
+                }
+                Answer::Failed(AuthorizerFailure::Timeout) => {
+                    let elapsed = started.elapsed().as_secs();
+                    assert_eq!(denied_after, Some(elapsed), "{label}");
+                }
+                Answer::Failed(AuthorizerFailure::Panic) => panic!("{label}: no panic"),
+            }
         }
     }
 
