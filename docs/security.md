@@ -107,7 +107,7 @@ The `openapi-ui` feature and `openapi.ui = true` serve Swagger UI at `openapi.ui
 
 ## Errors
 
-- Framework errors are RFC 9457 problems with stable `tag:` type URIs, listed [below](#problem-types). `detail` is fixed text or parser output from the client's own input (control characters replaced with spaces, truncated to 256 bytes with the ellipsis that marks the cut).
+- Framework errors are RFC 9457 problems with stable `tag:` type URIs, listed [below](#problem-types). `detail` is fixed text, parser output from the client's own input, or the denial text of the application's own authorization code. Text that is not fixed, and the `field` and `message` of validation errors, has its control characters replaced with spaces and is truncated to 256 bytes, with the ellipsis that marks the cut. This does not remove secrets: never put one in a denial or validation message.
 - Panics become `500 internal`; the panic message goes to server logs only.
 - Database and JWKS errors are never returned to clients.
 - Application response bodies are never rewritten. Empty axum 404 responses and method-not-allowed responses from user and built-in routes become Problem Details; 405 responses retain Axum's `Allow` header.

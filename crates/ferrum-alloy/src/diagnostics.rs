@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::iter::{Peekable, Rev};
 use std::net::SocketAddr;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -1240,20 +1240,27 @@ fn peer(request: &Request) -> Option<PeerInfo> {
 /// it neither drops the connection nor gets a response of its own.
 async fn ask(authorizer: &dyn DiagnosticsAuthorizer, request: DiagnosticsRequest) -> Answer {
     // Before the call, whose own work counts too.
-    let started = tokio::time::Instant::now();
-    let Ok(future) = catch_unwind(AssertUnwindSafe(|| authorizer.authorize(request))) else {
-        return Answer::Failed(AuthorizerFailure::Panic);
-    };
-    let future = AssertUnwindSafe(future).catch_unwind();
-    match tokio::time::timeout_at(started + AUTHORIZER_TIMEOUT, future).await {
-        // Nothing can interrupt an authorizer that blocks the thread, and the
-        // timer yields to an answer given in the same poll, however late.
-        Ok(Ok(_)) if started.elapsed() > AUTHORIZER_TIMEOUT => {
-            Answer::Failed(AuthorizerFailure::Timeout)
+    let deadline = tokio::time::Instant::now() + AUTHORIZER_TIMEOUT;
+    let in_time = || tokio::time::Instant::now() <= deadline;
+    let answer = AssertUnwindSafe(async {
+        let mut future = authorizer.authorize(request);
+        // A timeout polls its future first, even after the deadline, and that
+        // poll could start new work.
+        if !in_time() {
+            return None;
         }
-        Ok(Ok(access)) => Answer::Access(access),
-        Ok(Err(_)) => Answer::Failed(AuthorizerFailure::Panic),
-        Err(_) => Answer::Failed(AuthorizerFailure::Timeout),
+        // By reference: the future is dropped after the time is taken, and
+        // still where a panic of its destructor is caught.
+        let access = tokio::time::timeout_at(deadline, &mut future).await.ok()?;
+        // Nothing can interrupt an authorizer that blocks the thread, and an
+        // answer given in the poll that overran the deadline is not refused by
+        // the timer.
+        in_time().then_some(access)
+    });
+    match answer.catch_unwind().await {
+        Ok(Some(access)) => Answer::Access(access),
+        Ok(None) => Answer::Failed(AuthorizerFailure::Timeout),
+        Err(_) => Answer::Failed(AuthorizerFailure::Panic),
     }
 }
 
@@ -1671,6 +1678,8 @@ fn operation_observations(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
+    use std::panic::catch_unwind;
+
     use ferrum_alloy_diagnostics::model::Confidence;
     use ferrum_alloy_diagnostics::parse::{Limits, parse_offline};
     use ferrum_alloy_diagnostics::rules::{Thresholds, analyze};
@@ -1747,6 +1756,56 @@ mod tests {
                 Answer::Failed(AuthorizerFailure::Panic) => panic!("{label}: no panic"),
             }
         }
+    }
+
+    /// An authorizer future with a destructor of its own.
+    struct WithDrop<F: FnMut()>(AuthorizeFuture, F);
+
+    impl<F: FnMut() + Unpin> Future for WithDrop<F> {
+        type Output = DiagnosticsAccess;
+        fn poll(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<DiagnosticsAccess> {
+            self.0.as_mut().poll(cx)
+        }
+    }
+
+    impl<F: FnMut()> Drop for WithDrop<F> {
+        fn drop(&mut self) {
+            (self.1)();
+        }
+    }
+
+    /// A future returned after the deadline is not polled at all, since that
+    /// could start work that outlives the refusal. The time a destructor takes
+    /// is not the authorizer's answer time, and its panic is a counted failure
+    /// like any other, not a `500`.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_answer_is_timed_and_a_destructor_cannot_escape() {
+        let request = || DiagnosticsRequest::new(None, http::HeaderMap::new());
+
+        let late = |_: DiagnosticsRequest| {
+            let _ = tokio::time::advance(Duration::from_secs(6)).now_or_never();
+            async { panic!("polled after the deadline") }
+        };
+        let answer = ask(&late, request()).await;
+        assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Timeout)));
+
+        let slow_drop = |_: DiagnosticsRequest| {
+            let granted = Box::pin(async { DiagnosticsAccess::tenant("tenant-a") });
+            WithDrop(granted, || {
+                let _ = tokio::time::advance(Duration::from_secs(6)).now_or_never();
+            })
+        };
+        let answer = ask(&slow_drop, request()).await;
+        assert!(matches!(answer, Answer::Access(_)), "answered in time");
+
+        let panicking_drop = |_: DiagnosticsRequest| {
+            WithDrop(Box::pin(std::future::pending()), || panic!("dropped early"))
+        };
+        let answer = ask(&panicking_drop, request()).await;
+        assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Panic)));
     }
 
     fn settings(max_records: usize, max_bytes: usize) -> DiagnosticsSettings {
