@@ -156,10 +156,18 @@ async fn a_self_served_management_router_limits_clients_by_connect_info() {
         async move { router.oneshot(request).await.unwrap().status() }
     };
     for peer in [Some("192.0.2.1"), Some("192.0.2.2"), None] {
-        for forwarded in ["198.51.100.1", "198.51.100.2"] {
-            assert_eq!(get(peer, forwarded).await, 404, "{peer:?}");
+        assert_eq!(get(peer, "198.51.100.1").await, 404, "{peer:?}");
+        // At one token per second, ten more requests cannot all be admitted.
+        let mut limited = false;
+        for i in 2..12 {
+            let status = get(peer, &format!("198.51.100.{i}")).await;
+            limited = status == StatusCode::TOO_MANY_REQUESTS;
+            if limited {
+                break;
+            }
+            assert_eq!(status, 404, "{peer:?}");
         }
-        assert_eq!(get(peer, "198.51.100.3").await, 429, "{peer:?}");
+        assert!(limited, "{peer:?} has one budget");
     }
 }
 

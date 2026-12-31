@@ -1424,7 +1424,12 @@ mod tests {
             });
             assert!(holder.join().is_err());
         });
-        for token in [&token, &sign(&key)] {
+        // Signing is deterministic, so another token needs another claim.
+        let mut other = claims();
+        other["sub"] = json!("user-2");
+        let other = sign_claims(&key, &other);
+        assert_ne!(token, other);
+        for token in [&token, &other] {
             let refused = subject(&verifier, token).await;
             assert_eq!(refused, Err(AuthError::KeysUnavailable));
         }

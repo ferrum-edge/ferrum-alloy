@@ -444,7 +444,10 @@ async fn a_waiting_request_is_admitted_when_a_permit_frees_and_refused_when_none
     let mut held = service.call(get("/held"));
     assert!(futures_util::poll!(&mut held).is_pending());
     let started = tokio::time::Instant::now();
-    let refused = service.call(get("/")).await.unwrap();
+    let refused = tokio::time::timeout(2 * wait, service.call(get("/")))
+        .await
+        .expect("a request does not wait for a permit without end")
+        .unwrap();
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = refused.into_body().collect().await.unwrap().to_bytes();
     let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();

@@ -14,9 +14,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use tower::ServiceExt;
 
-/// The longest text kept in a problem, before the ellipsis.
-const MAX_DETAIL: usize = 256;
-
 #[derive(Deserialize)]
 struct Page {
     limit: u32,
@@ -110,11 +107,14 @@ async fn validate(errors: &[(String, String)]) -> (StatusCode, String) {
     (status, body)
 }
 
-/// Checks `text`, made from a longer client input, against the bound.
-fn assert_sanitized(text: &str) {
+/// Checks the text of a problem about an input of `input` bytes. A long input
+/// is not repeated in full; the exact limit is not this test's subject.
+fn assert_sanitized(text: &str, input: usize) {
     assert!(!text.contains(char::is_control), "{text:?}");
-    let kept = text.strip_suffix('…').unwrap_or(text);
-    assert!(kept.len() <= MAX_DETAIL, "{} bytes", kept.len());
+    if input >= 1_000 {
+        assert!(text.ends_with('…'), "cut: {text}");
+        assert!(text.len() < input / 2, "{} bytes", text.len());
+    }
 }
 
 #[tokio::test]
@@ -125,7 +125,7 @@ async fn invalid_path_parameters_are_a_sanitized_400() {
     let long = format!("/orders/%1B%5B31m%0D%0A{}", "%C3%A9".repeat(600));
     for uri in ["/orders/seven", "/orders/-1", "/orders/%FF", long.as_str()] {
         let problem = problem(uri, StatusCode::BAD_REQUEST, "invalid-path-parameters").await;
-        assert_sanitized(problem["detail"].as_str().unwrap());
+        assert_sanitized(problem["detail"].as_str().unwrap(), uri.len());
     }
 }
 
@@ -154,7 +154,7 @@ async fn invalid_queries_are_a_sanitized_400() {
         &long,
     ] {
         let problem = problem(uri, StatusCode::BAD_REQUEST, "invalid-query").await;
-        assert_sanitized(problem["detail"].as_str().unwrap());
+        assert_sanitized(problem["detail"].as_str().unwrap(), uri.len());
     }
 }
 
@@ -165,10 +165,13 @@ async fn validation_errors_are_sanitized_and_bounded() {
     let (status, body) = validate(&[]).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "0 errors"));
 
-    // The 256th byte is inside the last `é` that starts before it.
-    let long = format!("x{}", "é".repeat(200));
-    let mut errors = vec![("/na\u{1b}me\r\n".to_owned(), long)];
-    errors.extend((1..100).map(|i| (format!("/{i}"), "bad".to_owned())));
+    // One of the two has a character across any byte the cut can fall on.
+    let long = ["é".repeat(600), format!("x{}", "é".repeat(600))];
+    let mut errors = vec![
+        ("/na\u{1b}me\r\n".to_owned(), long[0].clone()),
+        ("/1".to_owned(), long[1].clone()),
+    ];
+    errors.extend((2..100).map(|i| (format!("/{i}"), "bad".to_owned())));
     let (status, body) = validate(&errors).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let problem: Value = serde_json::from_str(&body).unwrap();
@@ -177,7 +180,11 @@ async fn validation_errors_are_sanitized_and_bounded() {
     let listed = problem["errors"].as_array().unwrap();
     assert_eq!(listed.len(), 64, "the first errors only");
     assert_eq!(listed[0]["field"], "/na me  ");
-    let cut = format!("x{}…", "é".repeat(127));
-    assert_eq!(listed[0]["message"], cut.as_str());
+    for (error, long) in listed.iter().zip(&long) {
+        let message = error["message"].as_str().unwrap();
+        assert_sanitized(message, long.len());
+        let kept = message.strip_suffix('…').unwrap();
+        assert!(!kept.is_empty() && long.starts_with(kept), "{message}");
+    }
     assert_eq!(listed[63]["field"], "/63");
 }

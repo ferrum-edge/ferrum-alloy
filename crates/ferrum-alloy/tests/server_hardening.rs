@@ -1860,13 +1860,21 @@ mod tls {
     async fn a_stalled_handshake_is_closed_at_its_timeout_and_releases_its_slot() {
         let mut tls = tls_listener(2_000);
         tls.config.server.max_connections = 1;
+        // Longer than the header read timeout, which must not apply yet.
+        let timeout = Duration::from_millis(1_000);
         let settings = tls.config.server.tls.as_mut().unwrap();
-        settings.handshake_timeout_ms = 1_000;
+        settings.handshake_timeout_ms = timeout.as_millis() as u64;
         let server = support::start(AlloyApp::new("hardening").router(router()), tls.config).await;
+        let started = Instant::now();
         let mut stalled = TcpStream::connect(server.addr).await.unwrap();
         assert!(
             closed_by_server(&mut stalled).await,
             "a connection that never starts its handshake is closed"
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= timeout,
+            "closed by the handshake timeout, not before it ({elapsed:?})"
         );
         let failures = &server.stats.tls_handshake_failures;
         counted(failures).await;

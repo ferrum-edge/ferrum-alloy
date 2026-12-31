@@ -427,22 +427,6 @@ async fn client_address_repeats_edges_forwarded_for_resolution() {
             Some("203.0.113.7"),
             Some("10.0.0.5"),
         ),
-        // Edge's own hop may be a bracketed IPv6 literal; half a pair of
-        // brackets is malformed and names nobody.
-        (
-            "bracketed v6 peer",
-            &[][..],
-            vec!["203.0.113.7, [2001:db8::5]"],
-            Some("2001:db8::5"),
-            Some("2001:db8::5"),
-        ),
-        (
-            "unclosed bracket",
-            &[][..],
-            vec!["203.0.113.7, [2001:db8::5"],
-            None,
-            None,
-        ),
         // A native IPv4 address never matches an IPv6 rule.
         (
             "v6 rule, v4 lb",
@@ -470,6 +454,31 @@ async fn client_address_repeats_edges_forwarded_for_resolution() {
             peer,
             "{row}"
         );
+    }
+}
+
+/// Edge writes its peer without brackets, so this is Alloy's own caution and
+/// no part of the parity above: a bracketed last hop still names the peer. As
+/// an entry of the chain it is malformed, trusted list or not, so the client
+/// falls back to that peer, never to a caller-chosen entry further left. Half
+/// a pair of brackets names nobody.
+#[tokio::test]
+async fn a_bracketed_last_hop_names_the_peer_and_never_a_caller_chosen_client() {
+    let v6 = Some("2001:db8::5");
+    for (trusted, xff, expected) in [
+        (&[][..], "203.0.113.7, [2001:db8::5]", v6),
+        (&["2001:db8::/32"][..], "203.0.113.7, [2001:db8::5]", v6),
+        (&["2001:db8::/32"][..], "203.0.113.7, [2001:db8::5", None),
+    ] {
+        let (_, seen, _) = run(
+            policy_with_trusted_proxies(trusted),
+            request("/x", verified(), &[("x-forwarded-for", xff)]),
+        )
+        .await;
+        let context = seen.unwrap().context.unwrap();
+        let expected = expected.map(|address| address.parse().unwrap());
+        assert_eq!(context.edge_peer_address, expected, "{trusted:?} {xff}");
+        assert_eq!(context.client_address, expected, "{trusted:?} {xff}");
     }
 }
 

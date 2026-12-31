@@ -211,7 +211,7 @@ async fn wrong_gateway_identity_is_untrusted() {
 
 /// A trusted `dns:<name>` identity is an exact, case-insensitive match on a
 /// DNS SAN of a verified certificate. A name that only contains or extends
-/// it, a wildcard SAN, or the same text in the SPIFFE id is another peer.
+/// it, a wildcard SAN, or the same name as a SPIFFE trust domain is another peer.
 #[tokio::test]
 async fn a_trusted_dns_identity_matches_only_the_exact_verified_san() {
     let trust = |tls: TlsPeer| async move {
@@ -263,8 +263,12 @@ async fn a_trusted_dns_identity_matches_only_the_exact_verified_san() {
         "an unverified certificate proves nothing"
     );
     let mut spiffe = TlsPeer::new(true);
-    spiffe.spiffe_id = Some("dns:gateway.internal".into());
-    assert_eq!(trust(spiffe).await, refused, "a SPIFFE id is no DNS SAN");
+    spiffe.spiffe_id = Some("spiffe://gateway.internal/ns/edge/sa/gateway".into());
+    assert_eq!(
+        trust(spiffe).await,
+        refused,
+        "a SPIFFE trust domain is no DNS SAN"
+    );
 }
 
 #[tokio::test]

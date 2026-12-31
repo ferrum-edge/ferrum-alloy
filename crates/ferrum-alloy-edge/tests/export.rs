@@ -762,8 +762,8 @@ fn invalid_manifests_are_rejected_with_every_problem_listed() {
     );
 }
 
-/// Values the other cases leave out, each refused on its own: exported, Edge
-/// would refuse them or run with another policy than the manifest states.
+/// Values the other cases leave out, each refused on its own by the
+/// manifest's validation, before anything is exported.
 #[test]
 fn each_invalid_manifest_value_is_rejected_on_its_own() {
     type Mutate = fn(&mut ServiceManifest);

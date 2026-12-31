@@ -14,6 +14,7 @@ mod support;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -21,7 +22,7 @@ use axum::extract::Path;
 use axum::routing::get;
 use ferrum_alloy::config::AlloyConfig;
 use ferrum_alloy::diagnostics::{
-    AUTHORIZER_TIMEOUT, DiagnosticsAccess, DiagnosticsAuthorizer, DiagnosticsRequest, TenantTag,
+    DiagnosticsAccess, DiagnosticsAuthorizer, DiagnosticsRequest, TenantTag,
 };
 use ferrum_alloy::telemetry::{AcceptPolicy, PeerInfo, RequestContext};
 use ferrum_alloy::{AlloyApp, AlloyParts, TelemetryInit};
@@ -654,8 +655,12 @@ async fn an_authorizer_that_never_answers_denies_at_the_timeout() {
     assert_not_found(&denied);
 
     let started = tokio::time::Instant::now();
-    let reply = retrieve(&parts, "req-a-1", Some("hang")).await;
-    assert_eq!(started.elapsed().as_secs(), AUTHORIZER_TIMEOUT.as_secs());
+    let hung = retrieve(&parts, "req-a-1", Some("hang"));
+    let reply = tokio::time::timeout(Duration::from_secs(60), hung)
+        .await
+        .expect("the authorizer is not waited for without end");
+    // ADR 0008: the authorizer has 5 seconds.
+    assert_eq!(started.elapsed().as_secs(), 5);
     assert_not_found(&reply);
     assert_eq!(reply.body, denied.body);
     assert_eq!(reply.headers, denied.headers);
