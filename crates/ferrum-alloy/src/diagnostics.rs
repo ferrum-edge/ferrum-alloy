@@ -65,6 +65,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::task::{Poll, ready};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::rejection::PathRejection;
@@ -95,7 +96,8 @@ use crate::problem::{Problem, ProblemKind};
 /// Route of the retrieval endpoint on the management listener.
 pub const ROUTE: &str = "/diagnostics/v1/requests/{request_id}";
 
-/// How long the authorizer may take. A slower answer denies.
+/// How long the authorizer may take, from the call to its answer. A slower
+/// answer denies.
 pub const AUTHORIZER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Records kept for one locally owned server request. Cloned evidence can
@@ -247,8 +249,14 @@ pub type AuthorizeFuture = Pin<Box<dyn Future<Output = DiagnosticsAccess> + Send
 /// a tenant proves nothing, and neither does knowing a request id or a trace
 /// id.
 pub trait DiagnosticsAuthorizer: Send + Sync + 'static {
-    /// Authorizes one retrieval request. It has [`AUTHORIZER_TIMEOUT`]. A
-    /// panic, like a timeout, denies (unless panics abort the process).
+    /// Authorizes one retrieval request. It has [`AUTHORIZER_TIMEOUT`],
+    /// counted from this call. A panic, like a timeout, denies (unless panics
+    /// abort the process).
+    ///
+    /// The timeout can only end an authorizer that is waiting in an `.await`.
+    /// One that blocks its thread holds that thread, and the request, until it
+    /// returns, and is denied then if it took too long. Do blocking work in
+    /// `tokio::task::spawn_blocking`.
     fn authorize(&self, request: DiagnosticsRequest) -> AuthorizeFuture;
 }
 
@@ -1232,14 +1240,31 @@ fn peer(request: &Request) -> Option<PeerInfo> {
 /// in the call or in the future it returns, is a failure like a timeout, so
 /// it neither drops the connection nor gets a response of its own.
 async fn ask(authorizer: &dyn DiagnosticsAuthorizer, request: DiagnosticsRequest) -> Answer {
-    let Ok(future) = catch_unwind(AssertUnwindSafe(|| authorizer.authorize(request))) else {
+    // Before the call, whose own work counts too.
+    let deadline = tokio::time::Instant::now() + AUTHORIZER_TIMEOUT;
+    let in_time = || tokio::time::Instant::now() <= deadline;
+    let Ok(mut future) = catch_unwind(AssertUnwindSafe(|| authorizer.authorize(request))) else {
         return Answer::Failed(AuthorizerFailure::Panic);
     };
-    let future = AssertUnwindSafe(future).catch_unwind();
-    match tokio::time::timeout(AUTHORIZER_TIMEOUT, future).await {
-        Ok(Ok(access)) => Answer::Access(access),
-        Ok(Err(_)) => Answer::Failed(AuthorizerFailure::Panic),
-        Err(_) => Answer::Failed(AuthorizerFailure::Timeout),
+    // Nothing can interrupt an authorizer that blocks the thread, and a timeout
+    // polls its future first, however late it is. So each poll checks the time
+    // before, since it could start new work, and right after the answer.
+    let polled = std::future::poll_fn(|cx| {
+        if !in_time() {
+            return Poll::Ready(None);
+        }
+        let access = ready!(future.as_mut().poll(cx));
+        Poll::Ready(in_time().then_some(access))
+    });
+    let polled = AssertUnwindSafe(polled).catch_unwind();
+    let answer = tokio::time::timeout_at(deadline, polled).await;
+    // On its own: a destructor that panics while a panic of the poll unwinds
+    // would abort the process.
+    let dropped = catch_unwind(AssertUnwindSafe(|| drop(future)));
+    match (answer, dropped) {
+        (Ok(Err(_)), _) | (_, Err(_)) => Answer::Failed(AuthorizerFailure::Panic),
+        (Ok(Ok(Some(access))), Ok(())) => Answer::Access(access),
+        (Ok(Ok(None)) | Err(_), Ok(())) => Answer::Failed(AuthorizerFailure::Timeout),
     }
 }
 
@@ -1688,6 +1713,125 @@ mod tests {
             let error = check_listener(off, tls, token).unwrap_err();
             assert!(error.contains(missing), "{tls} {token}: {error}");
         }
+    }
+
+    /// The timeout runs from the call to the answer. Time in which the
+    /// authorizer blocks the thread, before or while its future is polled,
+    /// counts like time spent waiting, so a late grant is never honoured.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_after_the_timeout_denies_however_the_time_was_spent() {
+        const NONE: Duration = Duration::ZERO;
+        let secs = Duration::from_secs;
+        /// Moves the paused clock without yielding, as blocking the thread does.
+        fn block(duration: Duration) {
+            let _ = tokio::time::advance(duration).now_or_never();
+        }
+        // Blocking ends late, but waiting ends at the timeout.
+        for (label, in_call, waiting, in_poll, denied_after) in [
+            ("in time", secs(1), secs(1), secs(1), None),
+            ("blocked in the call", secs(6), NONE, NONE, Some(6)),
+            ("blocked in the future", NONE, NONE, secs(6), Some(6)),
+            ("blocked, then waited", secs(3), secs(60), NONE, Some(5)),
+            ("waited, then blocked", NONE, secs(3), secs(3), Some(6)),
+        ] {
+            let authorizer = move |_: DiagnosticsRequest| {
+                block(in_call);
+                async move {
+                    if !waiting.is_zero() {
+                        tokio::time::sleep(waiting).await;
+                    }
+                    block(in_poll);
+                    DiagnosticsAccess::tenant("tenant-a")
+                }
+            };
+            let request = DiagnosticsRequest::new(None, http::HeaderMap::new());
+            let started = tokio::time::Instant::now();
+            match ask(&authorizer, request).await {
+                Answer::Access(access) => {
+                    assert_eq!(denied_after, None, "{label}");
+                    assert_eq!(access, DiagnosticsAccess::tenant("tenant-a"), "{label}");
+                }
+                Answer::Failed(AuthorizerFailure::Timeout) => {
+                    let elapsed = started.elapsed().as_secs();
+                    assert_eq!(denied_after, Some(elapsed), "{label}");
+                }
+                Answer::Failed(AuthorizerFailure::Panic) => panic!("{label}: no panic"),
+            }
+        }
+    }
+
+    /// An authorizer future with a destructor of its own.
+    struct WithDrop<F: FnMut()>(AuthorizeFuture, F);
+
+    impl<F: FnMut() + Unpin> Future for WithDrop<F> {
+        type Output = DiagnosticsAccess;
+        fn poll(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> Poll<DiagnosticsAccess> {
+            self.0.as_mut().poll(cx)
+        }
+    }
+
+    impl<F: FnMut()> Drop for WithDrop<F> {
+        fn drop(&mut self) {
+            (self.1)();
+        }
+    }
+
+    /// An authorizer is not polled after the deadline, not even the first time,
+    /// since that could start work that outlives the refusal. The time a destructor takes
+    /// is not the authorizer's answer time, and its panic is a counted failure
+    /// like any other, not a `500`.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_answer_is_timed_and_a_destructor_cannot_escape() {
+        let request = || DiagnosticsRequest::new(None, http::HeaderMap::new());
+
+        let late = |_: DiagnosticsRequest| {
+            let _ = tokio::time::advance(Duration::from_secs(6)).now_or_never();
+            async { panic!("polled after the deadline") }
+        };
+        let answer = ask(&late, request()).await;
+        assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Timeout)));
+
+        let slow_drop = |_: DiagnosticsRequest| {
+            let granted = Box::pin(async { DiagnosticsAccess::tenant("tenant-a") });
+            WithDrop(granted, || {
+                let _ = tokio::time::advance(Duration::from_secs(6)).now_or_never();
+            })
+        };
+        let answer = ask(&slow_drop, request()).await;
+        assert!(matches!(answer, Answer::Access(_)), "answered in time");
+
+        let panicking_drop = |_: DiagnosticsRequest| {
+            WithDrop(Box::pin(std::future::pending()), || panic!("dropped early"))
+        };
+        let answer = ask(&panicking_drop, request()).await;
+        assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Panic)));
+
+        // Dropped during the unwinding of the first panic, this would abort.
+        let panicking_twice = |_: DiagnosticsRequest| {
+            WithDrop(Box::pin(async { panic!("polled") }), || panic!("dropped"))
+        };
+        let answer = ask(&panicking_twice, request()).await;
+        assert!(matches!(answer, Answer::Failed(AuthorizerFailure::Panic)));
+
+        // Woken only after the deadline, an authorizer does not go on.
+        let resumed = |_: DiagnosticsRequest| {
+            let mut polled = false;
+            std::future::poll_fn(move |_| {
+                assert!(!polled, "polled again after the deadline");
+                polled = true;
+                Poll::Pending
+            })
+        };
+        let mut asked = Box::pin(ask(&resumed, request()));
+        assert!(futures_util::poll!(&mut asked).is_pending());
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(matches!(
+            asked.await,
+            Answer::Failed(AuthorizerFailure::Timeout)
+        ));
     }
 
     fn settings(max_records: usize, max_bytes: usize) -> DiagnosticsSettings {
