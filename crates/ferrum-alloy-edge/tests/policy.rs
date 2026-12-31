@@ -465,10 +465,11 @@ async fn client_address_repeats_edges_forwarded_for_resolution() {
 #[tokio::test]
 async fn a_bracketed_last_hop_names_the_peer_and_never_a_caller_chosen_client() {
     let v6 = Some("2001:db8::5");
-    for (trusted, xff, expected) in [
-        (&[][..], "203.0.113.7, [2001:db8::5]", v6),
-        (&["2001:db8::/32"][..], "203.0.113.7, [2001:db8::5]", v6),
-        (&["2001:db8::/32"][..], "203.0.113.7, [2001:db8::5", None),
+    let range = &["2001:db8::/32"][..];
+    for (label, trusted, xff, expected) in [
+        ("no list", &[][..], "203.0.113.7, [2001:db8::5]", v6),
+        ("in the list", range, "203.0.113.7, [2001:db8::5]", v6),
+        ("half a pair", range, "203.0.113.7, [2001:db8::5", None),
     ] {
         let (_, seen, _) = run(
             policy_with_trusted_proxies(trusted),
@@ -477,8 +478,8 @@ async fn a_bracketed_last_hop_names_the_peer_and_never_a_caller_chosen_client() 
         .await;
         let context = seen.unwrap().context.unwrap();
         let expected = expected.map(|address| address.parse().unwrap());
-        assert_eq!(context.edge_peer_address, expected, "{trusted:?} {xff}");
-        assert_eq!(context.client_address, expected, "{trusted:?} {xff}");
+        assert_eq!(context.edge_peer_address, expected, "{label}");
+        assert_eq!(context.client_address, expected, "{label}");
     }
 }
 
