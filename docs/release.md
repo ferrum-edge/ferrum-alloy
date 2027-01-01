@@ -190,7 +190,7 @@ A release commit must satisfy every item. For standard checklist-governed releas
 
 ## Deferred registry decisions
 
-**License change (owner, 2027-01-01).** Alloy is licensed Apache-2.0 from the first release after `1.7.0`, and `LICENSE-COMMERCIAL.md` is gone. The manifests declare `Apache-2.0`, and `ferrum-alloy` declares `Apache-2.0 AND MIT AND BSD-3-Clause` for its vendored Swagger UI. This replaces what the two license items below say about PolyForm. Published versions cannot change, so `1.7.0` and earlier keep the license files they shipped with.
+**License change (owner, 2027-01-01).** Alloy is licensed Apache-2.0 on `main` and in every release after `1.7.0`, and `LICENSE-COMMERCIAL.md` is gone. The manifests declare `Apache-2.0`, and `ferrum-alloy` declares `Apache-2.0 AND MIT AND BSD-3-Clause` for its vendored Swagger UI. This replaces what the two license items below say about PolyForm. Published versions cannot change, so `1.7.0` and earlier keep the license files they shipped with.
 
 The Git-only decision set these aside. The [2026-12-05 decision](#distribution-decision) settles every item except the trademark search and the product homepage, which remain open; the text below is the research it relied on. The evidence below was refreshed on 2026-10-29. It is research, not legal clearance or a name reservation.
 

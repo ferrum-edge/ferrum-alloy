@@ -10,4 +10,4 @@ Published to [crates.io](https://crates.io/crates/ferrum-alloy-edge) from `v1.1.
 
 ## License
 
-Apache License 2.0 ([LICENSE](LICENSE)). "Ferrum Alloy" and the crate and command names are working names.
+Apache License 2.0 ([LICENSE](LICENSE)) for every release after `1.7.0`; `1.7.0` and earlier were published under PolyForm Noncommercial 1.0.0. "Ferrum Alloy" and the crate and command names are working names.
