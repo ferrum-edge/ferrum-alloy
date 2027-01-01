@@ -30,6 +30,8 @@ axum = "0.8" # Alloy 1.x is built on Axum 0.8 and does not re-export it
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
+`v1.7.0` is the last release under PolyForm Noncommercial 1.0.0. The next release is the first under Apache-2.0 ([License](#license)).
+
 ```rust
 use axum::{Router, routing::get};
 use ferrum_alloy::AlloyApp;
