@@ -13,7 +13,7 @@ publish = true
 # Packaged files (docs/release.md). The embedded project templates must ship:
 # `src/new.rs` compiles them in with `include_str!`. Tests read repository
 # fixtures outside this crate, so they stay out.
-include = ["/src/**", "/templates/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]
+include = ["/src/**", "/templates/**", "/README.md", "/LICENSE"]
 
 [[bin]]
 name = "ferrum-alloy"

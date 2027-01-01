@@ -121,7 +121,7 @@ def make_workspace(
     exclude: list[str] | None = None,
     crate_version_line: str = "version.workspace = true",
     lock_version: str | None = None,
-    license_id: str = "PolyForm-Noncommercial-1.0.0",
+    license_id: str = "Apache-2.0",
     create_lock: bool = True,
 ) -> None:
     dep_ver = version if dep_version is None else dep_version

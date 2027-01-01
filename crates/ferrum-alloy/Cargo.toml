@@ -5,9 +5,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 # The package bundles Swagger UI (assets/swagger-ui/, feature `openapi-ui`),
-# which is Apache-2.0 with MIT and BSD-3-Clause components (DOMPurify taken
+# which is also Apache-2.0, with MIT and BSD-3-Clause components (DOMPurify taken
 # under Apache-2.0); see docs/release.md, "License expression for vendored code".
-license = "PolyForm-Noncommercial-1.0.0 AND Apache-2.0 AND MIT AND BSD-3-Clause"
+license = "Apache-2.0 AND MIT AND BSD-3-Clause"
 repository.workspace = true
 readme = "README.md"
 keywords = ["axum", "api", "http", "server", "observability"]
@@ -16,7 +16,7 @@ publish = true
 # Packaged files (docs/release.md). Tests read repository fixtures outside
 # this crate, so they stay out. `assets/` holds the vendored documentation UI
 # with its license and notice (feature `openapi-ui`).
-include = ["/src/**", "/assets/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]
+include = ["/src/**", "/assets/**", "/README.md", "/LICENSE"]
 
 # docs.rs builds the API reference with every optional integration; with
 # default features it would omit the feature-gated modules (#394).

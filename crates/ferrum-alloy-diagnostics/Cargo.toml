@@ -12,7 +12,7 @@ categories = ["development-tools::debugging"]
 publish = true
 # Packaged files (docs/release.md). Tests read repository fixtures outside
 # this crate, so they stay out.
-include = ["/src/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]
+include = ["/src/**", "/README.md", "/LICENSE"]
 
 # docs.rs builds the API reference with every optional integration; with
 # default features it would omit the feature-gated modules (#394).

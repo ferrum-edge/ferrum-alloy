@@ -13,7 +13,7 @@ publish = true
 # Packaged files (docs/release.md). Integration tests read repository
 # fixtures outside this crate, so they stay out; the Edge parity fixtures the
 # unit tests read are packaged.
-include = ["/src/**", "/fixtures/**", "/README.md", "/LICENSE", "/LICENSE-COMMERCIAL.md"]
+include = ["/src/**", "/fixtures/**", "/README.md", "/LICENSE"]
 
 # docs.rs builds the API reference with every optional integration; with
 # default features it would omit the feature-gated modules (#394).
