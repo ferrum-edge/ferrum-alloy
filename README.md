@@ -143,7 +143,7 @@ The Ferrum Edge end-to-end stack is defined in [`examples/edge-observability/com
 
 ## License
 
-Copyright 2026 Ferrum Edge LLC. Ferrum Alloy is licensed under the [Apache License 2.0](LICENSE), so you can use, modify and distribute it, in commercial products too. This covers the contract schemas and fixtures from ferrum-contracts that this repository carries.
+Copyright 2026 Ferrum Edge LLC. Ferrum Alloy is licensed under the [Apache License 2.0](LICENSE), so you can use, modify and distribute it, in commercial products too. This covers every file from ferrum-contracts that this repository carries (schemas, fixtures and vocabularies).
 
 It applies to `main` and to every release after `1.7.0`; releases up to and including `1.7.0` were published under PolyForm Noncommercial 1.0.0. It does not cover Ferrum Edge itself, which has its own license: see [licensing](https://ferrumedge.com/licensing).
 
