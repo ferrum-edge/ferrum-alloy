@@ -18,11 +18,12 @@ use ferrum_alloy::config::AlloyConfig;
 use support::{Reply, TOKEN, config, fetch, fetch_with, start};
 
 /// The page and every asset beneath it, at the default `openapi.ui_path`.
-const UI_PATHS: [&str; 5] = [
+const UI_PATHS: [&str; 6] = [
     "/docs",
     "/docs/swagger-ui.css",
     "/docs/swagger-ui-bundle.js",
     "/docs/swagger-ui-bundle.js.LICENSE.txt",
+    "/docs/THIRD-PARTY-NOTICES.txt",
     "/docs/swagger-initializer.js",
 ];
 
@@ -123,10 +124,11 @@ async fn ui_is_off_unless_configured_and_needs_a_document() {
 #[tokio::test]
 async fn ui_responses_are_locked_down() {
     let server = start(app(), ui_config()).await;
-    let content_types = [
+    let content_types: [&str; UI_PATHS.len()] = [
         "text/html; charset=utf-8",
         "text/css; charset=utf-8",
         "text/javascript; charset=utf-8",
+        "text/plain; charset=utf-8",
         "text/plain; charset=utf-8",
         "text/javascript; charset=utf-8",
     ];
@@ -239,6 +241,53 @@ fn manifest() -> BTreeMap<String, String> {
         .collect()
 }
 
+/// `THIRD-PARTY-NOTICES.txt` is Alloy's own supplement to the vendored notices,
+/// so it is beside the hash-pinned directory and not in its manifest.
+fn notices_path() -> PathBuf {
+    assets_dir().with_file_name("THIRD-PARTY-NOTICES.txt")
+}
+
+#[test]
+fn the_third_party_notices_cover_every_listed_package() {
+    let text = std::fs::read_to_string(notices_path()).unwrap();
+    let version = assets_dir().file_name().unwrap().to_owned();
+    let title = text.lines().next().unwrap();
+    assert_eq!(
+        title,
+        format!(
+            "Third-party notices for the bundled Swagger UI {}",
+            version.to_str().unwrap()
+        ),
+        "the notices are for the vendored version"
+    );
+
+    let rule = "=".repeat(80);
+    let (_, rest) = text.split_once(&format!("\nPackages\n{rule}\n")).unwrap();
+    let (packages, notices) = rest.split_once(&format!("\nNotices\n{rule}\n")).unwrap();
+    let noticed: Vec<&str> = notices.lines().collect();
+    let declared: Vec<&str> = env!("CARGO_PKG_LICENSE").split(" AND ").collect();
+    let mut listed = 0;
+    for line in packages.lines().filter(|line| !line.is_empty()) {
+        // `<name and version>  <license>  <file>`, aligned with spaces.
+        let columns: Vec<&str> = line.split("  ").filter(|c| !c.is_empty()).collect();
+        let [package, license, file] = columns[..] else {
+            panic!("three columns: {line}");
+        };
+        let (package, license, file) = (package.trim(), license.trim(), file.trim());
+        assert!(noticed.contains(&package), "{package} has no notice");
+        assert!(manifest().contains_key(file), "{file} is vendored");
+        // The crate's license expression covers it; a choice needs one side.
+        assert!(
+            license
+                .split(" AND ")
+                .all(|term| term.split(" OR ").any(|id| declared.contains(&id))),
+            "{package}: {license} is not in {declared:?}"
+        );
+        listed += 1;
+    }
+    assert!(listed > 100, "{listed} packages");
+}
+
 #[tokio::test]
 async fn openapi_ui_assets_match_the_manifest() {
     let manifest = manifest();
@@ -277,5 +326,12 @@ async fn openapi_ui_assets_match_the_manifest() {
         assert_eq!(reply.status, 200, "{name}");
         assert_eq!(&sha256_hex(&reply.body), &manifest[name], "{name} served");
     }
+    let notices = with_token(&server.management_url("/docs/THIRD-PARTY-NOTICES.txt")).await;
+    assert_eq!(notices.status, 200);
+    assert_eq!(
+        sha256_hex(&notices.body),
+        sha256_hex(&std::fs::read(notices_path()).unwrap()),
+        "the notices are served unmodified"
+    );
     server.shutdown().await.unwrap();
 }

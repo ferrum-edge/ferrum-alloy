@@ -4,7 +4,7 @@ Batteries-included [Axum](https://docs.rs/axum) application toolkit with optiona
 
 Every integration is an optional Cargo feature, and none is on by default: `otel`, `tls`, `edge`, `postgres`, `openapi`, `openapi-ui`, `jwt`, `http-client`, `compression`, `cors`, `diagnostics`, and `full` for all of them.
 
-`openapi-ui` embeds Swagger UI, which is licensed under Apache-2.0; its license and notices are in [`assets/swagger-ui/`](assets/swagger-ui/).
+`openapi-ui` embeds Swagger UI, which is licensed under Apache-2.0; its license and notices are in [`assets/swagger-ui/`](assets/swagger-ui/), and those of the packages bundled in it are in [`THIRD-PARTY-NOTICES.txt`](assets/swagger-ui/THIRD-PARTY-NOTICES.txt).
 
 See the [workspace README](https://github.com/ferrum-edge/ferrum-alloy/blob/main/README.md) and [configuration](https://github.com/ferrum-edge/ferrum-alloy/blob/main/docs/configuration.md).
 

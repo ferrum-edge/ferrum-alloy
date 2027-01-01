@@ -11,9 +11,26 @@ under the [stability policy](docs/release.md#stability-policy).
 - **License:** Ferrum Alloy is now licensed under the Apache License 2.0
   instead of PolyForm Noncommercial 1.0.0, so commercial use no longer needs a
   separate license. `LICENSE-COMMERCIAL.md` is removed. The crates declare
-  `Apache-2.0`; `ferrum-alloy` declares `Apache-2.0 AND MIT AND BSD-3-Clause`
+  `Apache-2.0`; `ferrum-alloy` declares
+  `Apache-2.0 AND MIT AND BSD-3-Clause AND BSD-2-Clause AND ISC AND 0BSD AND Unlicense`
   for its bundled Swagger UI, which keeps its own terms. Releases up to and
   including `1.7.0` were published under PolyForm Noncommercial 1.0.0.
+
+### Fixed
+
+- **Third-party notices of the bundled Swagger UI.** The upstream license file
+  names some packages in the Swagger UI 5.33.0 bundle without their full notices
+  and omits others. `ferrum-alloy` now packages
+  `assets/swagger-ui/THIRD-PARTY-NOTICES.txt` with the full notice of every
+  package found in the bundle and the stylesheet. With `openapi-ui`, it is
+  compiled in and served at `<openapi.ui_path>/THIRD-PARTY-NOTICES.txt`, under
+  the UI's access policy; with `openapi.public`, startup fails if one of your
+  routes matches that path, as for the other UI assets. The crate's license
+  expression gains `BSD-2-Clause`, `ISC`, `0BSD` and `Unlicense`, so a license
+  allow list (such as `cargo deny`'s) that checks `ferrum-alloy` may need them.
+  Releases up to and including `1.7.0` have the incomplete notices; if you
+  distribute a binary built with `openapi-ui` from one of them, ship this file
+  with it.
 
 ## [1.7.0] - 2026-12-31
 

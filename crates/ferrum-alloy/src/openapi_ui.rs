@@ -33,8 +33,9 @@ const TEXT: &str = "text/plain; charset=utf-8";
 const PAGE: &str = include_str!("openapi_ui/index.html");
 
 /// Files served beneath the page: name, content type, and contents. The
-/// bundle's first line points to its license file, so that is served too.
-const ASSETS: [(&str, &str, &[u8]); 4] = [
+/// bundle's first line points to its license file, so that is served too, and
+/// so are the full third-party notices that the license file leaves out.
+const ASSETS: [(&str, &str, &[u8]); 5] = [
     (
         "swagger-ui.css",
         CSS,
@@ -49,6 +50,11 @@ const ASSETS: [(&str, &str, &[u8]); 4] = [
         "swagger-ui-bundle.js.LICENSE.txt",
         TEXT,
         include_bytes!("../assets/swagger-ui/5.33.0/swagger-ui-bundle.js.LICENSE.txt"),
+    ),
+    (
+        "THIRD-PARTY-NOTICES.txt",
+        TEXT,
+        include_bytes!("../assets/swagger-ui/THIRD-PARTY-NOTICES.txt"),
     ),
     (
         "swagger-initializer.js",
