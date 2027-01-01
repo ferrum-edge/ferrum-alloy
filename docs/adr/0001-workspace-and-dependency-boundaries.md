@@ -33,7 +33,7 @@ ferrum-alloy-cli           umbrella (no features) + edge + diagnostics
 - Every integration is an additive feature: `otel`, `edge`, `tls`, `postgres`, `openapi`, `openapi-ui`, `jwt`, `http-client`, `compression`, `cors`, `diagnostics`. The default is none. CI checks each feature alone, `--no-default-features`, and `full`, and fails if the minimal build pulls in sqlx, jsonwebtoken, utoipa, reqwest, opentelemetry, rustls, the Edge adapter, or the diagnostics crate.
 - Configuration types are always compiled, so enabling a section without its feature is reported rather than ignored.
 - The five crates are `publish = true` and on crates.io from `v1.1.0`, under the [distribution decision](../release.md#distribution-decision) that replaced the original `publish = false`. That stays the workspace's value, which the examples inherit. A new member needs `publish.workspace = true` or its own `publish = false` to stay private; with no `publish` setting, Cargo allows publishing it.
-- All crates are licensed PolyForm Noncommercial 1.0.0 with dual commercial licensing, matching Ferrum Edge. The Swagger UI files that `ferrum-alloy` bundles keep their own licenses, which its manifest's license expression includes.
+- All crates are licensed Apache-2.0 from the first release after `1.7.0` (owner decision, 2027-01-01). Until then they were PolyForm Noncommercial 1.0.0 with dual commercial licensing, matching Ferrum Edge. The Swagger UI files that `ferrum-alloy` bundles keep their own licenses, which its manifest's license expression includes.
 
 ## Consequences
 

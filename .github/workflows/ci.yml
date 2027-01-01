@@ -632,13 +632,12 @@ jobs:
             | jq -er '.packages[] | select(.name == "ferrum-alloy") | .version')
           for crate in $CRATES; do
             file="target/package/$crate-$version.crate"
-            for path in Cargo.toml README.md LICENSE LICENSE-COMMERCIAL.md; do
+            for path in Cargo.toml README.md LICENSE; do
               tar -xzOf "$file" "$crate-$version/$path" > /dev/null
             done
-            # The license files are symlinks to the repository's; the package
-            # must carry their contents.
+            # The license file is a symlink to the repository's; the package
+            # must carry its contents.
             tar -xzOf "$file" "$crate-$version/LICENSE" | cmp - LICENSE
-            tar -xzOf "$file" "$crate-$version/LICENSE-COMMERCIAL.md" | cmp - LICENSE-COMMERCIAL.md
           done
           # Every committed CLI template ships, including dot-directories.
           diff \

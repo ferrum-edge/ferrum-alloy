@@ -6,6 +6,15 @@ under the [stability policy](docs/release.md#stability-policy).
 
 ## [Unreleased]
 
+### Changed
+
+- **License:** Ferrum Alloy is now licensed under the Apache License 2.0
+  instead of PolyForm Noncommercial 1.0.0, so commercial use no longer needs a
+  separate license. `LICENSE-COMMERCIAL.md` is removed. The crates declare
+  `Apache-2.0`; `ferrum-alloy` declares `Apache-2.0 AND MIT AND BSD-3-Clause`
+  for its bundled Swagger UI, which keeps its own terms. Releases up to and
+  including `1.7.0` were published under PolyForm Noncommercial 1.0.0.
+
 ## [1.7.0] - 2026-12-31
 
 Minor release of Ferrum Alloy on the 1.x line, distributed as the annotated

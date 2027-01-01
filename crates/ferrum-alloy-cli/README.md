@@ -17,4 +17,4 @@ Published to [crates.io](https://crates.io/crates/ferrum-alloy-cli) from `v1.1.0
 
 ## License
 
-PolyForm Noncommercial 1.0.0 ([LICENSE](LICENSE)), with commercial licensing available ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). "Ferrum Alloy" and the crate and command names are working names.
+Apache License 2.0 ([LICENSE](LICENSE)). "Ferrum Alloy" and the crate and command names are working names.

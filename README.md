@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/ferrum-edge/ferrum-alloy/actions/workflows/ci.yml"><img src="https://github.com/ferrum-edge/ferrum-alloy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
-  <a href="https://github.com/ferrum-edge/ferrum-alloy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="License" /></a>
+  <a href="https://github.com/ferrum-edge/ferrum-alloy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License" /></a>
   <img src="https://img.shields.io/badge/rust-1.94%2B-orange?logo=rust" alt="Rust 1.94+" />
   <img src="https://img.shields.io/badge/edition-2024-orange" alt="Rust edition 2024" />
   <a href="https://docs.rs/axum"><img src="https://img.shields.io/badge/built%20on-Axum-blueviolet" alt="Built on Axum" /></a>
@@ -143,6 +143,10 @@ The Ferrum Edge end-to-end stack is defined in [`examples/edge-observability/com
 
 ## License
 
-Ferrum Alloy is licensed under [PolyForm Noncommercial 1.0.0](LICENSE), and commercial licensing is available ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). "Ferrum Alloy" and the crate and command names are working names. Trademark clearance and a separate product homepage remain [open decisions](docs/release.md#deferred-registry-decisions), and no trademark search has been done.
+Copyright 2026 Ferrum Edge LLC. Ferrum Alloy is licensed under the [Apache License 2.0](LICENSE), so you can use, modify and distribute it, in commercial products too. This covers the contract schemas and fixtures from ferrum-contracts that this repository carries.
 
-Files under [`crates/ferrum-alloy/assets/swagger-ui/`](crates/ferrum-alloy/assets/swagger-ui/) are third-party code (Swagger UI, feature `openapi-ui`) and are licensed only under their own terms: Apache-2.0, with the bundled MIT, BSD-3-Clause, and DOMPurify notices in that directory. They are not covered by the repository's PolyForm Noncommercial or commercial licensing.
+It applies to `main` and to every release after `1.7.0`; releases up to and including `1.7.0` were published under PolyForm Noncommercial 1.0.0. It does not cover Ferrum Edge itself, which has its own license: see [licensing](https://ferrumedge.com/licensing).
+
+"Ferrum Alloy" and the crate and command names are working names. Trademark clearance and a separate product homepage remain [open decisions](docs/release.md#deferred-registry-decisions), and no trademark search has been done.
+
+Files under [`crates/ferrum-alloy/assets/swagger-ui/`](crates/ferrum-alloy/assets/swagger-ui/) are third-party code (Swagger UI, feature `openapi-ui`) and are licensed only under their own terms: Apache-2.0, with the bundled MIT, BSD-3-Clause, and DOMPurify notices in that directory. The repository's own license does not replace those terms.
