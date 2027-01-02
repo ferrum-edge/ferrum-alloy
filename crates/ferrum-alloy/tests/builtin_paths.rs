@@ -70,6 +70,7 @@ async fn built_in_routes_return_problem_details_for_disallowed_methods() {
         "/docs/swagger-ui.css",
         "/docs/swagger-ui-bundle.js",
         "/docs/swagger-ui-bundle.js.LICENSE.txt",
+        "/docs/THIRD-PARTY-NOTICES.txt",
         "/docs/swagger-initializer.js",
     ]);
     for path in application_paths {
@@ -90,6 +91,7 @@ async fn built_in_routes_return_problem_details_for_disallowed_methods() {
         "/docs/swagger-ui.css",
         "/docs/swagger-ui-bundle.js",
         "/docs/swagger-ui-bundle.js.LICENSE.txt",
+        "/docs/THIRD-PARTY-NOTICES.txt",
         "/docs/swagger-initializer.js",
     ]);
     #[cfg(feature = "diagnostics")]

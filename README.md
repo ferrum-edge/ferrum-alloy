@@ -151,4 +151,4 @@ It applies to `main` and to every release after `1.7.0`; releases up to and incl
 
 "Ferrum Alloy" and the crate and command names are working names. Trademark clearance and a separate product homepage remain [open decisions](docs/release.md#deferred-registry-decisions), and no trademark search has been done.
 
-Files under [`crates/ferrum-alloy/assets/swagger-ui/`](crates/ferrum-alloy/assets/swagger-ui/) are third-party code (Swagger UI, feature `openapi-ui`) and are licensed only under their own terms: Apache-2.0, with the bundled MIT, BSD-3-Clause, and DOMPurify notices in that directory. The repository's own license does not replace those terms.
+Files under [`crates/ferrum-alloy/assets/swagger-ui/`](crates/ferrum-alloy/assets/swagger-ui/) are third-party code (Swagger UI, feature `openapi-ui`) and are licensed only under their own terms: Apache-2.0 for Swagger UI, and for the packages bundled in it the licenses in [`THIRD-PARTY-NOTICES.txt`](crates/ferrum-alloy/assets/swagger-ui/THIRD-PARTY-NOTICES.txt). The repository's own license does not replace those terms.

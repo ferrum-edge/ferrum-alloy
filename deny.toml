@@ -41,6 +41,9 @@ allow = [
 # it is never linked into Alloy or a generated project.
 exceptions = [
     { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    # tslib (0BSD), zenscroll (Unlicense) and the Entypo+ icons (CC-BY-SA-4.0)
+    # inside the vendored Swagger UI, which the crate's license expression covers.
+    { crate = "ferrum-alloy", allow = ["0BSD", "Unlicense", "CC-BY-SA-4.0"] },
 ]
 
 [licenses.private]

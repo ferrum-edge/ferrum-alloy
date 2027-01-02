@@ -5,9 +5,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 # The package bundles Swagger UI (assets/swagger-ui/, feature `openapi-ui`),
-# which is also Apache-2.0, with MIT and BSD-3-Clause components (DOMPurify taken
-# under Apache-2.0); see docs/release.md, "License expression for vendored code".
-license = "Apache-2.0 AND MIT AND BSD-3-Clause"
+# which is also Apache-2.0, with components under the other licenses here
+# (DOMPurify taken under Apache-2.0). A test checks this expression against
+# assets/swagger-ui/THIRD-PARTY-NOTICES.txt; see docs/release.md, "License
+# expression for vendored code".
+license = "Apache-2.0 AND MIT AND BSD-3-Clause AND BSD-2-Clause AND ISC AND 0BSD AND Unlicense AND CC-BY-SA-4.0"
 repository.workspace = true
 readme = "README.md"
 keywords = ["axum", "api", "http", "server", "observability"]
