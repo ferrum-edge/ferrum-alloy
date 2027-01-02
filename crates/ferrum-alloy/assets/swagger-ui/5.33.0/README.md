@@ -34,7 +34,8 @@ which load nothing inline and nothing from another origin. The package's
 and never runs.
 
 `../THIRD-PARTY-NOTICES.txt` is Alloy's own file, not part of the package. It
-lists every package found in the bundle and the stylesheet with its full notice.
+lists every package found in the bundle and the stylesheet, and the icons and RFC
+grammars copied into them, with its full notice.
 It is compiled in and served beside the bundle.
 
 ## Updating
@@ -59,9 +60,13 @@ It is compiled in and served beside the bundle.
    - Take each notice from the installed package. Also look in the packages'
      sources for code copied from other projects, such as
      `hoist-non-react-statics` in `react-redux`; built files drop those comments.
+   - Compare the SVG paths in both files with their icon sets (Entypo+, Material
+     Icons, Octicons), and look for grammars copied from RFCs (`rfc` in the
+     bundle). No package names them.
    - Keep the layout of the `Packages` table. The
      `the_third_party_notices_cover_every_listed_package` test reads it and
-     compares the licenses with the `license` expression in
+     checks that each package has its license text, and compares the licenses
+     with the `license` expression in
      `crates/ferrum-alloy/Cargo.toml`. Update that expression and `deny.toml` if
      the licenses changed.
 5. Review the bundle for new external URLs, `eval`, or inline styles that the
